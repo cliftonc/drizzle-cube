@@ -117,7 +117,7 @@ export class QueryExecutor {
       funnel: this.funnelQueryBuilder,
       flow: this.flowQueryBuilder,
       retention: this.retentionQueryBuilder
-    })
+    }, this.databaseAdapter.getEngineType())
     this.resultCache = new QueryResultCache(cacheConfig)
     this.filterCachePreloader = new FilterCachePreloader(this.queryBuilder)
   }

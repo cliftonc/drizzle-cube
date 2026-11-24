@@ -18,14 +18,18 @@ import {
 } from './builders/in-date-range-validation.js'
 import {
   isSupportedFilterOperator,
+  POSTGRES_ONLY_FILTER_OPERATORS,
   SUPPORTED_FILTER_OPERATORS
 } from './builders/filter-operators.js'
+import { FILTER_VALUE_COUNTS, isComparableFilterValue } from './filter-values.js'
+import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
 
 type ValidationMode = 'regular' | 'comparison' | 'funnel' | 'flow' | 'retention'
+type EngineType = ReturnType<DatabaseAdapter['getEngineType']>
 
 /**
  * A member the query references that no cube provides, reported alongside the
@@ -96,10 +100,13 @@ function getActiveValidationModes(query: SemanticQuery): Exclude<ValidationMode,
 /**
  * Validate a query against a cubes map
  * Standalone function that can be used by both compiler and executor
+ * @param engineType - The database the query will run on. When given, filter
+ *   operators that engine cannot build are rejected here.
  */
 export function validateQueryAgainstCubes(
   cubes: Map<string, Cube>,
-  query: SemanticQuery
+  query: SemanticQuery,
+  engineType?: EngineType
 ): QueryValidationResult {
   const errors = new ValidationErrors()
   const activeModes = getActiveValidationModes(query)
@@ -124,6 +131,9 @@ export function validateQueryAgainstCubes(
   if (query.filters) {
     for (const filter of query.filters) {
       validateFilter(filter, cubes, errors, referencedCubes)
+    }
+    if (errors.messages.length === 0) {
+      validateFilterEngineSupport(query.filters, engineType, errors)
     }
   }
 
@@ -510,6 +520,29 @@ function validateUngroupedHasManyJoins(
 }
 
 /**
+ * Reject the PostgreSQL-only filter operators when the caller names another
+ * engine. Without an engine, the SQL builder refuses them as it builds SQL.
+ */
+function validateFilterEngineSupport(
+  filters: Filter[],
+  engineType: EngineType | undefined,
+  errors: ValidationErrors
+): void {
+  if (engineType === undefined || engineType === 'postgres') return
+  for (const { operator } of flattenFilters(filters)) {
+    if (POSTGRES_ONLY_FILTER_OPERATORS.has(operator)) {
+      errors.push(t('server.errors.arrayFilterOperatorUnsupported', { operator, engine: engineType }))
+    }
+  }
+}
+
+/**
+ * Keys that each select one reading of a filter: an `and` group, an `or`
+ * group, or a single condition.
+ */
+const FILTER_SHAPE_KEYS = ['and', 'or', 'member'] as const
+
+/**
  * Validate a single filter (recursive for logical filters)
  */
 function validateFilter(
@@ -518,9 +551,21 @@ function validateFilter(
   errors: ValidationErrors,
   referencedCubes: Set<string>
 ): void {
+  const shapeKeys = FILTER_SHAPE_KEYS.filter(key => key in filter)
+  if (shapeKeys.length > 1) {
+    errors.push(t('server.validation.query.filterMixesShapes', {
+      keys: shapeKeys.map(key => `'${key}'`).join(', ')
+    }))
+    return
+  }
+
   // Handle logical filters (AND/OR)
   if ('and' in filter || 'or' in filter) {
-    const logicalFilters = filter.and || filter.or || []
+    const logicalFilters = filter.and ?? filter.or
+    if (!Array.isArray(logicalFilters)) {
+      errors.push(t('server.validation.query.filterGroupMustBeList', { key: shapeKeys[0] }))
+      return
+    }
     for (const subFilter of logicalFilters) {
       validateFilter(subFilter, cubes, errors, referencedCubes)
     }
@@ -574,8 +619,12 @@ function validateFilter(
 const SINGLE_DATE_OPERATORS = new Set(['beforeDate', 'afterDate'])
 
 /**
- * Reject operators the SQL layer cannot build, and date filters whose values
- * would not resolve — both used to be silently dropped at SQL-build time.
+ * Reject operators the SQL layer cannot build, and filters whose values it
+ * would not use as given: none at all, one it cannot compare against, the
+ * wrong number for the operator, a date that would not resolve, or a
+ * `dateRange` on an operator other than inDateRange (a `null` dateRange means
+ * not given, as in the SQL builder). Values given to an operator that takes
+ * none are accepted and unused.
  */
 function validateFilterOperatorAndValues(filter: FilterCondition, errors: ValidationErrors): void {
   const { member, operator } = filter
@@ -588,11 +637,36 @@ function validateFilterOperatorAndValues(filter: FilterCondition, errors: Valida
     return
   }
 
-  const values: unknown[] = Array.isArray(filter.values) ? filter.values : []
+  if (operator !== 'inDateRange' && (filter.dateRange ?? undefined) !== undefined) {
+    errors.push(t('server.validation.query.dateRangeNeedsInDateRange', { member, operator }))
+    return
+  }
 
-  if (operator === 'inDateRange') return
+  const expectedCount = FILTER_VALUE_COUNTS[operator]
+  if (expectedCount === 0 || expectedCount === 'dateRange') return
 
-  if (SINGLE_DATE_OPERATORS.has(operator) && values.length > 0 && !isValidDateValue(values[0])) {
+  const values: unknown[] = Array.isArray(filter.values) ? Array.from(filter.values) : []
+  if (values.length === 0) {
+    errors.push(t('server.validation.query.filterValuesRequired', { member, operator }))
+    return
+  }
+
+  if (!values.every(isComparableFilterValue)) {
+    errors.push(t('server.validation.query.filterValueNotComparable', { member, operator }))
+    return
+  }
+
+  if (expectedCount !== 'any' && values.length !== expectedCount) {
+    errors.push(t('server.validation.query.filterValueCount', {
+      member,
+      operator,
+      expected: expectedCount,
+      actual: values.length
+    }))
+    return
+  }
+
+  if (SINGLE_DATE_OPERATORS.has(operator) && !isValidDateValue(values[0])) {
     errors.push(t('server.validation.query.invalidDateValue', {
       member,
       operator,

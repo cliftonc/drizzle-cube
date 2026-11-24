@@ -86,7 +86,7 @@ describe('Filter Edge Cases', () => {
       }
     })
 
-    it('should handle undefined values in filter conditions', async () => {
+    it('should reject undefined values in filter conditions', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([
@@ -94,12 +94,10 @@ describe('Filter Edge Cases', () => {
         ])
         .build()
 
-      // Should handle undefined gracefully
-      const result = await testExecutor.executeQuery(query)
-      expect(result.data).toBeDefined()
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.name')
     })
 
-    it('should handle empty string values appropriately', async () => {
+    it('should reject empty string values and name isEmpty', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([
@@ -107,10 +105,7 @@ describe('Filter Edge Cases', () => {
         ])
         .build()
 
-      // Should treat empty string as valid filter value
-      const result = await testExecutor.executeQuery(query)
-      expect(result.data).toBeDefined()
-      expect(result.data[0]['Employees.count']).toBe(0)
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('isEmpty')
     })
   })
 
@@ -624,14 +619,15 @@ describe('Filter Edge Cases', () => {
       ]
 
       // Execute all edge case queries concurrently
-      const results = await Promise.all(
+      const [emptyArray, ...results] = await Promise.allSettled(
         edgeCaseQueries.map(query => testExecutor.executeQuery(query))
       )
 
-      // All should complete successfully
+      expect(emptyArray).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('Employees.name') } })
       results.forEach(result => {
-        expect(result.data).toBeDefined()
-        expect(Array.isArray(result.data)).toBe(true)
+        if (result.status !== 'fulfilled') throw result.reason
+        expect(result.value.data).toBeDefined()
+        expect(Array.isArray(result.value.data)).toBe(true)
       })
     })
   })

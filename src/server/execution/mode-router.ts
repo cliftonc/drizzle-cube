@@ -7,6 +7,7 @@
  */
 
 import type { Cube, SemanticQuery } from '../types/index.js'
+import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { safeKey } from '../cube-utils.js'
 import { validateQueryAgainstCubes, QueryValidationError } from '../query-validator.js'
 import type { ComparisonQueryBuilder } from '../builders/comparison-query-builder.js'
@@ -25,7 +26,10 @@ export interface ModeRouterBuilders {
 }
 
 export class ModeRouter {
-  constructor(private readonly builders: ModeRouterBuilders) {}
+  constructor(
+    private readonly builders: ModeRouterBuilders,
+    private readonly engineType?: ReturnType<DatabaseAdapter['getEngineType']>
+  ) {}
 
   /**
    * Resolve the single active execution mode for a query.
@@ -67,7 +71,7 @@ export class ModeRouter {
     query: SemanticQuery
   ): void {
     const validateStandard = () => {
-      const validation = validateQueryAgainstCubes(cubes, query)
+      const validation = validateQueryAgainstCubes(cubes, query, this.engineType)
       if (!validation.isValid) {
         throw new QueryValidationError(
           t('server.errors.queryValidationFailed', { errors: validation.errors.join(', ') }),

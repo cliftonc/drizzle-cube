@@ -77,7 +77,7 @@ describe('Advanced Filter Operations', () => {
       expect(result.data[0]['Employees.count']).toBeGreaterThanOrEqual(0)
     })
 
-    it('should handle between with insufficient values gracefully', async () => {
+    it('should reject between with insufficient values', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([{
@@ -87,9 +87,7 @@ describe('Advanced Filter Operations', () => {
         }])
         .build()
 
-      // Should not throw error, filter should be ignored
-      const result = await testExecutor.executeQuery(query as any)
-      expect(result.data).toBeDefined()
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.salary')
     })
   })
 
@@ -186,7 +184,7 @@ describe('Advanced Filter Operations', () => {
       expect(result.data[0]['Employees.count']).toEqual(biggestDept['Employees.count']) // Should match exactly
     })
 
-    it('should handle in operator with empty array gracefully', async () => {
+    it('should reject in operator with empty array', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([{
@@ -196,18 +194,7 @@ describe('Advanced Filter Operations', () => {
         }])
         .build()
 
-      // Should not throw error, filter should be ignored (returns all employees)
-      const result = await testExecutor.executeQuery(query as any)
-      expect(result.data).toBeDefined()
-      
-      // Compare to unfiltered query to ensure empty array is ignored
-      const unfilteredQuery = TestQueryBuilder.create()
-        .measures(['Employees.count'])
-        .build()
-      const unfilteredResult = await testExecutor.executeQuery(unfilteredQuery)
-      
-      // Empty array filter should be ignored, so should return same count as unfiltered
-      expect(result.data[0]['Employees.count']).toEqual(unfilteredResult.data[0]['Employees.count'])
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.departmentId')
     })
   })
 

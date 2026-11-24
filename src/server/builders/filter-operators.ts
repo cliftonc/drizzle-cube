@@ -30,6 +30,7 @@ import type { FilterOperator } from '../types/index.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DateTimeBuilder } from './date-time-builder.js'
 import { validateInDateRange, dateRangeInputDiagnostic } from './in-date-range-validation.js'
+import { t } from '../../i18n/runtime.js'
 
 /**
  * Context passed to every operator handler. Carries the resolved field
@@ -187,15 +188,17 @@ const handleIsNotEmpty: FilterOperatorHandler = ({ fieldExpr }) =>
     ne(fieldExpr as AnyColumn, '')
   ) as SQL
 
-// PostgreSQL array operators - silent no-op for other databases
+// PostgreSQL array operators - rejected on other databases
 // These use Drizzle's built-in array operator functions
 const pgArrayCondition = (
+  operator: FilterOperator,
   fn: typeof drizzleArrayContains
 ): FilterOperatorHandler => ({ fieldExpr, filteredValues, databaseAdapter }) => {
-  if (databaseAdapter.getEngineType() === 'postgres') {
-    return fn(fieldExpr as AnyColumn, filteredValues)
+  const engine = databaseAdapter.getEngineType()
+  if (engine !== 'postgres') {
+    throw new Error(t('server.errors.arrayFilterOperatorUnsupported', { operator, engine }))
   }
-  return null
+  return fn(fieldExpr as AnyColumn, filteredValues)
 }
 
 // Exhaustive: adding a FilterOperator without a handler is a compile error, so no
@@ -229,9 +232,9 @@ const OPERATOR_HANDLERS: Record<FilterOperator, FilterOperatorHandler> = {
   notRegex: stringCondition('notRegex'),
   isEmpty: handleIsEmpty,
   isNotEmpty: handleIsNotEmpty,
-  arrayContains: pgArrayCondition(drizzleArrayContains),
-  arrayOverlaps: pgArrayCondition(drizzleArrayOverlaps),
-  arrayContained: pgArrayCondition(drizzleArrayContained)
+  arrayContains: pgArrayCondition('arrayContains', drizzleArrayContains),
+  arrayOverlaps: pgArrayCondition('arrayOverlaps', drizzleArrayOverlaps),
+  arrayContained: pgArrayCondition('arrayContained', drizzleArrayContained)
 }
 
 /** Every operator the SQL layer can build, in declaration order. */
@@ -241,6 +244,11 @@ export const SUPPORTED_FILTER_OPERATORS = Object.keys(OPERATOR_HANDLERS) as Filt
 export function isSupportedFilterOperator(operator: unknown): operator is FilterOperator {
   return typeof operator === 'string' && Object.prototype.hasOwnProperty.call(OPERATOR_HANDLERS, operator)
 }
+
+/** Operators the SQL layer builds only on PostgreSQL. */
+export const POSTGRES_ONLY_FILTER_OPERATORS: ReadonlySet<FilterOperator> = new Set<FilterOperator>([
+  'arrayContains', 'arrayOverlaps', 'arrayContained'
+])
 
 /**
  * Dispatch a single filter operator to its handler. Returns null for any

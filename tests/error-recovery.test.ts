@@ -137,7 +137,7 @@ describe('Error Recovery Tests', () => {
   })
 
   describe('Invalid Filter Values', () => {
-    it('should handle empty filter values array', async () => {
+    it('should reject an empty filter values array', async () => {
       const query: SemanticQuery = {
         measures: ['Employees.count'],
         filters: [
@@ -145,12 +145,10 @@ describe('Error Recovery Tests', () => {
         ]
       }
 
-      // Should either skip filter or handle gracefully
-      const result = await testExecutor.executeQuery(query)
-      expect(result.data).toBeDefined()
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.name')
     })
 
-    it('should handle null filter values', async () => {
+    it('should reject null filter values', async () => {
       const query: SemanticQuery = {
         measures: ['Employees.count'],
         filters: [
@@ -158,9 +156,7 @@ describe('Error Recovery Tests', () => {
         ]
       }
 
-      // Should handle gracefully (null comparison or skip)
-      const result = await testExecutor.executeQuery(query)
-      expect(result.data).toBeDefined()
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('notSet')
     })
 
     it('should handle type mismatch in filter values', async () => {

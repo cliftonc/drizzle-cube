@@ -879,7 +879,21 @@ export class SemanticLayerCompiler {
    * Ensures all referenced cubes and fields exist
    */
   validateQuery(query: SemanticQuery, securityContext: SecurityContext): QueryValidationResult {
-    return validateQueryAgainstCubes(this.resolveCubes(securityContext), query)
+    return validateQueryAgainstCubes(this.resolveCubes(securityContext), query, this.resolveEngineType())
+  }
+
+  /**
+   * The engine queries run on: the configured one, or the one the database
+   * executor detects from the connection. Undefined when there is no
+   * connection or its engine cannot be detected; execution reports the latter.
+   */
+  private resolveEngineType(): ReturnType<DatabaseExecutor['getEngineType']> | undefined {
+    if (this.engineType || !this.db) return this.engineType
+    try {
+      return this.createDbExecutor().getEngineType()
+    } catch {
+      return undefined
+    }
   }
 
   /**

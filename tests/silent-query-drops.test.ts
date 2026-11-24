@@ -10,12 +10,15 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { sql } from 'drizzle-orm'
-import { createTestDatabaseExecutor, getTestSchema, skipIfDatabend } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { QueryExecutor } from '../src/server/executor'
+import { SemanticLayerCompiler } from '../src/server/compiler'
 import { validateQueryAgainstCubes } from '../src/server/query-validator'
-import type { Cube, SemanticQuery, Filter } from '../src/server/types'
+import { SUPPORTED_FILTER_OPERATORS } from '../src/server/builders/filter-operators'
+import { NO_VALUE_FILTER_OPERATORS } from '../src/server/filter-values'
+import type { Cube, SemanticQuery, Filter, FilterCondition, FilterOperator } from '../src/server/types'
 
 describe('Silent query drops', () => {
   let executor: QueryExecutor
@@ -342,6 +345,19 @@ describe('Silent query drops', () => {
         expect(generated.toLowerCase()).toContain('is not null')
       })
     }
+
+    it('accepts values on these operators and runs as if there were none', async () => {
+      for (const operator of NO_VALUE_FILTER_OPERATORS) {
+        const count = (values: unknown[]) => countOf({
+          measures: ['Employees.count'],
+          filters: [{ member: 'Employees.email', operator, values } as Filter]
+        }, 'Employees.count')
+        const withoutValues = await count([])
+        for (const values of [[null], ['x'], [null, 'x']]) {
+          expect(await count(values), `${operator} ${JSON.stringify(values)}`).toBe(withoutValues)
+        }
+      }
+    })
   })
 
   describe('bug 4: notStartsWith / notEndsWith and unknown operators', () => {
@@ -590,6 +606,244 @@ describe('Silent query drops', () => {
       expect(validate(ungroupedWith([
         { member: 'Productivity.linesOfCode', operator: 'gt', values: ['100'] }
       ])).errors).toEqual([])
+    })
+  })
+
+  const valueOperators: Array<[string, FilterOperator[]]> = [
+    ['Employees.name', [
+      'equals', 'notEquals', 'in', 'notIn',
+      'contains', 'notContains', 'startsWith', 'notStartsWith', 'endsWith', 'notEndsWith',
+      'like', 'notLike', 'ilike', 'regex', 'notRegex'
+    ]],
+    ['Employees.salary', ['gt', 'gte', 'lt', 'lte', 'between', 'notBetween']],
+    ['Employees.createdAt', ['beforeDate', 'afterDate']],
+    ['Employees.tags', ['arrayContains', 'arrayOverlaps', 'arrayContained']]
+  ]
+  const valueFilters = (values: unknown): FilterCondition[] => valueOperators.flatMap(([member, operators]) =>
+    operators.map(operator => ({ member, operator, values }) as FilterCondition))
+  const employeeCount = (filters: Filter[]): SemanticQuery => ({ measures: ['Employees.count'], filters })
+  const rejection = (filter: Filter) => {
+    const result = validate(employeeCount([filter]))
+    return { isValid: result.isValid, message: result.errors.join(' ') }
+  }
+
+  describe('bug 9: a filter that needs values and has none', () => {
+    it('covers every operator that takes values', () => {
+      const covered = [...valueOperators.flatMap(([, operators]) => operators), ...NO_VALUE_FILTER_OPERATORS, 'inDateRange']
+      expect(covered.sort()).toEqual([...SUPPORTED_FILTER_OPERATORS].sort())
+    })
+
+    it('rejects every value operator given an empty or missing values list', () => {
+      for (const filter of [...valueFilters([]), ...valueFilters(undefined)]) {
+        const label = JSON.stringify(filter)
+        const { isValid, message } = rejection(filter)
+        expect(isValid, label).toBe(false)
+        expect(message, label).toContain(filter.member)
+        expect(message, label).toContain(`'${filter.operator}'`)
+      }
+    })
+
+    it('refuses to run the query instead of returning unfiltered rows', async () => {
+      await expect(run(employeeCount([{ member: 'Employees.name', operator: 'in', values: [] }])))
+        .rejects.toThrow('Employees.name')
+    })
+
+    it('rejects a measure filter with no values', () => {
+      expect(rejection({ member: 'Employees.count', operator: 'gt', values: [] }).isValid).toBe(false)
+    })
+
+    it('rejects a filter with no values nested in a logical group', () => {
+      const { isValid, message } = rejection({ or: [
+        { member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] },
+        { and: [{ member: 'Employees.email', operator: 'notIn', values: [] }] }
+      ] })
+      expect(isValid).toBe(false)
+      expect(message).toContain('Employees.email')
+    })
+
+    it('refuses a filter with no values on a cube joined only for that filter', async () => {
+      const allCubes = await getTestCubes()
+      await expect(executor.execute(allCubes, {
+        measures: ['Productivity.totalLinesOfCode'],
+        filters: [{ member: 'EmployeeTeams.role', operator: 'in', values: [] }]
+      }, testSecurityContexts.org1)).rejects.toThrow('EmployeeTeams.role')
+    })
+  })
+
+  describe('bug 10: values the SQL layer does not compare against', () => {
+    const discarded: Array<[string, unknown]> = [
+      ['null', null], ['undefined', undefined], ['an empty string', ''], ['a null byte', 'a\x00b']
+    ]
+
+    for (const [label, value] of discarded) {
+      it(`rejects ${label} as the only value`, () => {
+        for (const filter of valueFilters([value])) {
+          const { isValid, message } = rejection(filter)
+          expect(isValid, filter.operator).toBe(false)
+          expect(message, filter.operator).toContain(filter.member)
+        }
+      })
+    }
+
+    it('rejects a list that mixes such a value with usable ones', () => {
+      const mixed: Filter[] = [
+        { member: 'Employees.name', operator: 'equals', values: ['Alex Chen', ''] },
+        { member: 'Employees.name', operator: 'notIn', values: ['Alex Chen', null] },
+        { member: 'Employees.salary', operator: 'between', values: ['', 80000] }
+      ]
+      for (const filter of mixed) {
+        expect(rejection(filter).isValid, JSON.stringify(filter)).toBe(false)
+      }
+    })
+
+    it('rejects a value that is not a string, a number, a boolean or a date', () => {
+      for (const value of [{}, ['Alex', 'Chen']]) {
+        for (const filter of valueFilters([value])) {
+          expect(rejection(filter).isValid, `${filter.operator} ${JSON.stringify(value)}`).toBe(false)
+        }
+      }
+    })
+
+    it('rejects a values list with a hole in it', () => {
+      const values: unknown[] = [50000]
+      values.length = 2
+      expect(rejection({ member: 'Employees.salary', operator: 'between', values } as Filter).isValid).toBe(false)
+    })
+
+    it('keeps accepting zero, false and strings that only look empty', () => {
+      expect(rejection({ member: 'Employees.salary', operator: 'gt', values: [0] }).isValid).toBe(true)
+      expect(rejection({ member: 'Employees.isActive', operator: 'equals', values: [false] }).isValid).toBe(true)
+      expect(rejection({ member: 'Employees.name', operator: 'in', values: [' ', '0'] }).isValid).toBe(true)
+    })
+
+    it('names the operators that test for missing and empty values', () => {
+      const { message } = rejection({ member: 'Employees.email', operator: 'equals', values: [null] })
+      expect(message).toContain('notSet')
+      expect(message).toContain('isEmpty')
+    })
+  })
+
+  describe('bug 11: operators that read a fixed number of values', () => {
+    it('rejects between and notBetween without exactly two values', () => {
+      for (const operator of ['between', 'notBetween'] as const) {
+        for (const values of [[50000], [50000, 80000, 100000]]) {
+          const { isValid, message } = rejection({ member: 'Employees.salary', operator, values })
+          expect(isValid, `${operator} ${values.length}`).toBe(false)
+          expect(message, `${operator} ${values.length}`).toContain('Employees.salary')
+        }
+      }
+    })
+
+    it('rejects a comparison given more than one value', () => {
+      for (const operator of ['gt', 'gte', 'lt', 'lte'] as const) {
+        const { isValid, message } = rejection({ member: 'Employees.salary', operator, values: [1, 1000000] })
+        expect(isValid, operator).toBe(false)
+        expect(message, operator).toContain(`'${operator}'`)
+      }
+    })
+
+    it('rejects beforeDate and afterDate given more than one date', () => {
+      for (const operator of ['beforeDate', 'afterDate'] as const) {
+        const { isValid } = rejection({ member: 'Employees.createdAt', operator, values: ['2020-01-01', '2030-01-01'] })
+        expect(isValid, operator).toBe(false)
+      }
+    })
+
+    it('rejects a dateRange on an operator other than inDateRange', () => {
+      const { isValid, message } = rejection(
+        { member: 'Employees.salary', operator: 'gt', values: [], dateRange: 'last 7 days' }
+      )
+      expect(isValid).toBe(false)
+      expect(message).toContain("dateRange can only be used with 'inDateRange' operator")
+    })
+
+    it('reads a null dateRange on another operator as not given', async () => {
+      const withNull: Filter = JSON.parse('{"member":"Employees.salary","operator":"gt","values":[0],"dateRange":null}')
+      const without: Filter = { member: 'Employees.salary', operator: 'gt', values: [0] }
+      expect(rejection(withNull).isValid).toBe(true)
+      expect(await countOf(employeeCount([withNull]), 'Employees.count'))
+        .toBe(await countOf(employeeCount([without]), 'Employees.count'))
+    })
+
+    it('keeps accepting inDateRange with empty values and its range in dateRange', async () => {
+      const count = (filter: Filter) =>
+        countOf({ measures: ['Productivity.recordCount'], filters: [filter] }, 'Productivity.recordCount')
+      const range = ['2024-01-01', '2024-01-31']
+      const viaValues = await count({ member: 'Productivity.date', operator: 'inDateRange', values: range })
+      expect(viaValues).toBeGreaterThan(0)
+      expect(await count({ member: 'Productivity.date', operator: 'inDateRange', values: [], dateRange: range }))
+        .toBe(viaValues)
+    })
+  })
+
+  describe('bug 12: array operators on an engine other than PostgreSQL', () => {
+    const arrayFilters = (['arrayContains', 'arrayOverlaps', 'arrayContained'] as const)
+      .map((operator): FilterCondition => ({ member: 'Employees.tags', operator, values: ['senior'] }))
+
+    it.skipIf(getTestDatabaseType() === 'postgres')('refuses to run the query instead of ignoring the filter', async () => {
+      for (const filter of arrayFilters) {
+        await expect(run(employeeCount([filter]))).rejects.toThrow(`Query validation failed: Filter operator '${filter.operator}'`)
+      }
+    })
+
+    it('rejects them at validation when told the engine, except on PostgreSQL', () => {
+      for (const filter of arrayFilters) {
+        const query = employeeCount([{ or: [filter] }])
+        expect(validateQueryAgainstCubes(cubes, query, 'mysql').errors.join(' ')).toContain(filter.operator)
+        expect(validateQueryAgainstCubes(cubes, query, 'postgres').isValid).toBe(true)
+      }
+    })
+
+    it.skipIf(getTestDatabaseType() !== 'sqlite')('rejects them in validateQuery when the engine is detected from the connection', async () => {
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const compiler = new SemanticLayerCompiler({ drizzle: database.db, schema: database.schema })
+      for (const cube of cubes.values()) compiler.registerCube(cube)
+      const result = compiler.validateQuery(employeeCount([arrayFilters[0]]), testSecurityContexts.org1)
+      closeDatabase()
+      expect(result.errors.join(' ')).toContain("'arrayContains' is supported only on PostgreSQL")
+    })
+  })
+
+  describe('bug 13: a filter that is a group and something else at once', () => {
+    const containsA: Filter = { member: 'Employees.name', operator: 'contains', values: ['a'] }
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+
+    it('rejects a group with both an and list and an or list', async () => {
+      const group = { and: [containsA], or: [nobody] }
+      const { isValid, message } = rejection(group)
+      expect(isValid).toBe(false)
+      expect(message).toContain("'and'")
+      expect(message).toContain("'or'")
+      await expect(run(employeeCount([group]))).rejects.toThrow("'or'")
+    })
+
+    it('rejects a group that also carries a condition', () => {
+      const { isValid, message } = rejection({ ...nobody, and: [containsA] } as Filter)
+      expect(isValid).toBe(false)
+      expect(message).toContain("'member'")
+    })
+
+    it('rejects a condition that carries an empty and key', () => {
+      const { isValid, message } = rejection(
+        { and: null, member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] } as unknown as Filter
+      )
+      expect(isValid).toBe(false)
+      expect(message).toContain("'and'")
+    })
+
+    it('rejects a group that is not a list of filters', () => {
+      for (const group of [{ and: {} }, { or: 'Employees.name' }, { and: undefined }, { or: [{ and: {} }] }]) {
+        expect(rejection(group as unknown as Filter).isValid, JSON.stringify(group)).toBe(false)
+      }
+    })
+
+    it('rejects a group that is not a list in an ungrouped query', () => {
+      const result = validate({
+        dimensions: ['Employees.name'],
+        ungrouped: true,
+        filters: [{ and: {} } as unknown as Filter]
+      })
+      expect(result.errors.join(' ')).toContain("'and' must be a list of filters")
     })
   })
 })

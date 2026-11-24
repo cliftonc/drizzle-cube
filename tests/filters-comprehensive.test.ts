@@ -492,17 +492,13 @@ describe('Comprehensive Filter Operations', () => {
   })
 
   describe('Edge Cases and Error Handling', () => {
-    it('should handle empty filter values gracefully', async () => {
+    it('should reject empty filter values', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filter('Employees.name', 'equals', [])
         .build()
 
-      const result = await testExecutor.executeQuery(query)
-      
-      // Should return zero results for empty equals filter
-      expect(result.data).toHaveLength(1)
-      expect(result.data[0]['Employees.count']).toBe(0)
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.name')
     })
 
     it('should handle non-existent filter values', async () => {
@@ -562,6 +558,11 @@ describe('Comprehensive Filter Operations', () => {
           .measures(['Employees.count'])
           .filter('Employees.name', 'equals', [maliciousInput])
           .build()
+
+        if (typeof maliciousInput === 'string' && maliciousInput.includes('\x00')) {
+          await expect(testExecutor.executeQuery(query)).rejects.toThrow('null byte')
+          return
+        }
 
         const result = await testExecutor.executeQuery(query)
         

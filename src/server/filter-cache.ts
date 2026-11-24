@@ -144,15 +144,16 @@ export class FilterCacheManager implements FilterCache {
 
 /**
  * Flatten nested AND/OR filters into individual filter conditions
- * Useful for pre-building all filters at query start
+ * Useful for pre-building all filters at query start. A group whose value is
+ * not a list holds no conditions; query validation reports it.
  */
 export function flattenFilters(filters: Filter[]): FilterCondition[] {
   const result: FilterCondition[] = []
 
   for (const filter of filters) {
-    if ('and' in filter && filter.and) {
+    if ('and' in filter && Array.isArray(filter.and)) {
       result.push(...flattenFilters(filter.and))
-    } else if ('or' in filter && filter.or) {
+    } else if ('or' in filter && Array.isArray(filter.or)) {
       result.push(...flattenFilters(filter.or))
     } else if ('member' in filter) {
       result.push(filter as FilterCondition)
