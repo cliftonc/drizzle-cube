@@ -506,6 +506,22 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
   }
 
   /**
+   * A string that is a number, as a number: an integer within 2^53 or beyond
+   * int64 a JavaScript number, any other integer a BigInt so it stays exact, a
+   * decimal a number. Any other value is returned as given.
+   */
+  protected exactNumber(value: unknown): unknown {
+    if (typeof value !== 'string') return value
+    const text = value.trim()
+    if (/^[+-]?\d+$/.test(text)) {
+      const integer = BigInt(text)
+      const fitsInt64 = integer >= -(2n ** 63n) && integer < 2n ** 63n
+      return Number.isSafeInteger(Number(integer)) || !fitsInt64 ? Number(integer) : integer
+    }
+    return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text) ? Number(text) : value
+  }
+
+  /**
    * Convert a time-dimension result value. Default is a pass-through.
    */
   convertTimeDimensionResult(value: any): any {

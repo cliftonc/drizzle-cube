@@ -144,6 +144,15 @@ export class MySQLAdapter extends BaseDatabaseAdapter {
   }
 
   /**
+   * MySQL compares a string with a number as two doubles, so beyond 2^53 a
+   * BIGINT member equals its neighbours and misorders against them. A numeric
+   * string is bound as a number instead (see `exactNumber`).
+   */
+  numberFilterValue(value: unknown): unknown {
+    return this.exactNumber(value)
+  }
+
+  /**
    * Build MySQL type casting using CAST() function
    * MySQL equivalent to PostgreSQL's :: casting syntax
    */
