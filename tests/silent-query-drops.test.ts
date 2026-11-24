@@ -961,6 +961,37 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 18: comparing a time member with a date', () => {
+    const created = (operator: FilterOperator, ...values: Array<string | Date>) =>
+      countOf(employeeCount([{ member: 'Employees.createdAt', operator, values }]), 'Employees.count')
+    const expectSplit = async (date: string | Date) => {
+      const after = await created('afterDate', '2022-06-15')
+      const before = await created('beforeDate', '2022-06-15')
+      expect(after).toBeGreaterThan(0)
+      expect(before).toBeGreaterThan(0)
+      expect(await created('gt', date)).toBe(after)
+      expect(await created('gte', date)).toBe(after)
+      expect(await created('lt', date)).toBe(before)
+      expect(await created('lte', date)).toBe(before)
+    }
+
+    it('applies gt, gte, lt and lte as afterDate and beforeDate apply the same date', async () => {
+      await expectSplit('2022-06-15')
+    })
+
+    it.skipIf(getTestDatabaseType() !== 'sqlite')('compares a Date object in the unit SQLite stores', async () => {
+      await expectSplit(new Date('2022-06-15T00:00:00Z'))
+    })
+
+    it('applies between and notBetween to two dates', async () => {
+      const after = await created('afterDate', '2022-06-15')
+      const before = await created('beforeDate', '2022-06-15')
+
+      expect(await created('between', '2022-06-15', '2100-01-01')).toBe(after)
+      expect(await created('notBetween', '2022-06-15', '2100-01-01')).toBe(before)
+    })
+  })
+
   describe('bug 14: string operators with several values', () => {
     const nameFilter = (operator: FilterOperator, values: string[]): Filter =>
       ({ member: 'Employees.name', operator, values })

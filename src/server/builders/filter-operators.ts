@@ -91,10 +91,20 @@ const stringCondition = (kind: StringConditionOperator): FilterOperatorHandler =
     return (NEGATED_STRING_OPERATORS.has(kind) ? and(...conditions) : or(...conditions)) as SQL
   }
 
-const handleGt: FilterOperatorHandler = ({ fieldExpr, value }) => gt(fieldExpr as AnyColumn, value)
-const handleGte: FilterOperatorHandler = ({ fieldExpr, value }) => gte(fieldExpr as AnyColumn, value)
-const handleLt: FilterOperatorHandler = ({ fieldExpr, value }) => lt(fieldExpr as AnyColumn, value)
-const handleLte: FilterOperatorHandler = ({ fieldExpr, value }) => lte(fieldExpr as AnyColumn, value)
+/**
+ * The value an ordering operator compares the member with. An engine that
+ * stores timestamps as integers gets a time member's date as that integer, as
+ * the date operators give it; any other engine reads the date itself.
+ */
+const orderedValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown =>
+  field?.type === 'time' && databaseAdapter.isTimestampInteger()
+    ? dateTimeBuilder.normalizeDate(value) ?? value
+    : value
+
+const handleGt: FilterOperatorHandler = (ctx) => gt(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
+const handleGte: FilterOperatorHandler = (ctx) => gte(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
+const handleLt: FilterOperatorHandler = (ctx) => lt(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
+const handleLte: FilterOperatorHandler = (ctx) => lte(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
 const handleSet: FilterOperatorHandler = ({ fieldExpr }) => isNotNull(fieldExpr as AnyColumn)
 const handleNotSet: FilterOperatorHandler = ({ fieldExpr }) => isNull(fieldExpr as AnyColumn)
 
@@ -151,21 +161,23 @@ const handleAfterDate: FilterOperatorHandler = ({ fieldExpr, value, dateTimeBuil
   return null
 }
 
-const handleBetween: FilterOperatorHandler = ({ fieldExpr, filteredValues }) => {
+const handleBetween: FilterOperatorHandler = (ctx) => {
+  const { fieldExpr, filteredValues } = ctx
   if (filteredValues.length >= 2) {
     return and(
-      gte(fieldExpr as AnyColumn, filteredValues[0]),
-      lte(fieldExpr as AnyColumn, filteredValues[1])
+      gte(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[0])),
+      lte(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[1]))
     ) as SQL
   }
   return null
 }
 
-const handleNotBetween: FilterOperatorHandler = ({ fieldExpr, filteredValues }) => {
+const handleNotBetween: FilterOperatorHandler = (ctx) => {
+  const { fieldExpr, filteredValues } = ctx
   if (filteredValues.length >= 2) {
     return or(
-      lt(fieldExpr as AnyColumn, filteredValues[0]),
-      gt(fieldExpr as AnyColumn, filteredValues[1])
+      lt(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[0])),
+      gt(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[1]))
     ) as SQL
   }
   return null
