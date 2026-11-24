@@ -11,8 +11,7 @@ import type {
   QueryableRelation,
   SemanticQuery
 } from '../types/index.js'
-import { getMemberReferences } from '../template-substitution.js'
-import { getWindowBaseMeasure } from '../measure-classification.js'
+import { measureDependencies } from '../measure-classification.js'
 import { isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
 import { resolveCubeBase, resolveCubeReference } from '../cube-utils.js'
@@ -272,22 +271,6 @@ function dimensionNeedsRowLevel(condition: FilterCondition, cubes: Map<string, C
   } catch {
     return true
   }
-}
-
-function measureDependencies(cubes: Map<string, Cube>, measures: string[]): Set<string> {
-  const members = new Set<string>()
-  const visit = (member: string) => {
-    if (members.has(member)) return
-    members.add(member)
-    const [cubeName, field] = member.split('.')
-    const measure = cubes.get(cubeName)?.measures?.[field]
-    if (!measure) return
-    if (measure.calculatedSql) getMemberReferences(measure.calculatedSql, cubeName).forEach(visit)
-    const windowBase = getWindowBaseMeasure(measure, cubeName)
-    if (windowBase) visit(windowBase)
-  }
-  measures.forEach(visit)
-  return members
 }
 
 /** Pre-aggregations of a physical plan. */

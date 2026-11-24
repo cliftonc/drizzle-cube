@@ -916,6 +916,8 @@
   "server.validation.query.invalidMeasureFormat": "Invalid measure format: {measure}. Expected format: 'CubeName.fieldName'",
   "server.validation.query.cubeNotFoundForMeasure": "Cube '{cubeName}' not found (referenced in measure '{measure}')",
   "server.validation.query.measureNotFound": "Measure '{fieldName}' not found on cube '{cubeName}'{hint}",
+  "server.validation.query.runningTotalNotSupported": "Measure '{measure}' has type runningTotal, which drizzle-cube does not compute yet: it would return a row count. Take it, and any measure or filter that reads it, out of the query, or use a movingSum measure whose windowConfig frame starts at 'unbounded'.",
+  "server.validation.query.rollingWindowNotSupported": "Measure '{measure}' has a rollingWindow, which drizzle-cube does not apply yet: it would return the plain aggregate of each period. Take it, and any measure or filter that reads it, out of the query, or use a movingSum or movingAvg measure with a windowConfig frame.",
   "server.validation.query.invalidDimensionFormat": "Invalid dimension format: {dimension}. Expected format: 'CubeName.fieldName'",
   "server.validation.query.cubeNotFoundForDimension": "Cube '{cubeName}' not found (referenced in dimension '{dimension}')",
   "server.validation.query.dimensionNotFound": "Dimension '{fieldName}' not found on cube '{cubeName}'{hint}",

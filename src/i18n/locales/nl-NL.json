@@ -916,6 +916,8 @@
   "server.validation.query.invalidMeasureFormat": "Ongeldig meting format: {measure}. Expected format: 'CubeName.fieldName'",
   "server.validation.query.cubeNotFoundForMeasure": "Cube '{cubeName}' niet gevonden (referenced in meting '{measure}')",
   "server.validation.query.measureNotFound": "Meting '{fieldName}' not gevonden on cube '{cubeName}'{hint}",
+  "server.validation.query.runningTotalNotSupported": "Meting '{measure}' heeft type runningTotal, dat drizzle-cube nog niet berekent: ze zou een aantal rijen teruggeven. Haal haar, en elke meting of filter die haar leest, uit de query, of gebruik een movingSum-meting waarvan het windowConfig-frame bij 'unbounded' begint.",
+  "server.validation.query.rollingWindowNotSupported": "Meting '{measure}' heeft een rollingWindow, dat drizzle-cube nog niet toepast: ze zou per periode het gewone totaal teruggeven. Haal haar, en elke meting of filter die haar leest, uit de query, of gebruik een movingSum- of movingAvg-meting met een windowConfig-frame.",
   "server.validation.query.invalidDimensionFormat": "Ongeldig dimensie format: {dimension}. Expected format: 'CubeName.fieldName'",
   "server.validation.query.cubeNotFoundForDimension": "Cube '{cubeName}' niet gevonden (referenced in dimensie '{dimension}')",
   "server.validation.query.dimensionNotFound": "Dimensie '{fieldName}' not gevonden on cube '{cubeName}'{hint}",

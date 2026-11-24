@@ -26,6 +26,7 @@ import { withServerGroups } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { multiFactFilterDiagnostic } from './logical-plan/multi-fact-merge.js'
+import { measureDependencies } from './measure-classification.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
@@ -141,6 +142,8 @@ export function validateQueryAgainstCubes(
       errors.push(unappliedFilter)
     }
   }
+
+  validateMeasureFeatures(query, cubes, errors)
 
   // Ensure at least one cube is referenced
   if (referencedCubes.size === 0) {
@@ -341,6 +344,29 @@ function validateMeasures(
       const hint = suggestionHint(fieldName, cubeName, Object.keys(cube.measures))
       errors.pushMissingMember('measure', measure,
         t('server.validation.query.measureNotFound', { fieldName, cubeName, hint }))
+    }
+  }
+}
+
+/**
+ * Refuse the measures drizzle-cube does not compute yet wherever the query
+ * reads them: selected, filtered on, or under a calculated or window measure
+ * it reads. A `runningTotal` measure would return a row count and a measure
+ * with a `rollingWindow` the plain aggregate of each period, without warning.
+ */
+function validateMeasureFeatures(
+  query: SemanticQuery,
+  cubes: Map<string, Cube>,
+  errors: ValidationErrors
+): void {
+  const filtered = flattenFilters(query.filters ?? []).map(filter => filter.member)
+  for (const member of measureDependencies(cubes, [...(query.measures ?? []), ...filtered])) {
+    const [cubeName, fieldName] = member.split('.')
+    const measure = cubes.get(cubeName)?.measures?.[fieldName]
+    if (measure?.type === 'runningTotal') {
+      errors.push(t('server.validation.query.runningTotalNotSupported', { measure: member }))
+    } else if (measure?.rollingWindow) {
+      errors.push(t('server.validation.query.rollingWindowNotSupported', { measure: member }))
     }
   }
 }
