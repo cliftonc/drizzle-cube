@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import { parsePortletQuery } from '../../../../src/client/components/analyticsPortlet/parsePortletQuery'
 import { getRegularDashboardFilters } from '../../../../src/client/utils/filterUtils'
-import type { DashboardFilter, DashboardFilterMapping } from '../../../../src/client/types'
+import type { DashboardFilter, DashboardFilterMapping, Filter } from '../../../../src/client/types'
 
 const universal: DashboardFilter = {
   id: 'date',
@@ -149,5 +149,78 @@ describe('parsePortletQuery dashboard filters with nothing selected', () => {
 
     expect(parse(kpi, nothingSelected, mapping).queryObject?.filters).toBeUndefined()
     expect(parse({ ...kpi, filters: ownFilters }, nothingSelected, mapping).queryObject?.filters).toEqual(ownFilters)
+  })
+})
+
+describe('parsePortletQuery universal time placeholder', () => {
+  const placeholder = '__universal_time__'
+  const asCreated: DashboardFilter = {
+    id: 'date',
+    label: 'Date Range Filter',
+    isUniversalTime: true,
+    filter: { member: placeholder, operator: 'inDateRange', values: ['last 30 days'] }
+  }
+  const timeSeries = { ...kpi, timeDimensions: [{ dimension: 'Sessions.createdAt', granularity: 'day' }] }
+  const ownFilters = [{ member: 'Sessions.country', operator: 'equals', values: ['NL'] }]
+  const sent = (query: object, dashboardFilters: DashboardFilter[], mapping: DashboardFilterMapping) =>
+    JSON.stringify(parse(query, dashboardFilters, mapping))
+
+  it('puts the range of a filter mapped by id on the time dimensions and sends no filter for it', () => {
+    const { queryObject } = parse({ ...timeSeries, filters: ownFilters }, [asCreated, plainDate], ['date', 'created'])
+
+    expect(queryObject?.timeDimensions).toEqual([
+      { dimension: 'Sessions.createdAt', granularity: 'day', dateRange: 'last 30 days' }
+    ])
+    expect(queryObject?.filters).toEqual([{ and: [plainDate.filter, ...ownFilters] }])
+  })
+
+  it('never sends the placeholder member for a filter mapped by id', () => {
+    const steps = [{ name: 'Start', filter: [] }, { name: 'End', filter: [] }]
+    const portlets = [
+      kpi,
+      timeSeries,
+      { ...timeSeries, filters: ownFilters },
+      { queries: [timeSeries, kpi] },
+      { funnel: { bindingKey: 'Sessions.userId', timeDimension: 'Sessions.createdAt', steps } },
+      { flow: { bindingKey: 'Sessions.userId', timeDimension: 'Sessions.createdAt', eventDimension: 'Sessions.page' } },
+      { retention: { bindingKey: 'Sessions.userId', timeDimension: 'Sessions.createdAt' } }
+    ]
+    const nothingSelected: DashboardFilter = { ...asCreated, filter: { member: placeholder, operator: 'inDateRange', values: [] } }
+
+    for (const portlet of portlets) {
+      for (const dashboardFilter of [asCreated, universal, nothingSelected]) {
+        expect(sent(portlet, [dashboardFilter], ['date'])).not.toContain(placeholder)
+        expect(sent(portlet, [dashboardFilter, plainDate], ['date', 'created'])).not.toContain(placeholder)
+      }
+    }
+  })
+
+  it('applies the range to funnel step 0 on the funnel time dimension', () => {
+    const funnel = {
+      funnel: {
+        bindingKey: 'Sessions.userId',
+        timeDimension: 'Sessions.createdAt',
+        steps: [{ name: 'Start', filter: [] }, { name: 'End', filter: [] }]
+      }
+    }
+
+    expect(parse(funnel, [asCreated], ['date']).serverFunnelQuery?.funnel.steps[0].filter).toEqual([
+      { member: 'Sessions.createdAt', operator: 'inDateRange', values: [], dateRange: 'last 30 days' }
+    ])
+  })
+
+  it('leaves out a filter mapped by id whatever shape its filter has', () => {
+    const shapes = [
+      { and: [asCreated.filter] },
+      { or: [asCreated.filter] },
+      { type: 'and', filters: [asCreated.filter] },
+      { member: placeholder, operator: 'inDateRange' }
+    ]
+
+    for (const shape of shapes) {
+      const dashboardFilter: DashboardFilter = { ...asCreated, filter: shape as unknown as Filter }
+      expect(sent(timeSeries, [dashboardFilter], ['date'])).not.toContain(placeholder)
+      expect(sent(kpi, [dashboardFilter, plainDate], ['date', 'created'])).not.toContain(placeholder)
+    }
   })
 })
