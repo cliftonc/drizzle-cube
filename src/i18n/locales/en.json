@@ -937,6 +937,8 @@
   "server.validation.query.ungroupedIncompatibleHasMany": "Ungrouped queries are incompatible with hasMany relationships ({fromCube} → {toCube} is hasMany)",
   "server.validation.query.filterMustHaveMember": "Filter must have a member field",
   "server.validation.query.invalidFilterMemberFormat": "Invalid filter member format: {member}. Expected format: 'CubeName.fieldName'",
+  "server.validation.query.memberPathTooLong": "Member '{member}' has more than two parts. Name members 'CubeName.fieldName'; a member of a joined cube is named by its own cube.",
+  "server.validation.query.memberPathHasGranularity": "Member '{member}' has more than two parts. To group '{dimension}' by {granularity}, use timeDimensions: [{ dimension: '{dimension}', granularity: '{granularity}' }].",
   "server.validation.query.cubeNotFoundForFilter": "Cube '{cubeName}' not found (referenced in filter '{member}')",
   "server.validation.query.filterFieldNotFound": "Filter field '{fieldName}' not found on cube '{cubeName}' (must be a dimension or measure){hint}",
   "server.validation.query.unknownFilterOperator": "Unknown filter operator '{operator}' on '{member}'. Valid operators: {operators}",

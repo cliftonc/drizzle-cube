@@ -937,6 +937,8 @@
   "server.validation.query.ungroupedIncompatibleHasMany": "Ongegroepeerde queries gaan niet samen met hasMany-relaties ({fromCube} → {toCube} is hasMany)",
   "server.validation.query.filterMustHaveMember": "Filter moet hebben een lid veld",
   "server.validation.query.invalidFilterMemberFormat": "Ongeldig filter member format: {member}. Expected format: 'CubeName.fieldName'",
+  "server.validation.query.memberPathTooLong": "Lid '{member}' bestaat uit meer dan twee delen. Geef leden op als 'CubeName.fieldName'; een lid van een gekoppelde cube heeft de naam van die eigen cube.",
+  "server.validation.query.memberPathHasGranularity": "Lid '{member}' bestaat uit meer dan twee delen. Om '{dimension}' per {granularity} te groeperen, gebruik timeDimensions: [{ dimension: '{dimension}', granularity: '{granularity}' }].",
   "server.validation.query.cubeNotFoundForFilter": "Cube '{cubeName}' niet gevonden (referenced in filter '{member}')",
   "server.validation.query.filterFieldNotFound": "Filter veld '{fieldName}' niet gevonden op cube '{cubeName}' (moet zijn een dimensie van meting){hint}",
   "server.validation.query.unknownFilterOperator": "Onbekende filteroperator '{operator}' op '{member}'. Geldige operatoren: {operators}",

@@ -7,7 +7,7 @@
  * circular dependency).
  */
 
-import type { SemanticQuery, Cube, Filter, FilterCondition, TimeDimension } from './types/index.js'
+import type { SemanticQuery, Cube, Filter, FilterCondition, TimeDimension, TimeGranularity } from './types/index.js'
 import { getActiveQueryModes } from './query-modes.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
 import {
@@ -316,6 +316,36 @@ function suggestionHint(fieldName: string, cubeName: string, candidates: string[
   return `. Did you mean one of: ${list}?`
 }
 
+/** The granularities a time member can be grouped by. */
+const GRANULARITIES: Record<TimeGranularity, true> = {
+  second: true, minute: true, hour: true, day: true, week: true, month: true, quarter: true, year: true
+}
+
+/**
+ * Refuse a member named with more than two parts. The SQL layer reads only
+ * 'CubeName.fieldName' and would drop the rest, so `Employees.createdAt.month`
+ * would group by the raw date. A time member followed by a granularity is
+ * pointed to the timeDimensions form it means.
+ * @returns Whether the member was refused
+ */
+function refuseLongMemberPath(member: string, cubes: Map<string, Cube>, errors: ValidationErrors): boolean {
+  const parts = member.split('.')
+  if (parts.length <= 2) return false
+
+  const [cubeName, fieldName, granularity] = parts
+  const isTimeMember = cubes.get(cubeName)?.dimensions?.[fieldName]?.type === 'time'
+  if (parts.length === 3 && isTimeMember && Object.hasOwn(GRANULARITIES, granularity)) {
+    errors.push('server.validation.query.memberPathHasGranularity', {
+      member,
+      dimension: `${cubeName}.${fieldName}`,
+      granularity
+    })
+  } else {
+    errors.push('server.validation.query.memberPathTooLong', { member })
+  }
+  return true
+}
+
 function validateMeasures(
   query: SemanticQuery,
   cubes: Map<string, Cube>,
@@ -333,6 +363,7 @@ function validateMeasures(
     }
 
     referencedCubes.add(cubeName)
+    if (refuseLongMemberPath(measure, cubes, errors)) continue
 
     const cube = cubes.get(cubeName)
     if (!cube) {
@@ -389,6 +420,7 @@ function validateDimensions(
     }
 
     referencedCubes.add(cubeName)
+    if (refuseLongMemberPath(dimension, cubes, errors)) continue
 
     const cube = cubes.get(cubeName)
     if (!cube) {
@@ -422,6 +454,7 @@ function validateTimeDimensions(
     }
 
     referencedCubes.add(cubeName)
+    if (refuseLongMemberPath(timeDimension.dimension, cubes, errors)) continue
 
     const cube = cubes.get(cubeName)
     if (!cube) {
@@ -688,6 +721,7 @@ function validateFilter(
   }
 
   referencedCubes.add(cubeName)
+  if (refuseLongMemberPath(filter.member, cubes, errors)) return
   // Check the shape even if the referenced cube has since been removed.
   if (filter.operator === 'inDateRange') {
     const result = validateInDateRange(filter.values, filter.dateRange)

@@ -73,6 +73,21 @@ const REFUSED: Refused[] = [
   ['an or of a measure filter and a dimension filter',
     filtered({ or: [counted, named] }),
     [{ code: query('orMixesMeasuresAndDimensions'), members: ['Employees.count', 'Employees.name'] }]],
+  ['a time member named with a granularity',
+    { measures: ['Employees.count'], dimensions: ['Employees.createdAt.month'] },
+    [{ code: query('memberPathHasGranularity'), members: ['Employees.createdAt.month'] }]],
+  ['a time dimension named with a granularity',
+    { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt.month', granularity: 'year' }] },
+    [{ code: query('memberPathHasGranularity'), members: ['Employees.createdAt.month'] }]],
+  ['a measure named with more than two parts',
+    { measures: ['Employees.count.total'] },
+    [{ code: query('memberPathTooLong'), members: ['Employees.count.total'] }]],
+  ['a filter on a member named with more than two parts',
+    filtered({ member: 'Employees.name.first', operator: 'equals', values: [SENT_VALUE] }),
+    [{ code: query('memberPathTooLong'), members: ['Employees.name.first'] }]],
+  ['a member named through a joined cube',
+    { measures: ['Employees.count'], dimensions: ['Employees.Departments.name'] },
+    [{ code: query('memberPathTooLong'), members: ['Employees.Departments.name'] }]],
   ['an unknown measure',
     { measures: ['Employees.nope'] },
     [{ code: query('measureNotFound'), members: ['Employees.nope'] }]],
@@ -175,6 +190,12 @@ describe('Query validation reasons', () => {
 
     expect(errors).toHaveLength(2)
     expect(reasons.map(reason => reason.code)).toEqual([query('filterValuesRequired'), query('filterValueCount')])
+  })
+
+  it('should point a time member named with a granularity to timeDimensions', () => {
+    const { errors } = validateQueryAgainstCubes(cubes, { measures: ['Employees.count'], dimensions: ['Employees.createdAt.month'] })
+
+    expect(errors).toEqual([expect.stringContaining("timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'month' }]")])
   })
 
   it('should have no reasons for a query it accepts', () => {
