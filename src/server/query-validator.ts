@@ -22,7 +22,7 @@ import {
   SUPPORTED_FILTER_OPERATORS
 } from './builders/filter-operators.js'
 import { FILTER_VALUE_COUNTS, isComparableFilterValue } from './filter-values.js'
-import { asGroupFilter } from './builders/analysis-utils.js'
+import { withServerGroups } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { multiFactFilterDiagnostic } from './logical-plan/multi-fact-merge.js'
@@ -119,7 +119,11 @@ export function validateQueryAgainstCubes(
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
     validateSpecialMode(activeModes[0], query, cubes, errors)
-    validateFilters(stepFiltersOf(query).map(withServerGroups), cubes, engineType, errors, new Set())
+    const stepFilters = stepFiltersOf(query).map(withServerGroups)
+    validateFilters(stepFilters, cubes, engineType, errors, new Set())
+    if (errors.messages.length === 0) {
+      validateStepFilterMembers(query, stepFilters, cubes, errors)
+    }
     return { isValid: errors.messages.length === 0, errors: errors.messages, issues: errors.issues }
   }
 
@@ -189,22 +193,38 @@ function stepFiltersOf(query: SemanticQuery): Filter[] {
 }
 
 /**
- * A step filter with the analysis UI's `{ type, filters }` groups rewritten as
- * `and` / `or` groups, the one group format filter validation reads. The
- * funnel and flow builders run both formats.
+ * Refuse the step filters a funnel, flow or retention query cannot apply: a
+ * filter on a measure, and in a flow or retention query, a filter on a cube
+ * other than the one the query reads.
  */
-function withServerGroups(filter: Filter): Filter {
-  if ('and' in filter || 'or' in filter) {
-    return {
-      ...filter,
-      ...(Array.isArray(filter.and) && { and: filter.and.map(withServerGroups) }),
-      ...(Array.isArray(filter.or) && { or: filter.or.map(withServerGroups) })
+function validateStepFilterMembers(
+  query: SemanticQuery,
+  stepFilters: Filter[],
+  cubes: Map<string, Cube>,
+  errors: ValidationErrors
+): void {
+  const readCube = singleCubeOf(query)
+  for (const member of new Set(flattenFilters(stepFilters).map(filter => filter.member))) {
+    const [cubeName, fieldName] = member.split('.')
+    const cube = cubes.get(cubeName)
+    if (cube?.measures?.[fieldName] && !cube.dimensions?.[fieldName]) {
+      errors.push(t('server.validation.query.stepFilterIsMeasure', { member }))
+    } else if (readCube && cubeName !== readCube) {
+      errors.push(t('server.validation.query.stepFilterOnOtherCube', { member, cube: readCube }))
     }
   }
-  const group = asGroupFilter(filter)
-  if (!group) return filter
-  const filters = Array.isArray(group.filters) ? group.filters.map(withServerGroups) : group.filters
-  return group.isAnd ? { and: filters } : { or: filters }
+}
+
+/**
+ * The cube a flow or retention query reads. Both build their SQL from that
+ * cube alone; a funnel joins the other cubes its step filters name.
+ */
+function singleCubeOf(query: SemanticQuery): string | null {
+  if (query.flow) {
+    const { bindingKey } = query.flow
+    return (typeof bindingKey === 'string' ? bindingKey.split('.')[0] : bindingKey?.[0]?.cube) ?? null
+  }
+  return query.retention ? extractCubeFromRetentionTimeDimension(query.retention.timeDimension) : null
 }
 
 /** Dispatch to the basic per-mode validator for funnel/flow/retention queries. */

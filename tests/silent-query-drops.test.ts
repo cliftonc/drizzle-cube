@@ -881,28 +881,28 @@ describe('Silent query drops', () => {
   })
 
   describe('bug 17: filters on funnel, flow and retention steps', () => {
-    const events = { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' }
-    const retention = {
-      ...events,
-      dateRange: { start: '2023-01-01', end: '2025-12-31' },
-      granularity: 'month' as const,
-      periods: 1,
-      retentionType: 'classic' as const
+    type Mode = [string, (filter: Filter | Filter[]) => SemanticQuery]
+    const modesOn = (events: { bindingKey: string, timeDimension: string }, eventDimension: string): Mode[] => {
+      const retention = {
+        ...events,
+        dateRange: { start: '2023-01-01', end: '2025-12-31' },
+        granularity: 'month' as const,
+        periods: 1,
+        retentionType: 'classic' as const
+      }
+      return [
+        ['funnel step', filter => ({ funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter }] } })],
+        ['flow starting step', filter => ({
+          flow: { ...events, eventDimension, startingStep: { name: 'Start', filter }, stepsBefore: 0, stepsAfter: 1 }
+        })],
+        ['retention cohort filters', filter => ({ retention: { ...retention, cohortFilters: filter } })],
+        ['retention activity filters', filter => ({ retention: { ...retention, activityFilters: filter } })]
+      ]
     }
-    const modes: Array<[string, (filter: Filter | Filter[]) => SemanticQuery]> = [
-      ['funnel step', filter => ({ funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter }] } })],
-      ['flow starting step', filter => ({
-        flow: {
-          ...events,
-          eventDimension: 'Productivity.happinessLevel',
-          startingStep: { name: 'Start', filter },
-          stepsBefore: 0,
-          stepsAfter: 1
-        }
-      })],
-      ['retention cohort filters', filter => ({ retention: { ...retention, cohortFilters: filter } })],
-      ['retention activity filters', filter => ({ retention: { ...retention, activityFilters: filter } })]
-    ]
+    const modes = modesOn(
+      { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' },
+      'Productivity.happinessLevel'
+    )
     const busy: Filter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [100] }
     const uiGroup = (filters: unknown) => ({ type: 'and', filters }) as unknown as Filter
 
@@ -939,9 +939,36 @@ describe('Silent query drops', () => {
       }
     })
 
+    it('rejects a filter on a measure, at any depth', () => {
+      const onMeasure: Filter = { member: 'Productivity.recordCount', operator: 'gt', values: [1] }
+      for (const [mode, query] of modes) {
+        for (const placed of [onMeasure, { and: [onMeasure] }, uiGroup([busy, onMeasure])]) {
+          const label = `${mode} ${JSON.stringify(placed)}`
+          const result = validate(query(placed))
+          expect(result.isValid, label).toBe(false)
+          expect(result.errors.join(' '), label).toContain("'Productivity.recordCount' is a measure")
+        }
+      }
+    })
+
+    it('rejects a flow or retention filter on a cube the query does not read', () => {
+      const onEmployees: Filter = { member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] }
+      const [funnel, ...singleCube] = modes
+      for (const [mode, query] of singleCube) {
+        for (const placed of [onEmployees, { or: [busy, onEmployees] }, uiGroup([onEmployees])]) {
+          const label = `${mode} ${JSON.stringify(placed)}`
+          const errors = validate(query(placed)).errors.join(' ')
+          expect(errors, label).toContain('Employees.name')
+          expect(errors, label).toContain("'Productivity'")
+        }
+      }
+      expect(validate(funnel[1](onEmployees)).errors).toEqual([])
+    })
+
     it('rejects the array operators when told an engine other than PostgreSQL', () => {
       const tagged: Filter = { member: 'Employees.tags', operator: 'arrayContains', values: ['senior'] }
-      for (const [mode, query] of modes) {
+      const onEmployees = modesOn({ bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt' }, 'Employees.name')
+      for (const [mode, query] of onEmployees) {
         expect(validateQueryAgainstCubes(cubes, query(uiGroup([tagged])), 'mysql').errors.join(' '), mode).toContain('arrayContains')
         expect(validateQueryAgainstCubes(cubes, query(tagged), 'postgres').isValid, mode).toBe(true)
       }

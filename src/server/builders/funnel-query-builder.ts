@@ -26,7 +26,8 @@ import type {
 } from '../types/index.js'
 import { resolveFilterFieldExpr, resolveCubeBase } from '../cube-utils.js'
 import { hasFunnelMode } from '../query-modes.js'
-import { combineWhere, resolveBindingKeyExpr, bindingKeyErrorsForPrefix, resolveTimeDimensionExpr, asGroupFilter, type GroupFilterParts, type WithSubquery } from './analysis-utils.js'
+import { flattenFilters } from '../filter-cache.js'
+import { combineWhere, resolveBindingKeyExpr, bindingKeyErrorsForPrefix, resolveTimeDimensionExpr, asGroupFilter, withServerGroups, type GroupFilterParts, type WithSubquery } from './analysis-utils.js'
 import { FilterBuilder } from './filter-builder.js'
 import { NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { DateTimeBuilder } from './date-time-builder.js'
@@ -204,9 +205,8 @@ export class FunnelQueryBuilder {
     const resolver = stepCubeName ? new JoinPathResolver(cubes) : null
     const stepFilters = Array.isArray(step.filter) ? step.filter : [step.filter!]
 
-    for (const filter of stepFilters) {
-      if (!('member' in filter)) continue
-      const [filterCubeName, filterField] = (filter as FilterCondition).member.split('.')
+    for (const filter of flattenFilters(stepFilters.map(withServerGroups))) {
+      const [filterCubeName, filterField] = filter.member.split('.')
       const filterCube = cubes.get(filterCubeName)
 
       if (!filterCube) {
