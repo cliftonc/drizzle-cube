@@ -130,6 +130,13 @@ describe('Query validation reasons', () => {
     expect(validateQueryAgainstCubes(cubes, refused).reasons).toEqual(reasons)
   })
 
+  it.each(REFUSED.filter(([, refused]) => !refused.flow))('should build no SQL for %s', async (_label, refused, reasons) => {
+    await expect(executor.generateMultiCubeSQL(cubes, refused, testSecurityContexts.org1)).rejects.toMatchObject({
+      name: 'QueryValidationError',
+      reasons
+    })
+  })
+
   it('should name the engine an array operator is refused on', () => {
     const refused = filtered({ member: 'Employees.tags', operator: 'arrayContains', values: [SENT_VALUE] })
 
@@ -185,7 +192,9 @@ describe('Query validation reasons', () => {
 
   it.each<[string, (refused: SemanticQuery) => Promise<unknown>]>([
     ['execute', refused => executor.execute(cubes, refused, testSecurityContexts.org1)],
-    ['dryRunSQL', refused => executor.dryRunSQL(cubes, refused, testSecurityContexts.org1)]
+    ['dryRunSQL', refused => executor.dryRunSQL(cubes, refused, testSecurityContexts.org1)],
+    ['generateSQL', refused => executor.generateSQL(cubes.get('Employees')!, refused, testSecurityContexts.org1)],
+    ['generateMultiCubeSQL', refused => executor.generateMultiCubeSQL(cubes, refused, testSecurityContexts.org1)]
   ])('should carry the reasons on the error %s throws', async (_label, run) => {
     const refused = filtered({ member: 'Employees.name', operator: 'equals', values: [] })
 

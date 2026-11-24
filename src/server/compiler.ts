@@ -727,7 +727,10 @@ export class SemanticLayerCompiler {
   }
 
   /**
-   * Get SQL for a query without executing it (debugging)
+   * Get the SQL of a query on one cube without executing it, as `dryRun` does
+   * with that cube alone.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateSQL(
     cubeName: string, 
@@ -745,7 +748,9 @@ export class SemanticLayerCompiler {
   }
 
   /**
-   * Get SQL for a multi-cube query without executing it (debugging)
+   * Get the SQL of a query without executing it, as `dryRun` does.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateMultiCubeSQL(
     query: SemanticQuery, 

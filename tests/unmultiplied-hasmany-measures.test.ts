@@ -508,7 +508,9 @@ describe('Queries off the plain-join list keep the pre-aggregation CTE', () => {
   })
 
   async function plannedSql(query: SemanticQuery, adjust: (cubes: Map<string, Cube>) => Map<string, Cube> = map => map): Promise<string> {
-    return (await queryExecutor.generateMultiCubeSQL(adjust(new Map(cubes)), query, testSecurityContexts.org1)).sql
+    // These fixtures exercise the regular planner, including its handling of
+    // analysis flags; the public SQL endpoint dispatches actual analysis queries.
+    return queryExecutor['generateUnifiedSQL'](adjust(new Map(cubes)), query, testSecurityContexts.org1).sql
   }
 
   function withPlannedJoin(change: (join: CubeJoin) => CubeJoin) {

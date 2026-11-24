@@ -752,27 +752,32 @@ export class QueryExecutor {
   }
 
   /**
-   * Generate raw SQL for debugging (without execution) - unified approach
+   * Generate the SQL of a query on one cube without executing it, as
+   * `dryRunSQL` does with that cube alone.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateSQL(
-    cube: Cube, 
-    query: SemanticQuery, 
+    cube: Cube,
+    query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
     const cubes = new Map<string, Cube>()
     cubes.set(cube.name, cube)
-    return this.generateUnifiedSQL(cubes, query, securityContext)
+    return this.dryRunSQL(cubes, query, securityContext)
   }
 
   /**
-   * Generate raw SQL for multi-cube queries without execution - unified approach
+   * Generate the SQL of a query without executing it, as `dryRunSQL` does.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateMultiCubeSQL(
     cubes: Map<string, Cube>,
-    query: SemanticQuery, 
+    query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
-    return this.generateUnifiedSQL(cubes, query, securityContext)
+    return this.dryRunSQL(cubes, query, securityContext)
   }
 
   /**
