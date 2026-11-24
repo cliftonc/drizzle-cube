@@ -3,7 +3,7 @@
  * the save handler flat.
  */
 
-import type { CubeQuery } from '../../types.js'
+import type { CubeQuery, MultiQueryConfig } from '../../types.js'
 import { isMultiQueryConfig } from '../../types.js'
 import type { AnalysisConfig } from '../../types/analysisConfig.js'
 import { removeUnfinishedFilters } from '../../shared/filters/index.js'
@@ -57,16 +57,27 @@ function queryHasFields(query: CubeQuery | undefined): boolean {
 /**
  * The config to save from the builder: a query-mode config without the
  * filters the user has not finished, which the preview leaves out as well.
+ * A query whose filters are still the ones the portlet was loaded with keeps
+ * them all, so saving another change does not rewrite its stored filters.
  */
-export function withoutUnfinishedFilters(config: AnalysisConfig): AnalysisConfig {
+export function withoutUnfinishedFilters(config: AnalysisConfig, loaded?: AnalysisConfig | null): AnalysisConfig {
   if (config.analysisType !== 'query') return config
+  const loadedQueries = loaded?.analysisType === 'query' ? queriesOf(loaded.query) : []
+  const toSave = (query: CubeQuery, index: number): CubeQuery =>
+    hasSameFilters(query, loadedQueries[index]) ? query : withFinishedFiltersOnly(query)
   const { query } = config
   return {
     ...config,
-    query: isMultiQueryConfig(query)
-      ? { ...query, queries: query.queries.map(withFinishedFiltersOnly) }
-      : withFinishedFiltersOnly(query)
+    query: isMultiQueryConfig(query) ? { ...query, queries: query.queries.map(toSave) } : toSave(query, 0)
   }
+}
+
+function queriesOf(query: CubeQuery | MultiQueryConfig): CubeQuery[] {
+  return isMultiQueryConfig(query) ? query.queries : [query]
+}
+
+function hasSameFilters(query: CubeQuery, loaded: CubeQuery | undefined): boolean {
+  return loaded !== undefined && JSON.stringify(query.filters ?? []) === JSON.stringify(loaded.filters ?? [])
 }
 
 function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {

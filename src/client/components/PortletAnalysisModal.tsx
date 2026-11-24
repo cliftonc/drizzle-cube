@@ -243,7 +243,7 @@ export default function PortletAnalysisModal({
       title: formTitle.trim(),
 
       // === Canonical format - single source of truth ===
-      analysisConfig: withoutUnfinishedFilters(analysisConfig),
+      analysisConfig: withoutUnfinishedFilters(analysisConfig, derivedConfig),
 
       // Preserve dashboard filter mapping and eager load settings
       dashboardFilterMapping: portlet?.dashboardFilterMapping,
@@ -256,7 +256,7 @@ export default function PortletAnalysisModal({
 
     onSave(portletData)
     onClose()
-  }, [formTitle, portlet, onSave, onClose, showRefreshSettings, refreshSettings, minRefreshIntervalSeconds])
+  }, [formTitle, portlet, derivedConfig, onSave, onClose, showRefreshSettings, refreshSettings, minRefreshIntervalSeconds])
 
   // Handle cancel
   const handleCancel = useCallback(() => {

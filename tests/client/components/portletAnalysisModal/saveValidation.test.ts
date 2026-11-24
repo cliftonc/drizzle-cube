@@ -32,6 +32,20 @@ describe('withoutUnfinishedFilters', () => {
     })
   })
 
+  it('keeps every filter of a query whose filters are the ones it was loaded with', () => {
+    const loaded = queryConfig({ measures: ['Employees.count'], filters: [finished, draft] })
+    const retitled = queryConfig({ measures: ['Employees.count'], dimensions: ['Employees.department'], filters: [finished, draft] })
+
+    expect(withoutUnfinishedFilters(retitled, loaded)).toEqual(retitled)
+  })
+
+  it('leaves unfinished filters out once the user has changed the filters of a loaded query', () => {
+    const loaded = queryConfig({ measures: ['Employees.count'], filters: [draft] })
+    const edited = queryConfig({ measures: ['Employees.count'], filters: [draft, finished] })
+
+    expect(withoutUnfinishedFilters(edited, loaded).query).toEqual({ measures: ['Employees.count'], filters: [finished] })
+  })
+
   it('drops the filters key when no filter is finished, in every query of a multi-query config', () => {
     const multi = { queries: [{ measures: ['Employees.count'], filters: [draft] }, { measures: ['Employees.count'], filters: [finished] }], mergeStrategy: 'concat' as const }
 

@@ -295,6 +295,23 @@ describe('PortletAnalysisModal', () => {
       expect(initialTypeEl.textContent).toBe('funnel')
     })
 
+    it('should keep the filters the portlet was saved with when only the title changes', async () => {
+      const user = userEvent.setup()
+      const props = createDefaultProps()
+      const query = { measures: ['Sales.total'], filters: [{ member: 'Sales.region', operator: 'equals' as const, values: [] }] }
+      props.portlet = createMockPortlet({ analysisConfig: createMockAnalysisConfig({ query }) })
+      mockGetAnalysisConfig.mockReturnValue(createMockAnalysisConfig({ query }))
+
+      render(<PortletAnalysisModal {...props} />)
+      const titleInput = screen.getByPlaceholderText(/enter portlet title/i)
+      await user.clear(titleInput)
+      await user.type(titleInput, 'Renamed')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+
+      const saved = (props.onSave as ReturnType<typeof vi.fn>).mock.calls[0][0]
+      expect(saved.analysisConfig.query).toEqual(query)
+    })
+
     it('should call onSave with modified config on save', async () => {
       const user = userEvent.setup()
       const props = createDefaultProps()
