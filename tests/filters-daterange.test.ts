@@ -398,6 +398,41 @@ describe('Filter dateRange Feature', () => {
       expect(result.data).toBeInstanceOf(Array)
     })
 
+    describe('a date filter as one branch of a group', () => {
+      const created = 'Employees.createdAt'
+      const in2022 = { member: created, operator: 'inDateRange' as const, values: ['2022-01-01T00:00:00.000', '2022-12-31T23:59:59.999'] }
+      const named = (...names: string[]) => ({ member: 'Employees.name', operator: 'in' as const, values: names })
+      const names = async (query: Omit<SemanticQuery, 'dimensions' | 'order'>) =>
+        (await testExecutor.executeQuery({ ...query, dimensions: ['Employees.name'], order: { 'Employees.name': 'asc' } }))
+          .data.map(row => row['Employees.name'])
+
+      it('should match the date window or the other branch inside OR', async () => {
+        expect(await names({ measures: ['Employees.count'], filters: [{ or: [in2022, named('Alex Chen')] }] }))
+          .toEqual(['Alex Chen', 'Amanda White', 'Carlos Garcia', 'Rachel Green', 'Sarah Johnson'])
+      })
+
+      it('should match the date window and the other branch inside AND', async () => {
+        expect(await names({ measures: ['Employees.count'], filters: [{ and: [in2022, named('Alex Chen', 'Sarah Johnson')] }] }))
+          .toEqual(['Sarah Johnson'])
+      })
+
+      it('should leave out the day itself for afterDate at the end of that day', async () => {
+        const afterOct15 = { member: created, operator: 'afterDate' as const, values: ['2023-10-15T23:59:59.999'] }
+        expect(await names({ measures: ['Employees.count'], filters: [{ or: [afterOct15, named('Alex Chen')] }] }))
+          .toEqual(['Alex Chen', 'Employee With NULL Salary', 'James Wilson', 'No Department Employee'])
+      })
+
+      it('should apply a date filter nested two levels deep, OR inside AND', async () => {
+        const filters = [{ and: [named('Alex Chen', 'Rachel Green', 'Sarah Johnson'), { or: [in2022, named('__nobody__')] }] }]
+        expect(await names({ measures: ['Employees.count'], filters })).toEqual(['Rachel Green', 'Sarah Johnson'])
+      })
+
+      it('should filter the same rows with a top-level timeDimensions dateRange', async () => {
+        expect(await names({ measures: ['Employees.count'], timeDimensions: [{ dimension: created, dateRange: ['2022-01-01', '2022-12-31'] }] }))
+          .toEqual(['Amanda White', 'Carlos Garcia', 'Rachel Green', 'Sarah Johnson'])
+      })
+    })
+
     it('should work with multi-cube queries', async () => {
       const query: SemanticQuery = {
         measures: ['Employees.count', 'Departments.count'],
