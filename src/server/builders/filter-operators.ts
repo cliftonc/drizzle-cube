@@ -137,7 +137,7 @@ const handleInDateRange: FilterOperatorHandler = (ctx) => {
 
 const handleBeforeDate: FilterOperatorHandler = ({ fieldExpr, value, dateTimeBuilder }) => {
   const beforeValue = dateTimeBuilder.normalizeDate(value)
-  if (beforeValue) {
+  if (beforeValue !== null) {
     return lt(fieldExpr as AnyColumn, beforeValue)
   }
   return null
@@ -145,7 +145,7 @@ const handleBeforeDate: FilterOperatorHandler = ({ fieldExpr, value, dateTimeBui
 
 const handleAfterDate: FilterOperatorHandler = ({ fieldExpr, value, dateTimeBuilder }) => {
   const afterValue = dateTimeBuilder.normalizeDate(value)
-  if (afterValue) {
+  if (afterValue !== null) {
     return gt(fieldExpr as AnyColumn, afterValue)
   }
   return null

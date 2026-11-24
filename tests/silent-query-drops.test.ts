@@ -847,6 +847,13 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 15: a date that normalises to zero', () => {
+    it('applies beforeDate for the first day of 1970', async () => {
+      const filter: Filter = { member: 'Employees.createdAt', operator: 'beforeDate', values: ['1970-01-01'] }
+      expect(await countOf(employeeCount([filter]), 'Employees.count')).toBe(0)
+    })
+  })
+
   describe('bug 14: string operators with several values', () => {
     const nameFilter = (operator: FilterOperator, values: string[]): Filter =>
       ({ member: 'Employees.name', operator, values })
