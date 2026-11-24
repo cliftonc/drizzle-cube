@@ -12,7 +12,7 @@ import {
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
 import { QueryExecutor } from '../src/server/executor'
-import type { Cube } from '../src/server/types'
+import type { Cube, Filter, SemanticQuery } from '../src/server/types'
 
 import { 
   TestQueryBuilder, 
@@ -1112,6 +1112,37 @@ describe('Advanced Filter Operations', () => {
       await expect(async () => {
         await testExecutor.executeQuery(query as any)
       }).rejects.toThrow()
+    })
+  })
+
+  describe('OR groups with measures and with empty branches', () => {
+    const alex: Filter = { member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] }
+    const names = async (filters: Filter[], extra: Partial<SemanticQuery> = {}) =>
+      (await testExecutor.executeQuery({ measures: ['Employees.totalSalary'], dimensions: ['Employees.name'], filters, ...extra }))
+        .data.map(row => row['Employees.name']).sort()
+
+    it('should keep the groups that match either measure filter of an OR', async () => {
+      const all = (await testExecutor.executeQuery({ measures: ['Employees.totalSalary'], dimensions: ['Employees.name'] })).data
+      const expected = all
+        .filter(row => row['Employees.totalSalary'] !== null && (Number(row['Employees.totalSalary']) > 120000 || Number(row['Employees.totalSalary']) < 60000))
+        .map(row => row['Employees.name']).sort()
+
+      expect(expected.length).toBeGreaterThan(0)
+      expect(expected.length).toBeLessThan(all.length)
+      expect(await names([{ or: [
+        { member: 'Employees.totalSalary', operator: 'gt', values: [120000] },
+        { member: 'Employees.totalSalary', operator: 'lt', values: [60000] }
+      ] }])).toEqual(expected)
+    })
+
+    it('should drop an empty branch of an OR rather than let it match every row', async () => {
+      expect(await names([{ and: [{ and: [{ or: [{ and: [alex] }, { and: [] }] }] }] }])).toEqual(['Alex Chen'])
+    })
+
+    it('should apply no condition for an OR whose branches are all empty', async () => {
+      const everyone = await names([])
+      expect(everyone.length).toBeGreaterThan(1)
+      expect(await names([{ and: [{ or: [{ and: [] }, { and: [] }] }] }])).toEqual(everyone)
     })
   })
 })
