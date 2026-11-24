@@ -696,6 +696,19 @@ export interface CubeValidationIssue {
   message: string
 }
 
+/**
+ * Why the server refused a query: the fixed code of one validation error, the
+ * members it is about and, for an error about one filter, the operator. It
+ * holds no value the query sent, so it can be reported where the message
+ * cannot.
+ */
+export interface CubeValidationReason {
+  /** The translation key of the error's message, the same in every locale. */
+  code: string
+  members: string[]
+  operator?: string
+}
+
 export interface CubeResultSet {
   rawData(): any[]
   tablePivot(): any[]

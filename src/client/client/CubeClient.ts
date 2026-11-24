@@ -8,6 +8,7 @@ import type {
   CubeApiOptions,
   CubeResultSet,
   CubeValidationIssue,
+  CubeValidationReason,
   ExplainResult,
   ExplainOptions
 } from '../types.js'
@@ -34,12 +35,19 @@ export interface CubeSubscription {
 export class CubeQueryError extends Error {
   readonly status?: number
   readonly issues?: CubeValidationIssue[]
+  readonly reasons?: CubeValidationReason[]
 
-  constructor(message: string, status?: number, issues?: CubeValidationIssue[]) {
+  constructor(
+    message: string,
+    status?: number,
+    issues?: CubeValidationIssue[],
+    reasons?: CubeValidationReason[]
+  ) {
     super(message)
     this.name = 'CubeQueryError'
     this.status = status
     this.issues = issues
+    this.reasons = reasons
   }
 }
 
@@ -53,6 +61,7 @@ export class CubeQueryError extends Error {
 async function toQueryError(response: Response, fallback: string): Promise<CubeQueryError> {
   let message = `${fallback}: ${response.status}`
   let issues: CubeValidationIssue[] | undefined
+  let reasons: CubeValidationReason[] | undefined
 
   try {
     const text = await response.text()
@@ -60,6 +69,7 @@ async function toQueryError(response: Response, fallback: string): Promise<CubeQ
       const body = JSON.parse(text)
       message = body.error ? body.error : `${message} ${text}`
       if (Array.isArray(body.issues)) issues = body.issues
+      if (Array.isArray(body.reasons)) reasons = body.reasons
     } catch {
       // Not JSON — the raw text is the best detail available.
       message += ` ${text}`
@@ -68,7 +78,7 @@ async function toQueryError(response: Response, fallback: string): Promise<CubeQ
     // Body unreadable; the status alone will have to do.
   }
 
-  return new CubeQueryError(message, response.status, issues)
+  return new CubeQueryError(message, response.status, issues, reasons)
 }
 
 export class CubeClient {
@@ -293,7 +303,8 @@ export class CubeClient {
         return {
           ...new ResultSet({ data: [], annotation: {} }),
           error: result.error,
-          issues: result.issues
+          issues: result.issues,
+          reasons: result.reasons
         }
       }
 
