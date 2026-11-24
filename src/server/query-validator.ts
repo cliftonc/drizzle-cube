@@ -30,6 +30,8 @@ import { measureDependencies } from './measure-classification.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
+import type { TranslationKey, TranslationParams } from '../i18n/types.js'
+import type { ValidationDiagnostic } from './validation-diagnostic.js'
 
 type ValidationMode = 'regular' | 'comparison' | 'funnel' | 'flow' | 'retention'
 type EngineType = ReturnType<DatabaseAdapter['getEngineType']>
@@ -62,12 +64,39 @@ export interface QueryValidationIssue {
  */
 export class QueryValidationError extends Error {
   readonly issues: QueryValidationIssue[]
+  readonly reasons: QueryValidationReason[]
 
-  constructor(message: string, issues: QueryValidationIssue[]) {
+  constructor(message: string, issues: QueryValidationIssue[], reasons: QueryValidationReason[] = []) {
     super(message)
     this.name = 'QueryValidationError'
     this.issues = issues
+    this.reasons = reasons
   }
+}
+
+/**
+ * Why validation refused a query, in a form a monitor can count and group.
+ *
+ * Every validation error has one, in the order of the messages. It names the
+ * kind of error and the members it is about, and never holds a value the query
+ * sent, so it can be logged where the message cannot: some messages quote the
+ * value they refuse.
+ */
+export interface QueryValidationReason {
+  /**
+   * The translation key of the error's message, for example
+   * `server.validation.query.filterValuesRequired`. It is fixed for each kind
+   * of error, whatever the locale of the message.
+   */
+  code: string
+  /**
+   * The `Cube.field` references the error is about, as the query wrote them:
+   * one for a filter, several for a group of filters, none for an error about
+   * the whole query.
+   */
+  members: string[]
+  /** The filter's operator, when the error is about one filter. */
+  operator?: string
 }
 
 export interface QueryValidationResult {
@@ -75,24 +104,62 @@ export interface QueryValidationResult {
   errors: string[]
   /** Unknown members, when any — see {@link QueryValidationIssue}. */
   issues: QueryValidationIssue[]
+  /** One per entry of `errors`, in the same order — see {@link QueryValidationReason}. */
+  reasons: QueryValidationReason[]
 }
 
 /**
- * Collects both representations at once so the two can never drift: every
- * unknown-member error is also recorded structurally.
+ * Collects the validation errors of one query. An error is recorded by its
+ * translation key, so its message and its reason come from one entry and no
+ * error can lack a code.
  */
 class ValidationErrors {
-  readonly messages: string[] = []
+  private readonly entries: Array<{ message: string, reason: QueryValidationReason }> = []
   readonly issues: QueryValidationIssue[] = []
 
-  push(message: string): void {
-    this.messages.push(message)
+  get isEmpty(): boolean {
+    return this.entries.length === 0
+  }
+
+  /**
+   * @param members - The members the error is about, when `params.member` does
+   *   not name them
+   * @returns The message
+   */
+  push(key: TranslationKey, params: TranslationParams = {}, members?: string[]): string {
+    const message = t(key, params)
+    this.entries.push({
+      message,
+      reason: {
+        code: key,
+        members: members ?? (typeof params.member === 'string' ? [params.member] : []),
+        ...(typeof params.operator === 'string' && { operator: params.operator })
+      }
+    })
+    return message
+  }
+
+  pushDiagnostic({ key, params, members }: ValidationDiagnostic): void {
+    this.push(key, params, members)
   }
 
   /** Record an unknown member: prose for humans, structure for callers. */
-  pushMissingMember(source: QueryValidationIssue['source'], member: string, message: string): void {
-    this.messages.push(message)
-    this.issues.push({ source, member, message })
+  pushMissingMember(
+    source: QueryValidationIssue['source'],
+    member: string,
+    key: TranslationKey,
+    params: TranslationParams
+  ): void {
+    this.issues.push({ source, member, message: this.push(key, params, [member]) })
+  }
+
+  result(): QueryValidationResult {
+    return {
+      isValid: this.isEmpty,
+      errors: this.entries.map(entry => entry.message),
+      issues: this.issues,
+      reasons: this.entries.map(entry => entry.reason)
+    }
   }
 }
 
@@ -114,18 +181,18 @@ export function validateQueryAgainstCubes(
   const errors = new ValidationErrors()
   const activeModes = getActiveValidationModes(query)
   if (activeModes.length > 1) {
-    errors.push(t('server.validation.query.multipleQueryModes', { modes: activeModes.join(', ') }))
-    return { isValid: false, errors: errors.messages, issues: errors.issues }
+    errors.push('server.validation.query.multipleQueryModes', { modes: activeModes.join(', ') })
+    return errors.result()
   }
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
     validateSpecialMode(activeModes[0], query, cubes, errors)
     const stepFilters = stepFiltersOf(query).map(withServerGroups)
     validateFilters(stepFilters, cubes, engineType, errors, new Set())
-    if (errors.messages.length === 0) {
+    if (errors.isEmpty) {
       validateStepFilterMembers(query, stepFilters, cubes, errors)
     }
-    return { isValid: errors.messages.length === 0, errors: errors.messages, issues: errors.issues }
+    return errors.result()
   }
 
   // Track all referenced cubes
@@ -139,7 +206,7 @@ export function validateQueryAgainstCubes(
     validateFilters(query.filters, cubes, engineType, errors, referencedCubes)
     const unappliedFilter = multiFactFilterDiagnostic(query, cubes)
     if (unappliedFilter) {
-      errors.push(unappliedFilter)
+      errors.pushDiagnostic(unappliedFilter)
     }
   }
 
@@ -147,18 +214,14 @@ export function validateQueryAgainstCubes(
 
   // Ensure at least one cube is referenced
   if (referencedCubes.size === 0) {
-    errors.push(t('server.validation.query.mustReferenceAtLeastOneCube'))
+    errors.push('server.validation.query.mustReferenceAtLeastOneCube')
   }
 
   if (query.ungrouped) {
     validateUngroupedConstraints(query, cubes, errors, referencedCubes)
   }
 
-  return {
-    isValid: errors.messages.length === 0,
-    errors: errors.messages,
-    issues: errors.issues
-  }
+  return errors.result()
 }
 
 /**
@@ -175,7 +238,7 @@ function validateFilters(
   for (const filter of filters) {
     validateFilter(filter, cubes, errors, referencedCubes)
   }
-  if (errors.messages.length === 0) {
+  if (errors.isEmpty) {
     validateFilterEngineSupport(filters, engineType, errors)
   }
 }
@@ -211,9 +274,9 @@ function validateStepFilterMembers(
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
     if (cube?.measures?.[fieldName] && !cube.dimensions?.[fieldName]) {
-      errors.push(t('server.validation.query.stepFilterIsMeasure', { member }))
+      errors.push('server.validation.query.stepFilterIsMeasure', { member })
     } else if (readCube && cubeName !== readCube) {
-      errors.push(t('server.validation.query.stepFilterOnOtherCube', { member, cube: readCube }))
+      errors.push('server.validation.query.stepFilterOnOtherCube', { member, cube: readCube })
     }
   }
 }
@@ -250,12 +313,12 @@ function validateFunnelMode(query: SemanticQuery, cubes: Map<string, Cube>, erro
   if (typeof bindingKey === 'string') {
     const [cubeName] = bindingKey.split('.')
     if (cubeName && !cubes.has(cubeName)) {
-      errors.push(t('server.validation.query.funnelBindingKeyCubeNotFound', { cubeName }))
+      errors.push('server.validation.query.funnelBindingKeyCubeNotFound', { cubeName })
     }
   } else if (Array.isArray(bindingKey)) {
     for (const mapping of bindingKey) {
       if (!cubes.has(mapping.cube)) {
-        errors.push(t('server.validation.query.funnelBindingKeyCubeNotFound', { cubeName: mapping.cube }))
+        errors.push('server.validation.query.funnelBindingKeyCubeNotFound', { cubeName: mapping.cube })
       }
     }
   }
@@ -268,7 +331,7 @@ function validateFlowMode(query: SemanticQuery, cubes: Map<string, Cube>, errors
   if (typeof bindingKey === 'string') {
     const [cubeName] = bindingKey.split('.')
     if (cubeName && !cubes.has(cubeName)) {
-      errors.push(t('server.validation.query.flowBindingKeyCubeNotFound', { cubeName }))
+      errors.push('server.validation.query.flowBindingKeyCubeNotFound', { cubeName })
     }
   }
 }
@@ -279,7 +342,7 @@ function validateRetentionMode(query: SemanticQuery, cubes: Map<string, Cube>, e
   // Validate cube from time dimension exists
   const cubeName = extractCubeFromRetentionTimeDimension(retention.timeDimension)
   if (cubeName && !cubes.has(cubeName)) {
-    errors.push(t('server.validation.query.retentionCubeNotFound', { cubeName }))
+    errors.push('server.validation.query.retentionCubeNotFound', { cubeName })
   }
 
   // Validate binding key cube(s) exist
@@ -287,12 +350,12 @@ function validateRetentionMode(query: SemanticQuery, cubes: Map<string, Cube>, e
   if (typeof bindingKey === 'string') {
     const [bkCubeName] = bindingKey.split('.')
     if (bkCubeName && !cubes.has(bkCubeName)) {
-      errors.push(t('server.validation.query.retentionBindingKeyCubeNotFound', { cubeName: bkCubeName }))
+      errors.push('server.validation.query.retentionBindingKeyCubeNotFound', { cubeName: bkCubeName })
     }
   } else if (Array.isArray(bindingKey)) {
     for (const mapping of bindingKey) {
       if (!cubes.has(mapping.cube)) {
-        errors.push(t('server.validation.query.retentionBindingKeyCubeNotFound', { cubeName: mapping.cube }))
+        errors.push('server.validation.query.retentionBindingKeyCubeNotFound', { cubeName: mapping.cube })
       }
     }
   }
@@ -302,7 +365,7 @@ function validateRetentionMode(query: SemanticQuery, cubes: Map<string, Cube>, e
     for (const dim of retention.breakdownDimensions) {
       const [bdCubeName] = dim.split('.')
       if (bdCubeName && !cubes.has(bdCubeName)) {
-        errors.push(t('server.validation.query.retentionBreakdownCubeNotFound', { cubeName: bdCubeName }))
+        errors.push('server.validation.query.retentionBreakdownCubeNotFound', { cubeName: bdCubeName })
       }
     }
   }
@@ -327,7 +390,7 @@ function validateMeasures(
     const [cubeName, fieldName] = measure.split('.')
 
     if (!cubeName || !fieldName) {
-      errors.push(t('server.validation.query.invalidMeasureFormat', { measure }))
+      errors.push('server.validation.query.invalidMeasureFormat', { measure }, [measure])
       continue
     }
 
@@ -336,14 +399,14 @@ function validateMeasures(
     const cube = cubes.get(cubeName)
     if (!cube) {
       errors.pushMissingMember('measure', measure,
-        t('server.validation.query.cubeNotFoundForMeasure', { cubeName, measure }))
+        'server.validation.query.cubeNotFoundForMeasure', { cubeName, measure })
       continue
     }
 
     if (!cube.measures[fieldName]) {
       const hint = suggestionHint(fieldName, cubeName, Object.keys(cube.measures))
       errors.pushMissingMember('measure', measure,
-        t('server.validation.query.measureNotFound', { fieldName, cubeName, hint }))
+        'server.validation.query.measureNotFound', { fieldName, cubeName, hint })
     }
   }
 }
@@ -364,9 +427,9 @@ function validateMeasureFeatures(
     const [cubeName, fieldName] = member.split('.')
     const measure = cubes.get(cubeName)?.measures?.[fieldName]
     if (measure?.type === 'runningTotal') {
-      errors.push(t('server.validation.query.runningTotalNotSupported', { measure: member }))
+      errors.push('server.validation.query.runningTotalNotSupported', { measure: member }, [member])
     } else if (measure?.rollingWindow) {
-      errors.push(t('server.validation.query.rollingWindowNotSupported', { measure: member }))
+      errors.push('server.validation.query.rollingWindowNotSupported', { measure: member }, [member])
     }
   }
 }
@@ -383,7 +446,7 @@ function validateDimensions(
     const [cubeName, fieldName] = dimension.split('.')
 
     if (!cubeName || !fieldName) {
-      errors.push(t('server.validation.query.invalidDimensionFormat', { dimension }))
+      errors.push('server.validation.query.invalidDimensionFormat', { dimension }, [dimension])
       continue
     }
 
@@ -392,14 +455,14 @@ function validateDimensions(
     const cube = cubes.get(cubeName)
     if (!cube) {
       errors.pushMissingMember('dimension', dimension,
-        t('server.validation.query.cubeNotFoundForDimension', { cubeName, dimension }))
+        'server.validation.query.cubeNotFoundForDimension', { cubeName, dimension })
       continue
     }
 
     if (!cube.dimensions[fieldName]) {
       const hint = suggestionHint(fieldName, cubeName, Object.keys(cube.dimensions))
       errors.pushMissingMember('dimension', dimension,
-        t('server.validation.query.dimensionNotFound', { fieldName, cubeName, hint }))
+        'server.validation.query.dimensionNotFound', { fieldName, cubeName, hint })
     }
   }
 }
@@ -416,7 +479,7 @@ function validateTimeDimensions(
     const [cubeName, fieldName] = timeDimension.dimension.split('.')
 
     if (!cubeName || !fieldName) {
-      errors.push(t('server.validation.query.invalidTimeDimensionFormat', { dimension: timeDimension.dimension }))
+      errors.push('server.validation.query.invalidTimeDimensionFormat', { dimension: timeDimension.dimension }, [timeDimension.dimension])
       continue
     }
 
@@ -425,14 +488,14 @@ function validateTimeDimensions(
     const cube = cubes.get(cubeName)
     if (!cube) {
       errors.pushMissingMember('timeDimension', timeDimension.dimension,
-        t('server.validation.query.cubeNotFoundForTimeDimension', { cubeName, dimension: timeDimension.dimension }))
+        'server.validation.query.cubeNotFoundForTimeDimension', { cubeName, dimension: timeDimension.dimension })
       continue
     }
 
     // timeDimensions reference dimensions
     if (!cube.dimensions[fieldName]) {
       errors.pushMissingMember('timeDimension', timeDimension.dimension,
-        t('server.validation.query.timeDimensionNotFound', { fieldName, cubeName }))
+        'server.validation.query.timeDimensionNotFound', { fieldName, cubeName })
     }
 
     validateTimeDimensionRanges(timeDimension, errors)
@@ -445,11 +508,11 @@ function validateTimeDimensions(
 const RELATIVE_RANGE_EXAMPLES = "'today', 'last 7 days', 'last 3 months', 'this month', 'last quarter', 'next week'"
 
 function pushInvalidDateRange(errors: ValidationErrors, member: string, dateRange: unknown): void {
-  errors.push(t('server.validation.query.invalidDateRange', {
+  errors.push('server.validation.query.invalidDateRange', {
     dateRange: JSON.stringify(dateRange),
     member,
     examples: RELATIVE_RANGE_EXAMPLES
-  }))
+  })
 }
 
 /** Reject a timeDimension range the SQL builder would refuse (unparseable, impossible or reversed). */
@@ -459,7 +522,7 @@ function validateTimeDimensionRange(member: string, range: unknown, errors: Vali
     return
   }
   const result = validateDateRangeInput(range)
-  if (!result.valid) errors.push(timeDimensionDateRangeDiagnostic(member, result))
+  if (!result.valid) errors.pushDiagnostic(timeDimensionDateRangeDiagnostic(member, result))
 }
 
 /** Reject timeDimension dateRange / compareDateRange entries that would not resolve. */
@@ -483,9 +546,9 @@ function validateGranularityLessTimeDimensions(query: SemanticQuery, errors: Val
   const timeDimensions = query.timeDimensions ?? []
   const filterOnly = timeDimensions.filter(isFilterOnlyTimeDimension)
   if (filterOnly.length > 0 && filterOnly.length === timeDimensions.length) {
-    errors.push(t('server.validation.query.granularityLessTimeDimensionOnly', {
+    errors.push('server.validation.query.granularityLessTimeDimensionOnly', {
       dimension: filterOnly[0].dimension
-    }))
+    }, [filterOnly[0].dimension])
   }
 }
 
@@ -509,28 +572,28 @@ function validateUngroupedConstraints(
   const hasDimensions = (query.dimensions && query.dimensions.length > 0) ||
                         (query.timeDimensions && query.timeDimensions.length > 0)
   if (!hasDimensions) {
-    errors.push(t('server.validation.query.ungroupedRequiresDimension'))
+    errors.push('server.validation.query.ungroupedRequiresDimension')
   }
 
   // Reject incompatible query modes
   if (query.funnel) {
-    errors.push(t('server.validation.query.ungroupedIncompatibleFunnel'))
+    errors.push('server.validation.query.ungroupedIncompatibleFunnel')
   }
   if (query.flow) {
-    errors.push(t('server.validation.query.ungroupedIncompatibleFlow'))
+    errors.push('server.validation.query.ungroupedIncompatibleFlow')
   }
   if (query.retention) {
-    errors.push(t('server.validation.query.ungroupedIncompatibleRetention'))
+    errors.push('server.validation.query.ungroupedIncompatibleRetention')
   }
 
   // Reject compareDateRange
   if (query.timeDimensions?.some(td => td.compareDateRange && td.compareDateRange.length > 0)) {
-    errors.push(t('server.validation.query.ungroupedIncompatibleCompareDateRange'))
+    errors.push('server.validation.query.ungroupedIncompatibleCompareDateRange')
   }
 
   // Reject fillMissingDates
   if (query.timeDimensions?.some(td => td.fillMissingDates === true)) {
-    errors.push(t('server.validation.query.ungroupedIncompatibleFillMissingDates'))
+    errors.push('server.validation.query.ungroupedIncompatibleFillMissingDates')
   }
 
   validateUngroupedMeasures(query, cubes, errors)
@@ -553,18 +616,16 @@ function validateUngroupedMeasures(
     if (!measure) continue
 
     if (UNGROUPED_INCOMPATIBLE_MEASURE_TYPES.has(measure.type)) {
-      errors.push(
-        `Measure '${measureName}' has type '${measure.type}' which is incompatible with ungrouped queries. ` +
-        `Only ${UNGROUPED_ALLOWED_MEASURE_TYPES.join(', ')} types are allowed.`
-      )
+      errors.push('server.validation.query.ungroupedIncompatibleMeasureType', {
+        measure: measureName,
+        type: measure.type,
+        allowed: UNGROUPED_ALLOWED_MEASURE_TYPES.join(', ')
+      }, [measureName])
     }
 
     // Reject measures with filters (require CASE WHEN + aggregate)
     if (measure.filters && measure.filters.length > 0) {
-      errors.push(
-        `Measure '${measureName}' has filters which are incompatible with ungrouped queries ` +
-        `(measure filters require aggregation)`
-      )
+      errors.push('server.validation.query.ungroupedIncompatibleFilteredMeasure', { measure: measureName }, [measureName])
     }
   }
 }
@@ -583,7 +644,7 @@ function validateUngroupedMeasureFilters(
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
     if (cube?.measures[fieldName] && !cube.dimensions[fieldName]) {
-      errors.push(t('server.validation.query.ungroupedIncompatibleMeasureFilter', { member }))
+      errors.push('server.validation.query.ungroupedIncompatibleMeasureFilter', { member })
     }
   }
 }
@@ -611,10 +672,10 @@ function validateUngroupedHasManyJoins(
     const analysis = planner.analyzeJoinPathForTarget(cubes, primaryCube, targetCube, query)
     const hasManyStep = analysis.path?.find(step => step.relationship === 'hasMany')
     if (hasManyStep) {
-      errors.push(
-        `Ungrouped queries are incompatible with hasMany relationships ` +
-        `(${hasManyStep.fromCube} → ${hasManyStep.toCube} is hasMany)`
-      )
+      errors.push('server.validation.query.ungroupedIncompatibleHasMany', {
+        fromCube: hasManyStep.fromCube,
+        toCube: hasManyStep.toCube
+      })
     }
   }
 }
@@ -629,9 +690,9 @@ function validateFilterEngineSupport(
   errors: ValidationErrors
 ): void {
   if (engineType === undefined || engineType === 'postgres') return
-  for (const { operator } of flattenFilters(filters)) {
+  for (const { member, operator } of flattenFilters(filters)) {
     if (POSTGRES_ONLY_FILTER_OPERATORS.has(operator)) {
-      errors.push(t('server.errors.arrayFilterOperatorUnsupported', { operator, engine: engineType }))
+      errors.push('server.errors.arrayFilterOperatorUnsupported', { member, operator, engine: engineType })
     }
   }
 }
@@ -653,9 +714,9 @@ function validateFilter(
 ): void {
   const shapeKeys = FILTER_SHAPE_KEYS.filter(key => key in filter)
   if (shapeKeys.length > 1) {
-    errors.push(t('server.validation.query.filterMixesShapes', {
+    errors.push('server.validation.query.filterMixesShapes', {
       keys: shapeKeys.map(key => `'${key}'`).join(', ')
-    }))
+    })
     return
   }
 
@@ -663,7 +724,7 @@ function validateFilter(
   if ('and' in filter || 'or' in filter) {
     const logicalFilters = filter.and ?? filter.or
     if (!Array.isArray(logicalFilters)) {
-      errors.push(t('server.validation.query.filterGroupMustBeList', { key: shapeKeys[0] }))
+      errors.push('server.validation.query.filterGroupMustBeList', { key: shapeKeys[0] })
       return
     }
     for (const subFilter of logicalFilters) {
@@ -677,14 +738,14 @@ function validateFilter(
 
   // Handle simple filter condition
   if (!('member' in filter)) {
-    errors.push(t('server.validation.query.filterMustHaveMember'))
+    errors.push('server.validation.query.filterMustHaveMember')
     return
   }
 
   const [cubeName, fieldName] = filter.member.split('.')
   
   if (!cubeName || !fieldName) {
-    errors.push(t('server.validation.query.invalidFilterMemberFormat', { member: filter.member }))
+    errors.push('server.validation.query.invalidFilterMemberFormat', { member: filter.member })
     return
   }
 
@@ -692,14 +753,14 @@ function validateFilter(
   // Check the shape even if the referenced cube has since been removed.
   if (filter.operator === 'inDateRange') {
     const result = validateInDateRange(filter.values, filter.dateRange)
-    if (!result.valid) errors.push(inDateRangeDiagnostic(filter.member, result))
+    if (!result.valid) errors.pushDiagnostic(inDateRangeDiagnostic(filter.member, result))
   }
 
   // Check if cube exists
   const cube = cubes.get(cubeName)
   if (!cube) {
     errors.pushMissingMember('filter', filter.member,
-      t('server.validation.query.cubeNotFoundForFilter', { cubeName, member: filter.member }))
+      'server.validation.query.cubeNotFoundForFilter', { cubeName, member: filter.member })
     return
   }
 
@@ -709,14 +770,14 @@ function validateFilter(
       ? `. Did you mean one of: ${[...Object.keys(cube.dimensions), ...Object.keys(cube.measures)].slice(0, 5).map(f => `'${cubeName}.${f}'`).join(', ')}?`
       : ''
     errors.pushMissingMember('filter', filter.member,
-      t('server.validation.query.filterFieldNotFound', { fieldName, cubeName, hint }))
+      'server.validation.query.filterFieldNotFound', { fieldName, cubeName, hint })
   }
 
   const dimensionType = cube.dimensions[fieldName]?.type
   if (dimensionType && dimensionType !== 'time' && DATE_FILTER_OPERATORS.has(filter.operator)) {
-    errors.push(t('server.validation.query.dateOperatorNeedsTimeDimension', {
+    errors.push('server.validation.query.dateOperatorNeedsTimeDimension', {
       member: filter.member, operator: filter.operator, type: dimensionType
-    }))
+    })
   }
 
   validateFilterOperatorAndValues(filter, errors)
@@ -742,16 +803,16 @@ const SINGLE_DATE_OPERATORS = new Set(['beforeDate', 'afterDate'])
 function validateFilterOperatorAndValues(filter: FilterCondition, errors: ValidationErrors): void {
   const { member, operator } = filter
   if (!isSupportedFilterOperator(operator)) {
-    errors.push(t('server.validation.query.unknownFilterOperator', {
+    errors.push('server.validation.query.unknownFilterOperator', {
       operator: String(operator),
       member,
       operators: SUPPORTED_FILTER_OPERATORS.join(', ')
-    }))
+    })
     return
   }
 
   if (operator !== 'inDateRange' && (filter.dateRange ?? undefined) !== undefined) {
-    errors.push(t('server.validation.query.dateRangeNeedsInDateRange', { member, operator }))
+    errors.push('server.validation.query.dateRangeNeedsInDateRange', { member, operator })
     return
   }
 
@@ -760,31 +821,31 @@ function validateFilterOperatorAndValues(filter: FilterCondition, errors: Valida
 
   const values: unknown[] = Array.isArray(filter.values) ? Array.from(filter.values) : []
   if (values.length === 0) {
-    errors.push(t('server.validation.query.filterValuesRequired', { member, operator }))
+    errors.push('server.validation.query.filterValuesRequired', { member, operator })
     return
   }
 
   if (!values.every(isComparableFilterValue)) {
-    errors.push(t('server.validation.query.filterValueNotComparable', { member, operator }))
+    errors.push('server.validation.query.filterValueNotComparable', { member, operator })
     return
   }
 
   if (expectedCount !== 'any' && values.length !== expectedCount) {
-    errors.push(t('server.validation.query.filterValueCount', {
+    errors.push('server.validation.query.filterValueCount', {
       member,
       operator,
       expected: expectedCount,
       actual: values.length
-    }))
+    })
     return
   }
 
   if (SINGLE_DATE_OPERATORS.has(operator) && !isValidDateValue(values[0])) {
-    errors.push(t('server.validation.query.invalidDateValue', {
+    errors.push('server.validation.query.invalidDateValue', {
       member,
       operator,
       value: JSON.stringify(values[0])
-    }))
+    })
   }
 }
 
@@ -807,10 +868,10 @@ function validateOrGroupMemberKinds(
     else if (cube?.dimensions[fieldName]) dimensions.push(member)
   }
   if (measures.length > 0 && dimensions.length > 0) {
-    errors.push(t('server.validation.query.orMixesMeasuresAndDimensions', {
+    errors.push('server.validation.query.orMixesMeasuresAndDimensions', {
       measures: measures.join(', '),
       dimensions: dimensions.join(', ')
-    }))
+    }, [...measures, ...dimensions])
   }
 }
 

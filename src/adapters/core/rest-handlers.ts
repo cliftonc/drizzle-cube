@@ -11,6 +11,7 @@
 
 import type { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { SemanticQuery, SecurityContext, ExplainOptions } from '../../server/index.js'
+import { QueryValidationError } from '../../server/index.js'
 import {
   handleDryRun,
   handleBatchRequest,
@@ -37,6 +38,15 @@ export interface RestHandlers {
   handleExplainPost<TRes>(port: HttpPort<TRes>, getBaseSecurityContext: BaseSecurityContextThunk): Promise<TRes>
 }
 
+/** The 400 body of a failed dry-run, with the reasons of a refused query. */
+function dryRunFailure(error: unknown) {
+  return {
+    error: error instanceof Error ? error.message : 'Dry-run validation failed',
+    valid: false,
+    ...(error instanceof QueryValidationError && error.reasons.length > 0 && { reasons: error.reasons })
+  }
+}
+
 export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHandlers {
   /** Shared SQL-generation tail: validate, require a referenced cube, generate, format. */
   async function runSql<TRes>(
@@ -46,7 +56,12 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
   ): Promise<TRes> {
     const validation = semanticLayer.validateQuery(query, securityContext)
     if (!validation.isValid) {
-      return port.send(400, formatErrorResponse(`Query validation failed: ${validation.errors.join(', ')}`, 400))
+      return port.send(400, formatErrorResponse(
+        `Query validation failed: ${validation.errors.join(', ')}`,
+        400,
+        undefined,
+        validation.reasons
+      ))
     }
 
     // For SQL generation, we need at least one cube referenced
@@ -142,10 +157,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       return port.send(200, result)
     } catch (error) {
       console.error('Dry-run error:', error)
-      return port.send(400, {
-        error: error instanceof Error ? error.message : 'Dry-run validation failed',
-        valid: false
-      })
+      return port.send(400, dryRunFailure(error))
     }
   }
 
@@ -164,10 +176,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       return port.send(200, result)
     } catch (error) {
       console.error('Dry-run error:', error)
-      return port.send(400, {
-        error: error instanceof Error ? error.message : 'Dry-run validation failed',
-        valid: false
-      })
+      return port.send(400, dryRunFailure(error))
     }
   }
 
@@ -215,7 +224,10 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
 
       const validation = semanticLayer.validateQuery(query, securityContext)
       if (!validation.isValid) {
-        return port.send(400, { error: `Query validation failed: ${validation.errors.join(', ')}` })
+        return port.send(400, {
+          error: `Query validation failed: ${validation.errors.join(', ')}`,
+          ...(validation.reasons?.length && { reasons: validation.reasons })
+        })
       }
 
       const explainResult = await semanticLayer.explainQuery(query, securityContext, options)

@@ -11,6 +11,7 @@ import type {
   QuerySuggestion,
   AIValidationResult,
   QueryValidationIssue,
+  QueryValidationReason,
   ExecutionOptions
 } from '../server/index.js'
 import {
@@ -175,7 +176,11 @@ function validateDryRunQuery(
 ): void {
   const validation = semanticLayer.validateQuery(query, securityContext)
   if (!validation.isValid) {
-    throw new Error(`${label} validation failed: ${validation.errors.join(', ')}`)
+    throw new QueryValidationError(
+      `${label} validation failed: ${validation.errors.join(', ')}`,
+      validation.issues,
+      validation.reasons
+    )
   }
 }
 
@@ -534,16 +539,22 @@ export function formatMetaResponse(metadata: any) {
  * a dashboard dropping the column for a deleted attribute, say — has something
  * structured to read. Splitting the joined string back apart is not reliable,
  * since the per-field hints contain the same separator.
+ *
+ * `reasons` is additive too: the fixed code, members and operator of each
+ * validation error, with no value the query sent, for a caller that counts or
+ * reports refused queries.
  */
 export function formatErrorResponse(
   error: string | Error,
   status: number = 500,
-  issues?: QueryValidationIssue[]
+  issues?: QueryValidationIssue[],
+  reasons?: QueryValidationReason[]
 ) {
   return {
     error: error instanceof Error ? error.message : error,
     status,
-    ...(issues?.length && { issues })
+    ...(issues?.length && { issues }),
+    ...(reasons?.length && { reasons })
   }
 }
 
@@ -601,6 +612,7 @@ export async function handleBatchRequest(
         // present as a key so both branches share a shape and callers can read
         // `.error` without narrowing the union first.
         issues: reason instanceof QueryValidationError ? reason.issues : undefined,
+        reasons: reason instanceof QueryValidationError ? reason.reasons : undefined,
         query: queries[index] // Include the query that failed for debugging
       }
     }

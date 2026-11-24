@@ -75,7 +75,8 @@ export class ModeRouter {
       if (!validation.isValid) {
         throw new QueryValidationError(
           t('server.errors.queryValidationFailed', { errors: validation.errors.join(', ') }),
-          validation.issues
+          validation.issues,
+          validation.reasons
         )
       }
     }

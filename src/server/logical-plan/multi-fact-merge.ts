@@ -12,7 +12,7 @@ import type { Cube } from '../types/index.js'
 import type { Filter, SemanticQuery } from '../types/query.js'
 import { resolveCubeReference } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
-import { t } from '../../i18n/runtime.js'
+import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 
 /** The cubes a multi-fact merge reads. */
 export interface MultiFactMergeCubes {
@@ -80,23 +80,27 @@ export function detectMultiFactMerge(
  * - an `or` group on more than one cube would lose a branch in each group that
  *   cannot read it, and the branches left would narrow that group alone.
  *
- * @returns The message, naming the filter members and the cubes a filter can
+ * @returns The error, naming the filter members and the cubes a filter can
  *   be on, or null when the query is not a multi-fact merge or the merge
  *   applies every filter
  */
 export function multiFactFilterDiagnostic(
   query: SemanticQuery,
   cubes: Map<string, Cube>
-): string | null {
+): ValidationDiagnostic | null {
   if (!query.filters?.length) return null
   const merge = detectMultiFactMerge(query, cubes)
   if (!merge) return null
 
   const quoted = (names: Iterable<string>) => Array.from(names, name => `'${name}'`).join(', ')
-  const naming = (members: Set<string>) => ({
-    members: quoted(members),
-    measureCubes: quoted(merge.measureCubeNames),
-    sharedCube: merge.sharedDimensionCubeName
+  const naming = (key: ValidationDiagnostic['key'], members: Set<string>): ValidationDiagnostic => ({
+    key,
+    params: {
+      members: quoted(members),
+      measureCubes: quoted(merge.measureCubeNames),
+      sharedCube: merge.sharedDimensionCubeName
+    },
+    members: [...members]
   })
 
   const readCubes = new Set([...merge.measureCubeNames, merge.sharedDimensionCubeName])
@@ -106,11 +110,11 @@ export function multiFactFilterDiagnostic(
       .filter(member => !readCubes.has(member.split('.')[0]))
   )
   if (outsideMerge.size > 0) {
-    return t('server.errors.multiFactFilterOutsideMerge', naming(outsideMerge))
+    return naming('server.errors.multiFactFilterOutsideMerge', outsideMerge)
   }
 
   const acrossCubes = new Set(query.filters.flatMap(membersOfOrGroupsAcrossCubes))
-  return acrossCubes.size > 0 ? t('server.errors.multiFactOrGroupAcrossCubes', naming(acrossCubes)) : null
+  return acrossCubes.size > 0 ? naming('server.errors.multiFactOrGroupAcrossCubes', acrossCubes) : null
 }
 
 /**

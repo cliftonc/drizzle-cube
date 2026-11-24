@@ -92,7 +92,8 @@ export function createCubeHttpHandler(options: CubeHttpHandlerOptions): CubeHttp
       return port.send(400, formatErrorResponse(
         `Query validation failed: ${validation.errors.join(', ')}`,
         400,
-        validation.issues
+        validation.issues,
+        validation.reasons
       ))
     }
 

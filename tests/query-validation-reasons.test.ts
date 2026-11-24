@@ -1,0 +1,197 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
+import { testSecurityContexts } from './helpers/enhanced-test-data'
+import { getTestCubes } from './helpers/test-cubes'
+import { QueryExecutor } from '../src/server/executor'
+import { validateQueryAgainstCubes } from '../src/server/query-validator'
+import type { QueryValidationReason } from '../src/server/query-validator'
+import type { Cube, Filter, SemanticQuery } from '../src/server/types'
+import { isTranslationKey } from '../src/i18n/runtime'
+
+const SENT_VALUE = 'value-the-query-sent'
+
+const query = (code: string) => `server.validation.query.${code}`
+const filtered = (...filters: unknown[]): SemanticQuery => ({
+  measures: ['Employees.count'],
+  filters: filters as Filter[]
+})
+const merged = (...filters: Filter[]): SemanticQuery => ({
+  measures: ['Productivity.recordCount', 'TimeEntries.totalHours'],
+  dimensions: ['Employees.name'],
+  filters
+})
+const flow = (filter: Filter): SemanticQuery => ({
+  flow: {
+    bindingKey: 'Productivity.employeeId',
+    timeDimension: 'Productivity.date',
+    eventDimension: 'Productivity.happinessLevel',
+    startingStep: { name: 'Start', filter },
+    stepsBefore: 0,
+    stepsAfter: 1
+  }
+})
+
+const named: Filter = { member: 'Employees.name', operator: 'equals', values: [SENT_VALUE] }
+const counted: Filter = { member: 'Employees.count', operator: 'gt', values: [1] }
+
+type Refused = [label: string, query: SemanticQuery, reasons: QueryValidationReason[]]
+
+const REFUSED: Refused[] = [
+  ['a filter with no values',
+    filtered({ member: 'Employees.name', operator: 'equals', values: [] }),
+    [{ code: query('filterValuesRequired'), members: ['Employees.name'], operator: 'equals' }]],
+  ['a value the SQL layer does not compare against',
+    filtered({ member: 'Employees.name', operator: 'in', values: [SENT_VALUE, ''] }),
+    [{ code: query('filterValueNotComparable'), members: ['Employees.name'], operator: 'in' }]],
+  ['more values than the operator reads',
+    filtered({ member: 'Employees.salary', operator: 'gt', values: [1, 2] }),
+    [{ code: query('filterValueCount'), members: ['Employees.salary'], operator: 'gt' }]],
+  ['a date operator on a member that is not a time',
+    filtered({ member: 'Employees.name', operator: 'beforeDate', values: ['2024-01-01'] }),
+    [{ code: query('dateOperatorNeedsTimeDimension'), members: ['Employees.name'], operator: 'beforeDate' }]],
+  ['a date that does not parse',
+    filtered({ member: 'Employees.createdAt', operator: 'beforeDate', values: [SENT_VALUE] }),
+    [{ code: query('invalidDateValue'), members: ['Employees.createdAt'], operator: 'beforeDate' }]],
+  ['a dateRange beside an operator other than inDateRange',
+    filtered({ member: 'Employees.createdAt', operator: 'beforeDate', values: ['2024-01-01'], dateRange: SENT_VALUE }),
+    [{ code: query('dateRangeNeedsInDateRange'), members: ['Employees.createdAt'], operator: 'beforeDate' }]],
+  ['an unknown operator',
+    filtered({ member: 'Employees.name', operator: 'matches', values: [SENT_VALUE] }),
+    [{ code: query('unknownFilterOperator'), members: ['Employees.name'], operator: 'matches' }]],
+  ['inDateRange values that do not resolve',
+    filtered({ member: 'Employees.createdAt', operator: 'inDateRange', values: [SENT_VALUE] }),
+    [{ code: query('invalidInDateRangeValues'), members: ['Employees.createdAt'], operator: 'inDateRange' }]],
+  ['a time dimension range that does not resolve',
+    { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day', dateRange: SENT_VALUE }] },
+    [{ code: query('invalidDateRange'), members: ['Employees.createdAt'] }]],
+  ['and beside or in one filter',
+    filtered({ and: [named], or: [named] }),
+    [{ code: query('filterMixesShapes'), members: [] }]],
+  ['a group that is not a list',
+    filtered({ and: SENT_VALUE }),
+    [{ code: query('filterGroupMustBeList'), members: [] }]],
+  ['an or of a measure filter and a dimension filter',
+    filtered({ or: [counted, named] }),
+    [{ code: query('orMixesMeasuresAndDimensions'), members: ['Employees.count', 'Employees.name'] }]],
+  ['an unknown measure',
+    { measures: ['Employees.nope'] },
+    [{ code: query('measureNotFound'), members: ['Employees.nope'] }]],
+  ['a filter on an unknown member',
+    filtered({ member: 'Employees.nope', operator: 'equals', values: [SENT_VALUE] }),
+    [{ code: query('filterFieldNotFound'), members: ['Employees.nope'] }]],
+  ['a measure in an ungrouped query that needs aggregation',
+    { ungrouped: true, measures: ['Employees.count'], dimensions: ['Employees.name'] },
+    [{ code: query('ungroupedIncompatibleMeasureType'), members: ['Employees.count'] }]],
+  ['a runningTotal measure',
+    { measures: ['Employees.runningSalary'] },
+    [{ code: query('runningTotalNotSupported'), members: ['Employees.runningSalary'] }]],
+  ['a measure with a rollingWindow',
+    { measures: ['Employees.rollingSalary'] },
+    [{ code: query('rollingWindowNotSupported'), members: ['Employees.rollingSalary'] }]],
+  ['a flow starting step filter on a measure',
+    flow({ member: 'Productivity.recordCount', operator: 'gt', values: [1] }),
+    [{ code: query('stepFilterIsMeasure'), members: ['Productivity.recordCount'] }]],
+  ['a flow starting step filter on another cube',
+    flow(named),
+    [{ code: query('stepFilterOnOtherCube'), members: ['Employees.name'] }]],
+  ['a filter on a cube outside a multi-fact merge',
+    merged({ member: 'Departments.name', operator: 'equals', values: [SENT_VALUE] }),
+    [{ code: 'server.errors.multiFactFilterOutsideMerge', members: ['Departments.name'] }]],
+  ['an or group across cubes in a multi-fact merge',
+    merged({ or: [{ member: 'Productivity.linesOfCode', operator: 'gte', values: [0] }, named] }),
+    [{ code: 'server.errors.multiFactOrGroupAcrossCubes', members: ['Productivity.linesOfCode', 'Employees.name'] }]]
+]
+
+describe('Query validation reasons', () => {
+  let executor: QueryExecutor
+  let close: () => void
+  let cubes: Map<string, Cube>
+
+  beforeAll(async () => {
+    const db = await createTestDatabaseExecutor()
+    close = db.close
+    executor = new QueryExecutor(db.executor)
+    const { employees } = await getTestSchema()
+    cubes = await getTestCubes()
+    const base = cubes.get('Employees')!
+    cubes.set('Employees', {
+      ...base,
+      measures: {
+        ...base.measures,
+        runningSalary: { name: 'runningSalary', type: 'runningTotal', sql: employees.salary },
+        rollingSalary: { name: 'rollingSalary', type: 'sum', sql: employees.salary, rollingWindow: { trailing: '7 day' } }
+      }
+    })
+  })
+
+  afterAll(() => close())
+
+  it.each(REFUSED)('should give %s its code, members and operator', (_label, refused, reasons) => {
+    expect(validateQueryAgainstCubes(cubes, refused).reasons).toEqual(reasons)
+  })
+
+  it('should name the engine an array operator is refused on', () => {
+    const refused = filtered({ member: 'Employees.tags', operator: 'arrayContains', values: [SENT_VALUE] })
+
+    expect(validateQueryAgainstCubes(cubes, refused, 'sqlite').reasons).toEqual([
+      { code: 'server.errors.arrayFilterOperatorUnsupported', members: ['Employees.tags'], operator: 'arrayContains' }
+    ])
+  })
+
+  it('should give every error one reason whose code is a message key', () => {
+    for (const [label, refused] of REFUSED) {
+      const { errors, reasons } = validateQueryAgainstCubes(cubes, refused)
+
+      expect(errors.length, label).toBeGreaterThan(0)
+      expect(reasons, label).toHaveLength(errors.length)
+      expect(reasons.filter(reason => !isTranslationKey(reason.code)), label).toEqual([])
+    }
+  })
+
+  it('should keep the values a filter sent out of every reason', () => {
+    const sent = REFUSED.filter(([, refused]) => JSON.stringify(refused).includes(SENT_VALUE))
+    expect(sent.length).toBeGreaterThan(5)
+
+    for (const [label, refused] of sent) {
+      const { reasons } = validateQueryAgainstCubes(cubes, refused)
+
+      expect(JSON.stringify(reasons), label).not.toContain(SENT_VALUE)
+      expect(reasons.flatMap(reason => Object.keys(reason)).filter(key => !['code', 'members', 'operator'].includes(key)), label).toEqual([])
+    }
+  })
+
+  it('should report several errors in the order of their messages', () => {
+    const { errors, reasons } = validateQueryAgainstCubes(cubes, filtered(
+      { member: 'Employees.name', operator: 'equals', values: [] },
+      { member: 'Employees.salary', operator: 'gt', values: [1, 2] }
+    ))
+
+    expect(errors).toHaveLength(2)
+    expect(reasons.map(reason => reason.code)).toEqual([query('filterValuesRequired'), query('filterValueCount')])
+  })
+
+  it('should have no reasons for a query it accepts', () => {
+    expect(validateQueryAgainstCubes(cubes, filtered(named))).toMatchObject({ isValid: true, errors: [], reasons: [] })
+  })
+
+  it('should leave issues to unknown members', () => {
+    const { issues } = validateQueryAgainstCubes(cubes, {
+      measures: ['Employees.nope'],
+      filters: [{ member: 'Employees.name', operator: 'equals', values: [] }]
+    })
+
+    expect(issues.map(issue => [issue.source, issue.member])).toEqual([['measure', 'Employees.nope']])
+  })
+
+  it.each<[string, (refused: SemanticQuery) => Promise<unknown>]>([
+    ['execute', refused => executor.execute(cubes, refused, testSecurityContexts.org1)],
+    ['dryRunSQL', refused => executor.dryRunSQL(cubes, refused, testSecurityContexts.org1)]
+  ])('should carry the reasons on the error %s throws', async (_label, run) => {
+    const refused = filtered({ member: 'Employees.name', operator: 'equals', values: [] })
+
+    await expect(run(refused)).rejects.toMatchObject({
+      name: 'QueryValidationError',
+      reasons: [{ code: query('filterValuesRequired'), members: ['Employees.name'], operator: 'equals' }]
+    })
+  })
+})
