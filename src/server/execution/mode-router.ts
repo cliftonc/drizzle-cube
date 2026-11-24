@@ -10,6 +10,7 @@ import type { Cube, SemanticQuery } from '../types/index.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { safeKey } from '../cube-utils.js'
 import { validateQueryAgainstCubes, QueryValidationError } from '../query-validator.js'
+import { refusal } from '../validation-diagnostic.js'
 import type { ComparisonQueryBuilder } from '../builders/comparison-query-builder.js'
 import type { FunnelQueryBuilder } from '../builders/funnel-query-builder.js'
 import type { FlowQueryBuilder } from '../builders/flow-query-builder.js'
@@ -87,21 +88,21 @@ export class ModeRouter {
       funnel: () => {
         const validation = this.builders.funnel.validateConfig(query.funnel!, cubes)
         if (!validation.isValid) {
-          throw new Error(t('server.errors.funnelValidationFailed', { errors: validation.errors.join(', ') }))
+          throw refusal({ key: 'server.errors.funnelValidationFailed', params: { errors: validation.errors.join(', ') } })
         }
         validateStandard()
       },
       flow: () => {
         const validation = this.builders.flow.validateConfig(query.flow!, cubes)
         if (!validation.isValid) {
-          throw new Error(t('server.errors.flowValidationFailed', { errors: validation.errors.join(', ') }))
+          throw refusal({ key: 'server.errors.flowValidationFailed', params: { errors: validation.errors.join(', ') } })
         }
         validateStandard()
       },
       retention: () => {
         const validation = this.builders.retention.validateConfig(query.retention!, cubes)
         if (!validation.isValid) {
-          throw new Error(t('server.errors.retentionValidationFailed', { errors: validation.errors.join(', ') }))
+          throw refusal({ key: 'server.errors.retentionValidationFailed', params: { errors: validation.errors.join(', ') } })
         }
         validateStandard()
       }

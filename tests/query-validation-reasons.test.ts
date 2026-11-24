@@ -215,6 +215,28 @@ describe('Query validation reasons', () => {
     expect(issues.map(issue => [issue.source, issue.member])).toEqual([['measure', 'Employees.nope']])
   })
 
+  it.each<[string, SemanticQuery, string, (cubes: Map<string, Cube>) => Map<string, Cube>]>([
+    ['two cubes with no join path between them', { measures: ['Employees.count'], dimensions: ['Departments.name'] },
+      'server.errors.noJoinPath', all => new Map([...all].map(([name, cube]) => [name, { ...cube, joins: {} }]))],
+    ['a funnel on a time dimension its cube lacks',
+      { funnel: { bindingKey: 'Employees.id', timeDimension: 'Employees.nope', steps: [
+        { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },
+        { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
+      ] } } as unknown as SemanticQuery, 'server.errors.funnelValidationFailed', all => all],
+    ['a flow on a time dimension its cube lacks',
+      { flow: { ...flow({ member: 'Productivity.happinessLevel', operator: 'set', values: [] }).flow!, timeDimension: 'Productivity.nope' } },
+      'server.errors.flowValidationFailed', all => all],
+    ['a retention on a time dimension its cube lacks',
+      { retention: { timeDimension: 'Employees.nope', bindingKey: 'Employees.id', dateRange: { start: '2024-01-01', end: '2024-12-31' },
+        granularity: 'week', periods: 2, retentionType: 'classic' } } as unknown as SemanticQuery,
+      'server.errors.retentionValidationFailed', all => all]
+  ])('should give %s, which only execution sees, the reason of a refused query', async (_label, refused, code, adjust) => {
+    await expect(executor.execute(adjust(cubes), refused, testSecurityContexts.org1)).rejects.toMatchObject({
+      name: 'QueryValidationError',
+      reasons: [{ code, members: [] }]
+    })
+  })
+
   it.each<[string, (refused: SemanticQuery) => Promise<unknown>]>([
     ['execute', refused => executor.execute(cubes, refused, testSecurityContexts.org1)],
     ['dryRunSQL', refused => executor.dryRunSQL(cubes, refused, testSecurityContexts.org1)],
