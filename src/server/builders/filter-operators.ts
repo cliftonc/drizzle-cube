@@ -3,7 +3,6 @@
  *
  * Per-operator handlers for FilterBuilder.buildFilterCondition.
  * Extracted from the original switch statement to keep the dispatch lean.
- * Behaviour is byte-identical to the original inline cases.
  */
 
 import {
@@ -78,9 +77,19 @@ const handleNotEquals: FilterOperatorHandler = (ctx) => {
 
 type StringConditionOperator = Parameters<DatabaseAdapter['buildStringCondition']>[1]
 
+const NEGATED_STRING_OPERATORS: ReadonlySet<StringConditionOperator> = new Set<StringConditionOperator>([
+  'notContains', 'notStartsWith', 'notEndsWith', 'notLike', 'notRegex'
+])
+
+/**
+ * One condition per value: a positive operator keeps a row that matches any
+ * value, a negated one drops a row that matches any value.
+ */
 const stringCondition = (kind: StringConditionOperator): FilterOperatorHandler =>
-  ({ fieldExpr, value, databaseAdapter }) =>
-    databaseAdapter.buildStringCondition(fieldExpr, kind, value)
+  ({ fieldExpr, filteredValues, databaseAdapter }) => {
+    const conditions = filteredValues.map(value => databaseAdapter.buildStringCondition(fieldExpr, kind, value))
+    return (NEGATED_STRING_OPERATORS.has(kind) ? and(...conditions) : or(...conditions)) as SQL
+  }
 
 const handleGt: FilterOperatorHandler = ({ fieldExpr, value }) => gt(fieldExpr as AnyColumn, value)
 const handleGte: FilterOperatorHandler = ({ fieldExpr, value }) => gte(fieldExpr as AnyColumn, value)

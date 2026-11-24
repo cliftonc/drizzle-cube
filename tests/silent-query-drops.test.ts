@@ -846,4 +846,42 @@ describe('Silent query drops', () => {
       expect(result.errors.join(' ')).toContain("'and' must be a list of filters")
     })
   })
+
+  describe('bug 14: string operators with several values', () => {
+    const nameFilter = (operator: FilterOperator, values: string[]): Filter =>
+      ({ member: 'Employees.name', operator, values })
+    const nameCount = (filter: Filter) => countOf(employeeCount([filter]), 'Employees.count')
+    const regexPatterns: [string, string] = getTestDatabaseType() === 'sqlite' ? ['A*', 'J*'] : ['^A', '^J']
+
+    const matching: Array<[FilterOperator, [string, string]]> = [
+      ['contains', ['a', 'z']],
+      ['startsWith', ['a', 'j']],
+      ['endsWith', ['n', 'e']],
+      ['like', ['A%', 'J%']],
+      ['ilike', ['a%', 'j%']],
+      ['regex', regexPatterns]
+    ]
+    for (const [operator, [first, second]] of matching) {
+      it(`${operator} keeps a row that matches any of its values`, async () => {
+        const either = await nameCount({ or: [nameFilter(operator, [first]), nameFilter(operator, [second])] })
+        expect(await nameCount(nameFilter(operator, [first, second]))).toBe(either)
+        expect(await nameCount(nameFilter(operator, [second, first]))).toBe(either)
+      })
+    }
+
+    const excluding: Array<[FilterOperator, [string, string]]> = [
+      ['notContains', ['a', 'z']],
+      ['notStartsWith', ['a', 'j']],
+      ['notEndsWith', ['n', 'e']],
+      ['notLike', ['A%', 'J%']],
+      ['notRegex', regexPatterns]
+    ]
+    for (const [operator, [first, second]] of excluding) {
+      it(`${operator} drops a row that matches any of its values`, async () => {
+        const neither = await nameCount({ and: [nameFilter(operator, [first]), nameFilter(operator, [second])] })
+        expect(await nameCount(nameFilter(operator, [first, second]))).toBe(neither)
+        expect(await nameCount(nameFilter(operator, [second, first]))).toBe(neither)
+      })
+    }
+  })
 })
