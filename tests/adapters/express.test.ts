@@ -541,3 +541,33 @@ describe('Express Adapter — per-tenant cube sets', () => {
     expect(tenantOne.headers['cache-control']).toBe('private, no-store')
   })
 })
+
+describe('Express Adapter — SQL of a query on two cubes', () => {
+  let closeFn: (() => void) | null = null
+
+  afterAll(() => { closeFn?.() })
+
+  it('should return the SQL of a measure of one cube by a dimension of another', async () => {
+    const { semanticLayer, db, close } = await createTestSemanticLayer()
+    closeFn = close
+    const { schema } = await getTestSchema()
+    const { testEmployeesCube, testDepartmentsCube } = await createTestCubesForCurrentDatabase()
+    semanticLayer.registerCube(testEmployeesCube)
+    semanticLayer.registerCube(testDepartmentsCube)
+    const app = express()
+    app.use('/', createCubeRouter({
+      semanticLayer,
+      drizzle: db,
+      schema,
+      extractSecurityContext: async () => testSecurityContexts.org1,
+      engineType: getTestDatabaseType() as 'postgres' | 'mysql' | 'sqlite'
+    }))
+
+    const response = await request(app)
+      .post('/cubejs-api/v1/sql')
+      .send({ measures: ['Employees.count'], dimensions: ['Departments.name'] })
+
+    expect(response.status).toBe(200)
+    expect(response.body.sql).toMatch(/join\W+departments\W/i)
+  })
+})

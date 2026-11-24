@@ -348,7 +348,7 @@ describe('createCubeHttpHandler — a query the planner refuses', () => {
       semanticLayer: createStubSemanticLayer({
         validateQuery: vi.fn(() => ({ isValid: true, errors: [], issues: [], reasons: [] })),
         executeMultiCubeQuery: vi.fn(refuse),
-        generateSQL: vi.fn(refuse),
+        generateMultiCubeSQL: vi.fn(refuse),
         explainQuery: vi.fn(refuse)
       }),
       onError

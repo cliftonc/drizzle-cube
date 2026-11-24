@@ -70,8 +70,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       return port.send(400, formatErrorResponse('No measures or dimensions specified', 400))
     }
 
-    const cubeName = firstMember.split('.')[0]
-    const sqlResult = await semanticLayer.generateSQL(cubeName, query, securityContext)
+    const sqlResult = await semanticLayer.generateMultiCubeSQL(query, securityContext)
     return port.send(200, formatSqlResponse(query, sqlResult))
   }
 
