@@ -86,12 +86,14 @@ export function analyzeCubeUsage(query: SemanticQuery): Set<string> {
 
 /**
  * Recursively extract cube names from a filter (handles logical AND/OR filters)
- * into the provided set.
+ * into the provided set. A group whose value is not a list holds no filters;
+ * query validation reports it.
  */
 export function extractCubeNamesFromFilter(filter: any, cubesUsed: Set<string>): void {
   // Handle logical filters (AND/OR) - Server format: { and: [...] } or { or: [...] }
   if ('and' in filter || 'or' in filter) {
-    const logicalFilters = filter.and || filter.or || []
+    const group = filter.and || filter.or
+    const logicalFilters = Array.isArray(group) ? group : []
     for (const subFilter of logicalFilters) {
       extractCubeNamesFromFilter(subFilter, cubesUsed)
     }

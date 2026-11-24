@@ -845,6 +845,15 @@ describe('Silent query drops', () => {
       })
       expect(result.errors.join(' ')).toContain("'and' must be a list of filters")
     })
+
+    it('rejects a group that is not a list in an ungrouped query on two cubes', () => {
+      const result = validate({
+        dimensions: ['Employees.name', 'Departments.name'],
+        ungrouped: true,
+        filters: [{ and: {} } as unknown as Filter]
+      })
+      expect(result.errors.join(' ')).toContain("'and' must be a list of filters")
+    })
   })
 
   describe('bug 15: a date that normalises to zero', () => {
