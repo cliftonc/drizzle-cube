@@ -5,6 +5,8 @@
 
 // Enhanced test data for comprehensive testing scenarios
 
+import { createTestDataRandom } from './seeded-random'
+
 // Enhanced departments with edge cases
 export const enhancedDepartments = [
   // Standard departments (Organization 1)
@@ -297,7 +299,11 @@ export const enhancedEmployees = [
 ]
 
 // Comprehensive productivity data generator with edge cases
-export function generateComprehensiveProductivityData(insertedEmployees: any[]): any[] {
+export function generateComprehensiveProductivityData(
+  insertedEmployees: any[]
+): any[] {
+  const random = createTestDataRandom('productivity')
+  const employeesById = [...insertedEmployees].sort((a, b) => a.id - b.id)
   const productivityData: any[] = []
   
   
@@ -316,7 +322,7 @@ export function generateComprehensiveProductivityData(insertedEmployees: any[]):
   }> = {}
   
   // Initialize profiles based on employee data
-  insertedEmployees.forEach((employee) => {
+  employeesById.forEach((employee) => {
     const employeeId = employee.id
     let profile = { role: 'General', linesOfCodeBase: 50, pullRequestsBase: 2, deploymentsBase: 0, happinessVariability: 2 }
     
@@ -364,7 +370,7 @@ export function generateComprehensiveProductivityData(insertedEmployees: any[]):
     else if (dayOfWeek === 2 || dayOfWeek === 3) dayModifier = 1.1 // Tuesday/Wednesday peak
     else if (dayOfWeek === 4) dayModifier = 0.9 // Thursday decline
     
-    insertedEmployees.forEach((employee) => {
+    employeesById.forEach((employee) => {
       const employeeId = employee.id
       const profile = productivityProfiles[employeeId]
       
@@ -373,7 +379,7 @@ export function generateComprehensiveProductivityData(insertedEmployees: any[]):
       
       // Some employees might work occasionally on weekends
       const weekendWork = (profile.role.includes('Senior') || profile.role.includes('DevOps')) && 
-                         Math.random() < 0.10 && isWeekend
+                         random() < 0.10 && isWeekend
       
       let daysOff: boolean
       let linesOfCode = 0
@@ -388,42 +394,42 @@ export function generateComprehensiveProductivityData(insertedEmployees: any[]):
       } else if (!isWorkDay && !weekendWork) {
         // Regular days off (weekends and holidays)
         daysOff = true
-        happinessIndex = Math.round(Math.max(6, Math.min(10, 8 + Math.random() * 2 - 1))) // Higher happiness on days off
+        happinessIndex = Math.round(Math.max(6, Math.min(10, 8 + random() * 2 - 1))) // Higher happiness on days off
       } else {
         // Working day - generate realistic productivity
-        const overallModifier = seasonalModifier * dayModifier * (0.5 + Math.random() * 0.8) // Random variation
+        const overallModifier = seasonalModifier * dayModifier * (0.5 + random() * 0.8) // Random variation
         
         // Vacation days (realistic probability - ~15-20 vacation days per year)
         // Work days per year ~260, so 15-20 vacation days = 15-20/260 = 0.058-0.077 probability
         const vacationProbability = profile.role.includes('Senior') ? 0.070 : 0.055
-        if (Math.random() < vacationProbability) {
+        if (random() < vacationProbability) {
           daysOff = true
-          happinessIndex = Math.round(Math.max(8, Math.min(10, 9 + Math.random() * 1))) // Very happy on vacation
+          happinessIndex = Math.round(Math.max(8, Math.min(10, 9 + random() * 1))) // Very happy on vacation
         } else {
           // Regular work day with edge cases
           daysOff = false // Explicitly set working day
           
           // Occasional zero productivity days (sick days, bad days)
-          if (Math.random() < 0.02) {
+          if (random() < 0.02) {
             linesOfCode = 0
             pullRequests = 0
             liveDeployments = 0
-            happinessIndex = Math.round(Math.max(1, Math.min(4, 3 + Math.random() * 2 - 1)))
+            happinessIndex = Math.round(Math.max(1, Math.min(4, 3 + random() * 2 - 1)))
           } else {
             // Normal productivity with realistic variation
-            linesOfCode = Math.max(0, Math.round(profile.linesOfCodeBase * overallModifier * (0.3 + Math.random() * 1.4)))
-            pullRequests = Math.max(0, Math.round(profile.pullRequestsBase * overallModifier * (0.2 + Math.random() * 1.0)))
-            liveDeployments = Math.max(0, Math.round(profile.deploymentsBase * overallModifier * (0.1 + Math.random() * 1.2)))
+            linesOfCode = Math.max(0, Math.round(profile.linesOfCodeBase * overallModifier * (0.3 + random() * 1.4)))
+            pullRequests = Math.max(0, Math.round(profile.pullRequestsBase * overallModifier * (0.2 + random() * 1.0)))
+            liveDeployments = Math.max(0, Math.round(profile.deploymentsBase * overallModifier * (0.1 + random() * 1.2)))
             
             // Happiness correlates with productivity but has individual variation
             const productivityScore = (linesOfCode + pullRequests * 30 + liveDeployments * 50) / 300
             const baseHappiness = 6 + productivityScore * 2
-            const randomVariation = (Math.random() - 0.5) * profile.happinessVariability
+            const randomVariation = (random() - 0.5) * profile.happinessVariability
             happinessIndex = Math.round(Math.max(1, Math.min(10, baseHappiness + randomVariation)))
           }
           
           // Occasional exceptional productivity days
-          if (Math.random() < 0.05) {
+          if (random() < 0.05) {
             linesOfCode = Math.round(linesOfCode * 2.5)
             pullRequests = Math.round(pullRequests * 1.8)
             liveDeployments = Math.round(liveDeployments * 1.5)
@@ -453,9 +459,12 @@ export function generateComprehensiveProductivityData(insertedEmployees: any[]):
  * Creates realistic time tracking scenarios with fan-out relationships
  */
 export function generateComprehensiveTimeEntriesData(
-  insertedEmployees: any[], 
+  insertedEmployees: any[],
   insertedDepartments: any[]
 ): any[] {
+  const random = createTestDataRandom('timeEntries')
+  const employeesById = [...insertedEmployees].sort((a, b) => a.id - b.id)
+  const departmentsById = [...insertedDepartments].sort((a, b) => a.id - b.id)
   const timeEntriesData: any[] = []
   
   // Create department map for easy lookup
@@ -528,7 +537,7 @@ export function generateComprehensiveTimeEntriesData(
   const endDate = new Date('2024-12-31T23:59:59Z')
   
   // Process each employee
-  insertedEmployees.forEach((employee) => {
+  employeesById.forEach((employee) => {
     // Get employee's department
     const employeeDepartment = departmentMap[employee.departmentId]
     if (!employeeDepartment) return
@@ -572,23 +581,23 @@ export function generateComprehensiveTimeEntriesData(
       // Skip weekends and major holidays (most of the time)
       if (isWeekend || isHoliday) {
         // 10% chance of weekend/holiday work for engineers
-        if (!isEngineer || Math.random() > 0.1) continue
+        if (!isEngineer || random() > 0.1) continue
       }
       
       // Determine how many time entries for this day (1-4 entries per day)
       const entriesPerDay = isEngineer 
-        ? Math.floor(Math.random() * 3) + 2 // 2-4 entries 
-        : Math.floor(Math.random() * 2) + 1 // 1-2 entries
+        ? Math.floor(random() * 3) + 2 // 2-4 entries
+        : Math.floor(random() * 2) + 1 // 1-2 entries
         
       let totalDayHours = 0
-      const maxDayHours = 8 + (Math.random() * 2) // 8-10 hours max per day
+      const maxDayHours = 8 + (random() * 2) // 8-10 hours max per day
       
       for (let entryIndex = 0; entryIndex < entriesPerDay; entryIndex++) {
         if (totalDayHours >= maxDayHours) break
         
         // Select allocation type based on probabilities
         let selectedType = 'development'
-        const rand = Math.random()
+        const rand = random()
         let cumulativeProbability = 0
         
         for (const allocType of roleAllocationTypes) {
@@ -603,7 +612,7 @@ export function generateComprehensiveTimeEntriesData(
         
         // Generate realistic hours with variation
         const baseHours = typeConfig.avgHours
-        const variation = (Math.random() - 0.5) * baseHours * 0.4 // ±20% variation
+        const variation = (random() - 0.5) * baseHours * 0.4 // ±20% variation
         let hours = Math.max(0.25, Math.min(baseHours + variation, maxDayHours - totalDayHours))
         hours = Math.round(hours * 4) / 4 // Round to nearest 0.25 hours
         
@@ -624,14 +633,14 @@ export function generateComprehensiveTimeEntriesData(
         
         // Select random description
         const typeDescriptions = descriptions[selectedType as keyof typeof descriptions] || ['General work']
-        const description = typeDescriptions[Math.floor(Math.random() * typeDescriptions.length)]
+        const description = typeDescriptions[Math.floor(random() * typeDescriptions.length)]
         
         // Some cross-department collaboration (5% chance)
         let workDepartmentId = employee.departmentId
-        if (Math.random() < 0.05 && selectedType === 'meetings') {
-          const otherDepts = insertedDepartments.filter(d => d.id !== employee.departmentId && d.organisationId === employee.organisationId)
+        if (random() < 0.05 && selectedType === 'meetings') {
+          const otherDepts = departmentsById.filter(d => d.id !== employee.departmentId && d.organisationId === employee.organisationId)
           if (otherDepts.length > 0) {
-            workDepartmentId = otherDepts[Math.floor(Math.random() * otherDepts.length)].id
+            workDepartmentId = otherDepts[Math.floor(random() * otherDepts.length)].id
           }
         }
         
@@ -656,22 +665,22 @@ export function generateComprehensiveTimeEntriesData(
 
 // Helper function to detect approximate holidays
 function isApproximateHoliday(date: Date): boolean {
-  const month = date.getMonth() + 1
-  const day = date.getDate()
+  const month = date.getUTCMonth() + 1
+  const day = date.getUTCDate()
   
   // Major US holidays
   return (
     (month === 1 && day === 1) || // New Year's Day
     (month === 7 && day === 4) || // Independence Day  
     (month === 12 && day === 25) || // Christmas
-    (month === 11 && day >= 22 && day <= 28 && date.getDay() === 4) // Thanksgiving (4th Thursday)
+    (month === 11 && day >= 22 && day <= 28 && date.getUTCDay() === 4) // Thanksgiving (4th Thursday)
   )
 }
 
 // Enhanced holiday detection for comprehensive time testing
 function isHolidayDate(date: Date): boolean {
-  const month = date.getMonth() + 1
-  const day = date.getDate()
+  const month = date.getUTCMonth() + 1
+  const day = date.getUTCDate()
   
   // Major holidays throughout the year
   const holidays = [
