@@ -7,7 +7,7 @@
  * circular dependency).
  */
 
-import type { SemanticQuery, Cube, Filter, FilterCondition, TimeDimension, TimeGranularity } from './types/index.js'
+import type { SemanticQuery, Cube, Filter, FilterCondition, MeasureType, TimeDimension, TimeGranularity } from './types/index.js'
 import { getActiveQueryModes } from './query-modes.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
 import {
@@ -381,10 +381,25 @@ function validateMeasures(
 }
 
 /**
- * Refuse the measures drizzle-cube does not compute yet wherever the query
- * reads them: selected, filtered on, or under a calculated or window measure
- * it reads. A `runningTotal` measure would return a row count and a measure
- * with a `rollingWindow` the plain aggregate of each period, without warning.
+ * Every measure type. The object fails to compile when `MeasureType` gains or
+ * loses a type, so it cannot drift from it.
+ */
+const MEASURE_TYPES: Record<MeasureType, true> = {
+  count: true, countDistinct: true, countDistinctApprox: true, sum: true, avg: true, min: true, max: true,
+  runningTotal: true, number: true, calculated: true,
+  stddev: true, stddevSamp: true, variance: true, varianceSamp: true,
+  percentile: true, median: true, p95: true, p99: true,
+  lag: true, lead: true, rank: true, denseRank: true, rowNumber: true, ntile: true,
+  firstValue: true, lastValue: true, movingAvg: true, movingSum: true
+}
+
+/**
+ * Refuse the measures drizzle-cube does not compute wherever the query reads
+ * them: selected, filtered on, or under a calculated or window measure it
+ * reads. A measure whose type is not a measure type, as a JavaScript caller or
+ * an import can give it, would return a row count, as would a `runningTotal`
+ * measure; a measure with a `rollingWindow` would return the plain aggregate of
+ * each period, without warning.
  */
 function validateMeasureFeatures(
   query: SemanticQuery,
@@ -395,7 +410,9 @@ function validateMeasureFeatures(
   for (const member of measureDependencies(cubes, [...(query.measures ?? []), ...filtered])) {
     const [cubeName, fieldName] = member.split('.')
     const measure = cubes.get(cubeName)?.measures?.[fieldName]
-    if (measure?.type === 'runningTotal') {
+    if (measure && !Object.hasOwn(MEASURE_TYPES, measure.type)) {
+      errors.push('server.validation.query.unknownMeasureType', { measure: member, type: String(measure.type) }, [member])
+    } else if (measure?.type === 'runningTotal') {
       errors.push('server.validation.query.runningTotalNotSupported', { measure: member }, [member])
     } else if (measure?.rollingWindow) {
       errors.push('server.validation.query.rollingWindowNotSupported', { measure: member }, [member])

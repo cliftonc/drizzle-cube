@@ -5,7 +5,7 @@ import { getTestCubes } from './helpers/test-cubes'
 import { QueryExecutor } from '../src/server/executor'
 import { validateQueryAgainstCubes } from '../src/server/query-validator'
 import type { QueryValidationReason } from '../src/server/query-validator'
-import type { Cube, Filter, SemanticQuery } from '../src/server/types'
+import type { Cube, Filter, MeasureType, SemanticQuery } from '../src/server/types'
 import { isTranslationKey } from '../src/i18n/runtime'
 
 const SENT_VALUE = 'value-the-query-sent'
@@ -103,6 +103,9 @@ const REFUSED: Refused[] = [
   ['a measure with a rollingWindow',
     { measures: ['Employees.rollingSalary'] },
     [{ code: query('rollingWindowNotSupported'), members: ['Employees.rollingSalary'] }]],
+  ['a measure of a type drizzle-cube does not compute',
+    { measures: ['Employees.mistypedSalary'] },
+    [{ code: query('unknownMeasureType'), members: ['Employees.mistypedSalary'] }]],
   ['a flow starting step filter on a measure',
     flow({ member: 'Productivity.recordCount', operator: 'gt', values: [1] }),
     [{ code: query('stepFilterIsMeasure'), members: ['Productivity.recordCount'] }]],
@@ -134,7 +137,8 @@ describe('Query validation reasons', () => {
       measures: {
         ...base.measures,
         runningSalary: { name: 'runningSalary', type: 'runningTotal', sql: employees.salary },
-        rollingSalary: { name: 'rollingSalary', type: 'sum', sql: employees.salary, rollingWindow: { trailing: '7 day' } }
+        rollingSalary: { name: 'rollingSalary', type: 'sum', sql: employees.salary, rollingWindow: { trailing: '7 day' } },
+        mistypedSalary: { name: 'mistypedSalary', type: 'summ' as unknown as MeasureType, sql: employees.salary }
       }
     })
   })
