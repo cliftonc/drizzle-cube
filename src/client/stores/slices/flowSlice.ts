@@ -15,6 +15,7 @@ import type { AnalysisBuilderStore } from '../analysisBuilderStore.js'
 import type { Filter, FunnelBindingKey } from '../../types.js'
 import type { ServerFlowQuery, FlowStartingStep } from '../../types/flow.js'
 import { FLOW_MIN_DEPTH, FLOW_MAX_DEPTH } from '../../types/flow.js'
+import { removeUnfinishedFilters } from '../../shared/filters/index.js'
 
 // ============================================================================
 // Types
@@ -217,7 +218,8 @@ export const createFlowSlice: StateCreator<
     if (!state.flowBindingKey?.dimension) return null
     if (!state.flowTimeDimension) return null
     if (!state.eventDimension) return null
-    if (state.startingStep.filters.length === 0) return null
+    const startingStepFilters = removeUnfinishedFilters(state.startingStep.filters)
+    if (startingStepFilters.length === 0) return null
 
     // Convert binding key to server format
     let bindingKey: ServerFlowQuery['flow']['bindingKey']
@@ -235,9 +237,9 @@ export const createFlowSlice: StateCreator<
     // Convert starting step filter to server format
     // Server accepts Filter | Filter[] for multiple filters
     const startingStepFilter: Filter | Filter[] =
-      state.startingStep.filters.length === 1
-        ? state.startingStep.filters[0]
-        : state.startingStep.filters
+      startingStepFilters.length === 1
+        ? startingStepFilters[0]
+        : startingStepFilters
 
     // Determine output mode based on chart type
     // Sunburst requires path-qualified nodes, sankey allows path convergence

@@ -3,7 +3,7 @@
  * the save handler flat.
  */
 
-import type { CubeQuery, MultiQueryConfig } from '../../types.js'
+import type { CubeQuery, Filter, MultiQueryConfig } from '../../types.js'
 import { isMultiQueryConfig } from '../../types.js'
 import type { AnalysisConfig } from '../../types/analysisConfig.js'
 import { removeUnfinishedFilters } from '../../shared/filters/index.js'
@@ -55,13 +55,43 @@ function queryHasFields(query: CubeQuery | undefined): boolean {
 }
 
 /**
- * The config to save from the builder: a query-mode config without the
- * filters the user has not finished, which the preview leaves out as well.
- * A query whose filters are still the ones the portlet was loaded with keeps
- * them all, so saving another change does not rewrite its stored filters.
+ * The config to save from the builder, without the filters the user has not
+ * finished, which the preview leaves out as well: query filters, funnel step
+ * filters, the flow starting step's filters and retention's cohort and
+ * activity filters. Filters that are still the ones the portlet was loaded
+ * with are all kept, so saving another change does not rewrite them.
  */
 export function withoutUnfinishedFilters(config: AnalysisConfig, loaded?: AnalysisConfig | null): AnalysisConfig {
-  if (config.analysisType !== 'query') return config
+  if (config.analysisType === 'funnel') {
+    const { funnel } = config.query
+    const loadedSteps = loaded?.analysisType === 'funnel' ? loaded.query.funnel.steps : []
+    const steps = funnel.steps.map((step, index) => ({
+      ...step,
+      filter: finishedStepFilters(step.filter as Filter | Filter[] | undefined, loadedSteps[index]?.filter)
+    }))
+    return { ...config, query: { ...config.query, funnel: { ...funnel, steps } } }
+  }
+  if (config.analysisType === 'flow') {
+    const { flow } = config.query
+    const loadedFilter = loaded?.analysisType === 'flow' ? loaded.query.flow.startingStep.filter : undefined
+    const startingStep = { ...flow.startingStep, filter: finishedStepFilters(flow.startingStep.filter, loadedFilter) }
+    return { ...config, query: { ...config.query, flow: { ...flow, startingStep } } }
+  }
+  if (config.analysisType === 'retention') {
+    const { retention } = config.query
+    const stored = loaded?.analysisType === 'retention' ? loaded.query.retention : undefined
+    return {
+      ...config,
+      query: {
+        ...config.query,
+        retention: {
+          ...retention,
+          cohortFilters: finishedStepFilters(retention.cohortFilters, stored?.cohortFilters),
+          activityFilters: finishedStepFilters(retention.activityFilters, stored?.activityFilters)
+        }
+      }
+    }
+  }
   const loadedQueries = loaded?.analysisType === 'query' ? queriesOf(loaded.query) : []
   const toSave = (query: CubeQuery, index: number): CubeQuery =>
     hasSameFilters(query, loadedQueries[index]) ? query : withFinishedFiltersOnly(query)
@@ -84,6 +114,26 @@ function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
   const { filters, ...rest } = query
   const finished = removeUnfinishedFilters(filters ?? [])
   return finished.length > 0 ? { ...rest, filters: finished } : rest
+}
+
+/**
+ * The filters a funnel step, a flow starting step or a retention config
+ * holds, without the unfinished ones: the filter itself when one is left,
+ * undefined when none is. Filters with nothing to leave out, or still as the
+ * portlet was loaded with them, come back as they are.
+ */
+function finishedStepFilters(held: Filter | Filter[] | undefined, loaded: unknown): Filter | Filter[] | undefined {
+  if (held === undefined || JSON.stringify(held) === JSON.stringify(loaded)) return held
+  const filters = stepFilterList(held)
+  const finished = removeUnfinishedFilters(filters)
+  if (JSON.stringify(finished) === JSON.stringify(filters)) return held
+  return finished.length > 1 ? finished : finished[0]
+}
+
+/** A funnel step saved with several filters holds them as one `and` list. */
+function stepFilterList(held: Filter | Filter[]): Filter[] {
+  if (Array.isArray(held)) return held
+  return 'and' in held && Array.isArray(held.and) ? held.and : [held]
 }
 
 /** Alert message shown when a query of the given analysis type has no content. */

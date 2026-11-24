@@ -214,14 +214,15 @@ export default function PortletAnalysisModal({
     }
 
     // Get AnalysisConfig from store - this is the only format we save now
-    const analysisConfig = builderRef.current?.getAnalysisConfig()
+    const builderConfig = builderRef.current?.getAnalysisConfig()
 
-    if (!analysisConfig) {
+    if (!builderConfig) {
       alert('Please configure a query before saving.')
       return
     }
 
     // Validate content based on analysis type
+    const analysisConfig = withoutUnfinishedFilters(builderConfig, derivedConfig)
     const { query, analysisType } = analysisConfig
 
     if (!analysisConfigHasContent(query)) {
@@ -243,7 +244,7 @@ export default function PortletAnalysisModal({
       title: formTitle.trim(),
 
       // === Canonical format - single source of truth ===
-      analysisConfig: withoutUnfinishedFilters(analysisConfig, derivedConfig),
+      analysisConfig,
 
       // Preserve dashboard filter mapping and eager load settings
       dashboardFilterMapping: portlet?.dashboardFilterMapping,

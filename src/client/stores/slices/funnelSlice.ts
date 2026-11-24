@@ -13,6 +13,7 @@ import type { AnalysisBuilderStore } from '../analysisBuilderStore.js'
 import type { FunnelStepState, FunnelBindingKey, FunnelConfig } from '../../types.js'
 import type { ServerFunnelQuery } from '../../types/funnel.js'
 import { generateId } from '../../components/AnalysisBuilder/utils/index.js'
+import { removeUnfinishedFilters } from '../../shared/filters/index.js'
 
 // ============================================================================
 // Types
@@ -192,12 +193,15 @@ export const createFunnelSlice: StateCreator<
       funnel: {
         bindingKey: state.funnelBindingKey.dimension,
         timeDimension: state.funnelTimeDimension,
-        steps: validSteps.map((step) => ({
-          name: step.name,
-          cube: step.cube,
-          filter: step.filters.length > 0 ? step.filters : undefined,
-          timeToConvert: step.timeToConvert,
-        })),
+        steps: validSteps.map((step) => {
+          const filters = removeUnfinishedFilters(step.filters)
+          return {
+            name: step.name,
+            cube: step.cube,
+            filter: filters.length > 0 ? filters : undefined,
+            timeToConvert: step.timeToConvert,
+          }
+        }),
         includeTimeMetrics: true,
       },
     }

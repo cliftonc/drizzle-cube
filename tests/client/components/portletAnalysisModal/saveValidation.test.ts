@@ -9,6 +9,9 @@ const draft: Filter = { member: 'Employees.name', operator: 'contains', values: 
 const queryConfig = (query: AnalysisConfig['query']): AnalysisConfig =>
   ({ version: 1, analysisType: 'query', activeView: 'chart', charts: { query: chart }, query }) as AnalysisConfig
 
+const modeConfig = (analysisType: 'funnel' | 'flow' | 'retention', query: unknown): AnalysisConfig =>
+  ({ version: 1, analysisType, activeView: 'chart', charts: { [analysisType]: chart }, query }) as AnalysisConfig
+
 describe('withoutUnfinishedFilters', () => {
   it('leaves out the filters the user has not finished, inside groups too', () => {
     const query: CubeQuery = {
@@ -52,6 +55,58 @@ describe('withoutUnfinishedFilters', () => {
     expect(withoutUnfinishedFilters(queryConfig(multi)).query).toEqual({
       queries: [{ measures: ['Employees.count'] }, { measures: ['Employees.count'], filters: [finished] }],
       mergeStrategy: 'concat'
+    })
+  })
+
+  it('leaves unfinished filters out of funnel steps, however the step holds its filters', () => {
+    const funnel = { bindingKey: 'Events.userId', timeDimension: 'Events.timestamp' }
+    const steps = [
+      { name: 'One', filter: draft },
+      { name: 'Two', filter: { and: [finished, draft] } },
+      { name: 'Three', filter: [draft, { type: 'or', filters: [draft, finished] }, finished] },
+      { name: 'Four', filter: { and: [draft] }, timeToConvert: 'P7D' },
+      { name: 'Five' }
+    ]
+
+    expect(withoutUnfinishedFilters(modeConfig('funnel', { funnel: { ...funnel, steps } })).query).toEqual({
+      funnel: {
+        ...funnel,
+        steps: [
+          { name: 'One' },
+          { name: 'Two', filter: finished },
+          { name: 'Three', filter: [{ type: 'or', filters: [finished] }, finished] },
+          { name: 'Four', timeToConvert: 'P7D' },
+          { name: 'Five' }
+        ]
+      }
+    })
+  })
+
+  it('leaves unfinished filters out of the flow starting step', () => {
+    const flow = { bindingKey: 'Events.userId', timeDimension: 'Events.timestamp', eventDimension: 'Events.type', stepsBefore: 0, stepsAfter: 2 }
+    const config = modeConfig('flow', { flow: { ...flow, startingStep: { name: 'Start', filter: [draft, finished] } } })
+
+    expect(withoutUnfinishedFilters(config).query).toEqual({
+      flow: { ...flow, startingStep: { name: 'Start', filter: finished } }
+    })
+  })
+
+  it('leaves unfinished filters out of retention cohort and activity filters', () => {
+    const retention = { bindingKey: 'Events.userId', timeDimension: 'Events.timestamp', granularity: 'month', periods: 3 }
+    const config = modeConfig('retention', { retention: { ...retention, cohortFilters: [finished, draft], activityFilters: draft } })
+
+    expect(withoutUnfinishedFilters(config).query).toEqual({ retention: { ...retention, cohortFilters: finished } })
+  })
+
+  it('keeps every step filter that is as the portlet was loaded with', () => {
+    const funnel = { bindingKey: 'Events.userId', timeDimension: 'Events.timestamp' }
+    const stored = { name: 'One', filter: { and: [finished, draft] } }
+    const loaded = modeConfig('funnel', { funnel: { ...funnel, steps: [stored, { name: 'Two', filter: draft }] } })
+    const edited = modeConfig('funnel', { funnel: { ...funnel, steps: [stored, { name: 'Two', filter: [draft, finished] }] } })
+
+    expect(withoutUnfinishedFilters(loaded, loaded)).toEqual(loaded)
+    expect(withoutUnfinishedFilters(edited, loaded).query).toEqual({
+      funnel: { ...funnel, steps: [stored, { name: 'Two', filter: finished }] }
     })
   })
 })
