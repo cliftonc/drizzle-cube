@@ -684,6 +684,19 @@ describe('FlowModeContent', () => {
       // We just verify the callback is wired up properly
       expect(onStartingStepFiltersChange).not.toHaveBeenCalled()
     })
+
+    it('should offer only the dimensions of the selected cube for a starting step filter', async () => {
+      const user = userEvent.setup()
+      render(<FlowModeContent {...defaultProps} flowCube="Events" />)
+
+      await user.click(screen.getByTitle('Add filter'))
+
+      expect(await screen.findByText('Event Type')).toBeInTheDocument()
+      expect(screen.getByText('Country')).toBeInTheDocument()
+      expect(screen.queryByText('Event Count')).not.toBeInTheDocument()
+      expect(screen.queryByText('Created At')).not.toBeInTheDocument()
+      expect(screen.queryByText('User Count')).not.toBeInTheDocument()
+    })
   })
 
   describe('exploration depth section', () => {
