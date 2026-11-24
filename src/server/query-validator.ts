@@ -25,6 +25,7 @@ import { FILTER_VALUE_COUNTS, isComparableFilterValue } from './filter-values.js
 import { asGroupFilter } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
+import { multiFactFilterDiagnostic } from './logical-plan/multi-fact-merge.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
@@ -131,6 +132,10 @@ export function validateQueryAgainstCubes(
 
   if (query.filters) {
     validateFilters(query.filters, cubes, engineType, errors, referencedCubes)
+    const unappliedFilter = multiFactFilterDiagnostic(query, cubes)
+    if (unappliedFilter) {
+      errors.push(unappliedFilter)
+    }
   }
 
   // Ensure at least one cube is referenced

@@ -18,7 +18,6 @@ import type { QueryAnalysis, PreAggregationAnalysis, PrimaryCubeAnalysis, JoinPa
 import type { SemanticQuery } from '../types/query.js'
 import type { LogicalPlanner } from './logical-planner.js'
 import { hasPostAggregationWindows } from '../measure-classification.js'
-import { resolveCubeReference } from '../cube-utils.js'
 import { t } from '../../i18n/runtime.js'
 import {
   buildMeasureRefs,
@@ -42,6 +41,7 @@ import type {
   ColumnRef,
   PlannedJoin
 } from './types.js'
+import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-merge.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 import { measuredCubes } from './planner-utils.js'
 
@@ -101,6 +101,11 @@ export class LogicalPlanBuilder {
     query: SemanticQuery,
     ctx: QueryContext
   ): LogicalPlanWithAnalysis {
+    const unappliedFilter = multiFactFilterDiagnostic(query, cubes)
+    if (unappliedFilter) {
+      throw new Error(unappliedFilter)
+    }
+
     const split = splitExistenceFilters(cubes, query, ctx)
     if (!split) {
       return this.planRowLevel(cubes, query, ctx)
@@ -506,50 +511,11 @@ export class LogicalPlanBuilder {
     cubes: Map<string, Cube>,
     ctx: QueryContext
   ): MultiFactMerge | null {
-    if (!query.measures || query.measures.length < 2) {
+    const merge = detectMultiFactMerge(query, cubes)
+    if (!merge) {
       return null
     }
-
-    const measureCubes = new Set<string>()
-    for (const measure of query.measures) {
-      const [cubeName] = measure.split('.')
-      if (cubeName) measureCubes.add(cubeName)
-    }
-    if (measureCubes.size < 2) {
-      return null
-    }
-
-    const sharedDimensionCubeNames = new Set<string>()
-    for (const dimension of query.dimensions ?? []) {
-      const [cubeName] = dimension.split('.')
-      if (cubeName) sharedDimensionCubeNames.add(cubeName)
-    }
-    for (const timeDimension of query.timeDimensions ?? []) {
-      const [cubeName] = timeDimension.dimension.split('.')
-      if (cubeName) sharedDimensionCubeNames.add(cubeName)
-    }
-
-    if (sharedDimensionCubeNames.size !== 1) {
-      return null
-    }
-
-    const sharedDimensionCubeName = Array.from(sharedDimensionCubeNames)[0]
-    if (measureCubes.has(sharedDimensionCubeName)) {
-      return null
-    }
-
-    const sharedDimensionCube = cubes.get(sharedDimensionCubeName)
-    if (!sharedDimensionCube) {
-      return null
-    }
-
-    const measureCubeNames = Array.from(measureCubes)
-    const hasDirectSharedJoin = measureCubeNames.every(cubeName =>
-      this.hasDirectJoinToSharedDimension(cubes.get(cubeName), sharedDimensionCubeName, cubes)
-    )
-    if (!hasDirectSharedJoin) {
-      return null
-    }
+    const { measureCubeNames, sharedDimensionCubeName } = merge
 
     const sharedDimensions = buildDimensionRefs(query, cubes)
     const sharedTimeDimensions = buildTimeDimensionRefs(query, cubes)
@@ -591,29 +557,6 @@ export class LogicalPlanBuilder {
       sharedDimensions,
       mergeStrategy: 'fullJoin'
     }
-  }
-
-  private hasDirectJoinToSharedDimension(
-    cube: Cube | undefined,
-    sharedDimensionCubeName: string,
-    cubes: Map<string, Cube>
-  ): boolean {
-    if (!cube?.joins) {
-      return false
-    }
-
-    for (const [, joinDef] of Object.entries(cube.joins)) {
-      const targetCube = resolveCubeReference(joinDef.targetCube, cubes)
-      if (!targetCube || targetCube.name !== sharedDimensionCubeName) {
-        continue
-      }
-
-      if (joinDef.relationship === 'belongsTo' || joinDef.relationship === 'hasOne') {
-        return true
-      }
-    }
-
-    return false
   }
 
   private buildGroupQueryNode(

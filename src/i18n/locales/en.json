@@ -958,6 +958,7 @@
   "server.validation.query.invalidDateValue": "Filter on '{member}' uses '{operator}' but {value} is not a valid date.",
   "server.validation.query.orMixesMeasuresAndDimensions": "An 'or' filter group cannot mix measure filters ({measures}) with dimension filters ({dimensions}): measures are filtered after aggregation and dimensions before it. Split them into separate top-level filters.",
   "server.validation.query.granularityLessTimeDimensionOnly": "A time dimension without a granularity only filters by its dateRange and is not returned as a column. Add a granularity (e.g. 'month') to '{dimension}', or add a measure or dimension to the query.",
+  "server.errors.multiFactFilterOutsideMerge": "Cannot apply the filter on {members}: this query aggregates the measures of {measureCubes} separately and joins the results on '{sharedCube}', so only filters on those cubes are applied. Filter on one of those cubes, or query the measures of one cube at a time.",
   "server.errors.crossCubeOrFilterUnsupported": "Cannot apply the 'or' filter on '{member}': cube '{cubeName}' has no direct join to '{contextCube}', so the condition cannot be evaluated where it is needed. Restructure the filter so each 'or' group only references directly joined cubes.",
   "server.errors.arrayFilterOperatorUnsupported": "Filter operator '{operator}' is supported only on PostgreSQL; this database is {engine}. Remove the filter or use an operator this database supports.",
   "server.errors.funnel.cubeNotFoundForStep": "Cube not found for step: {cube}",

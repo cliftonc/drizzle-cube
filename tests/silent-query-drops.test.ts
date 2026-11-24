@@ -954,6 +954,70 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 19: a filter on a third cube in a query that merges two fact cubes', () => {
+    const merged: SemanticQuery = {
+      measures: ['Productivity.recordCount', 'TimeEntries.totalHours'],
+      dimensions: ['Employees.name']
+    }
+    const inEngineering: Filter = { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+    const org1 = testSecurityContexts.org1
+    let allCubes: Map<string, Cube>
+
+    beforeAll(async () => {
+      allCubes = await getTestCubes()
+    })
+
+    it('rejects the filter by name, at the top level and inside a group', () => {
+      for (const filters of [[inEngineering], [{ or: [nobody, { and: [inEngineering] }] }]]) {
+        const result = validateQueryAgainstCubes(allCubes, { ...merged, filters })
+        expect(result.isValid, JSON.stringify(filters)).toBe(false)
+        expect(result.errors.join(' ')).toContain('Departments.name')
+      }
+    })
+
+    it('refuses to run the query instead of returning every employee', async () => {
+      await expect(executor.execute(allCubes, { ...merged, filters: [inEngineering] }, org1))
+        .rejects.toThrow('Departments.name')
+    })
+
+    it('refuses to generate SQL that leaves the filter out', async () => {
+      await expect(executor.generateMultiCubeSQL(allCubes, { ...merged, filters: [inEngineering] }, org1))
+        .rejects.toThrow('Departments.name')
+    })
+
+    it('names every filter member the merge would leave out', async () => {
+      const filters: Filter[] = [inEngineering, { member: 'Teams.name', operator: 'notSet', values: [] }]
+
+      const errors = validateQueryAgainstCubes(allCubes, { ...merged, filters }).errors.join(' ')
+      expect(errors).toContain('Departments.name')
+      expect(errors).toContain('Teams.name')
+      await expect(executor.generateMultiCubeSQL(allCubes, { ...merged, filters }, org1))
+        .rejects.toThrow(/Departments\.name.*Teams\.name/)
+    })
+
+    it('still merges the fact cubes with filters on a fact cube and on the shared cube', async () => {
+      const query: SemanticQuery = { ...merged, filters: [
+        { member: 'Employees.name', operator: 'contains', values: ['a'] },
+        { member: 'Productivity.linesOfCode', operator: 'gte', values: [0] }
+      ] }
+
+      expect(validateQueryAgainstCubes(allCubes, query).errors).toEqual([])
+      expect(executor.analyzeQuery(allCubes, query, org1).querySummary.measureStrategy).toBe('multiFactMerge')
+      expect((await executor.execute(allCubes, query, org1)).data.length).toBeGreaterThan(0)
+    })
+
+    it('still applies the filter when the query reads one fact cube', async () => {
+      const oneFact = (filters?: Filter[]): SemanticQuery =>
+        ({ measures: ['Productivity.recordCount'], dimensions: ['Employees.name'], filters })
+      const everyone = (await executor.execute(allCubes, oneFact(), org1)).data.length
+      const engineers = (await executor.execute(allCubes, oneFact([inEngineering]), org1)).data.length
+
+      expect(engineers).toBeGreaterThan(0)
+      expect(engineers).toBeLessThan(everyone)
+    })
+  })
+
   describe('bug 15: a date that normalises to zero', () => {
     it('applies beforeDate for the first day of 1970', async () => {
       const filter: Filter = { member: 'Employees.createdAt', operator: 'beforeDate', values: ['1970-01-01'] }
