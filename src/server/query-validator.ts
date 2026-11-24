@@ -22,6 +22,7 @@ import {
   SUPPORTED_FILTER_OPERATORS
 } from './builders/filter-operators.js'
 import { FILTER_VALUE_COUNTS, isComparableFilterValue } from './filter-values.js'
+import { asGroupFilter } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { flattenFilters } from './filter-cache.js'
@@ -117,6 +118,7 @@ export function validateQueryAgainstCubes(
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
     validateSpecialMode(activeModes[0], query, cubes, errors)
+    validateFilters(stepFiltersOf(query).map(withServerGroups), cubes, engineType, errors, new Set())
     return { isValid: errors.messages.length === 0, errors: errors.messages, issues: errors.issues }
   }
 
@@ -127,14 +129,8 @@ export function validateQueryAgainstCubes(
   validateDimensions(query, cubes, errors, referencedCubes)
   validateTimeDimensions(query, cubes, errors, referencedCubes)
 
-  // Validate filters
   if (query.filters) {
-    for (const filter of query.filters) {
-      validateFilter(filter, cubes, errors, referencedCubes)
-    }
-    if (errors.messages.length === 0) {
-      validateFilterEngineSupport(query.filters, engineType, errors)
-    }
+    validateFilters(query.filters, cubes, engineType, errors, referencedCubes)
   }
 
   // Ensure at least one cube is referenced
@@ -151,6 +147,59 @@ export function validateQueryAgainstCubes(
     errors: errors.messages,
     issues: errors.issues
   }
+}
+
+/**
+ * Validate each filter, then the engine's support for their operators once
+ * nothing else is wrong with the query.
+ */
+function validateFilters(
+  filters: Filter[],
+  cubes: Map<string, Cube>,
+  engineType: EngineType | undefined,
+  errors: ValidationErrors,
+  referencedCubes: Set<string>
+): void {
+  for (const filter of filters) {
+    validateFilter(filter, cubes, errors, referencedCubes)
+  }
+  if (errors.messages.length === 0) {
+    validateFilterEngineSupport(filters, engineType, errors)
+  }
+}
+
+/**
+ * The filters a funnel, flow or retention query carries: on funnel steps, on
+ * the flow starting step, and as retention cohort and activity filters.
+ */
+function stepFiltersOf(query: SemanticQuery): Filter[] {
+  const steps = query.funnel?.steps
+  const held = [
+    ...(Array.isArray(steps) ? steps.map(step => step?.filter) : []),
+    query.flow?.startingStep?.filter,
+    query.retention?.cohortFilters,
+    query.retention?.activityFilters
+  ]
+  return held.flatMap(filters => filters || [])
+}
+
+/**
+ * A step filter with the analysis UI's `{ type, filters }` groups rewritten as
+ * `and` / `or` groups, the one group format filter validation reads. The
+ * funnel and flow builders run both formats.
+ */
+function withServerGroups(filter: Filter): Filter {
+  if ('and' in filter || 'or' in filter) {
+    return {
+      ...filter,
+      ...(Array.isArray(filter.and) && { and: filter.and.map(withServerGroups) }),
+      ...(Array.isArray(filter.or) && { or: filter.or.map(withServerGroups) })
+    }
+  }
+  const group = asGroupFilter(filter)
+  if (!group) return filter
+  const filters = Array.isArray(group.filters) ? group.filters.map(withServerGroups) : group.filters
+  return group.isAnd ? { and: filters } : { or: filters }
 }
 
 /** Dispatch to the basic per-mode validator for funnel/flow/retention queries. */

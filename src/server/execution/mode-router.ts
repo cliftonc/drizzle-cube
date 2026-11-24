@@ -88,18 +88,21 @@ export class ModeRouter {
         if (!validation.isValid) {
           throw new Error(t('server.errors.funnelValidationFailed', { errors: validation.errors.join(', ') }))
         }
+        validateStandard()
       },
       flow: () => {
         const validation = this.builders.flow.validateConfig(query.flow!, cubes)
         if (!validation.isValid) {
           throw new Error(t('server.errors.flowValidationFailed', { errors: validation.errors.join(', ') }))
         }
+        validateStandard()
       },
       retention: () => {
         const validation = this.builders.retention.validateConfig(query.retention!, cubes)
         if (!validation.isValid) {
           throw new Error(t('server.errors.retentionValidationFailed', { errors: validation.errors.join(', ') }))
         }
+        validateStandard()
       }
     }
 

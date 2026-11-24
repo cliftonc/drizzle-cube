@@ -880,6 +880,80 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 17: filters on funnel, flow and retention steps', () => {
+    const events = { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' }
+    const retention = {
+      ...events,
+      dateRange: { start: '2023-01-01', end: '2025-12-31' },
+      granularity: 'month' as const,
+      periods: 1,
+      retentionType: 'classic' as const
+    }
+    const modes: Array<[string, (filter: Filter | Filter[]) => SemanticQuery]> = [
+      ['funnel step', filter => ({ funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter }] } })],
+      ['flow starting step', filter => ({
+        flow: {
+          ...events,
+          eventDimension: 'Productivity.happinessLevel',
+          startingStep: { name: 'Start', filter },
+          stepsBefore: 0,
+          stepsAfter: 1
+        }
+      })],
+      ['retention cohort filters', filter => ({ retention: { ...retention, cohortFilters: filter } })],
+      ['retention activity filters', filter => ({ retention: { ...retention, activityFilters: filter } })]
+    ]
+    const busy: Filter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [100] }
+    const uiGroup = (filters: unknown) => ({ type: 'and', filters }) as unknown as Filter
+
+    it('accepts a finished filter alone, in a list and in a group of either format', () => {
+      for (const [mode, query] of modes) {
+        for (const filter of [busy, [busy, busy], { or: [busy] }, uiGroup([busy])]) {
+          expect(validate(query(filter)).errors, `${mode} ${JSON.stringify(filter)}`).toEqual([])
+        }
+      }
+    })
+
+    it('rejects what a query filter is rejected for, at any depth', () => {
+      const refused: Array<[unknown, string]> = [
+        [{ member: 'Productivity.linesOfCode', operator: 'in', values: [] }, "'in'"],
+        [{ member: 'Productivity.linesOfCode', operator: 'gt' }, "'gt'"],
+        [{ member: 'Productivity.linesOfCode', operator: 'between', values: [5] }, "'between'"],
+        [{ member: 'Productivity.linesOfCode', operator: 'fuzzy', values: [1] }, 'fuzzy'],
+        [{ and: [busy], or: [busy] }, "'or'"],
+        [{ and: {} }, "'and' must be a list of filters"],
+        [uiGroup({}), "'and' must be a list of filters"],
+        [{ member: 'Productivity.nope', operator: 'gt', values: [1] }, 'nope'],
+        [{ member: 'Nope.linesOfCode', operator: 'gt', values: [1] }, 'Nope'],
+        [{ member: 'Productivity.linesOfCode', operator: 'beforeDate', values: ['2024-01-01'] }, 'time dimension']
+      ]
+      for (const [mode, query] of modes) {
+        for (const [filter, text] of refused) {
+          for (const placed of [filter, [busy, filter], { and: [filter] }, uiGroup([filter])]) {
+            const label = `${mode} ${JSON.stringify(placed)}`
+            const result = validate(query(placed as Filter))
+            expect(result.isValid, label).toBe(false)
+            expect(result.errors.join(' '), label).toContain(text)
+          }
+        }
+      }
+    })
+
+    it('rejects the array operators when told an engine other than PostgreSQL', () => {
+      const tagged: Filter = { member: 'Employees.tags', operator: 'arrayContains', values: ['senior'] }
+      for (const [mode, query] of modes) {
+        expect(validateQueryAgainstCubes(cubes, query(uiGroup([tagged])), 'mysql').errors.join(' '), mode).toContain('arrayContains')
+        expect(validateQueryAgainstCubes(cubes, query(tagged), 'postgres').isValid, mode).toBe(true)
+      }
+    })
+
+    it('refuses to run a funnel instead of counting the step unfiltered', async () => {
+      const [, funnel] = modes[0]
+      await expect(run(funnel({ member: 'Productivity.linesOfCode', operator: 'in', values: [] })))
+        .rejects.toThrow('Productivity.linesOfCode')
+    })
+  })
+
   describe('bug 15: a date that normalises to zero', () => {
     it('applies beforeDate for the first day of 1970', async () => {
       const filter: Filter = { member: 'Employees.createdAt', operator: 'beforeDate', values: ['1970-01-01'] }
