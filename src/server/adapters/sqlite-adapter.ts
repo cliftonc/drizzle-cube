@@ -322,6 +322,25 @@ export class SQLiteAdapter extends BaseDatabaseAdapter {
     return true
   }
 
+  /**
+   * SQLite compares a text parameter with a number member as text unless the
+   * member is a column with numeric affinity, so a number member defined by an
+   * SQL expression never equals '3' and sorts below '1'. A string that is a
+   * number becomes one: an integer within 2^53 or beyond int64 a JavaScript
+   * number, any other integer a BigInt so it stays exact, a decimal a number.
+   * Any other value is returned as given.
+   */
+  numberFilterValue(value: unknown): unknown {
+    if (typeof value !== 'string') return value
+    const text = value.trim()
+    if (/^[+-]?\d+$/.test(text)) {
+      const integer = BigInt(text)
+      const fitsInt64 = integer >= -(2n ** 63n) && integer < 2n ** 63n
+      return Number.isSafeInteger(Number(integer)) || !fitsInt64 ? Number(integer) : integer
+    }
+    return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text) ? Number(text) : value
+  }
+
   // ============================================
   // Statistical & Window Function Methods
   // ============================================

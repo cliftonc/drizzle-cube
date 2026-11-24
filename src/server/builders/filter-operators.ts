@@ -51,10 +51,13 @@ type FilterOperatorHandler = (ctx: FilterOperatorContext) => SQL | null
 /**
  * The value an equality operator compares the member with: a time member's
  * date is normalised as the date operators normalise it, so an ISO string
- * matches a timestamp stored as an integer or as a date.
+ * matches a timestamp stored as an integer or as a date; a number member's
+ * value goes through the adapter's `numberFilterValue`.
  */
-const equalityValue = ({ field, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown =>
-  field?.type === 'time' ? dateTimeBuilder.normalizeDate(value) || value : value
+const equalityValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
+  if (field?.type === 'time') return dateTimeBuilder.normalizeDate(value) || value
+  return field?.type === 'number' ? databaseAdapter.numberFilterValue(value) : value
+}
 
 const handleEquals: FilterOperatorHandler = (ctx) => {
   const { fieldExpr, filteredValues, databaseAdapter } = ctx
@@ -95,12 +98,13 @@ const stringCondition = (kind: StringConditionOperator): FilterOperatorHandler =
 /**
  * The value an ordering operator compares the member with. An engine that
  * stores timestamps as integers gets a time member's date as that integer, as
- * the date operators give it; any other engine reads the date itself.
+ * the date operators give it; any other engine reads the date itself. A
+ * number member's value goes through the adapter's `numberFilterValue`.
  */
-const orderedValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown =>
-  field?.type === 'time' && databaseAdapter.isTimestampInteger()
-    ? dateTimeBuilder.normalizeDate(value) ?? value
-    : value
+const orderedValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
+  if (field?.type === 'time' && databaseAdapter.isTimestampInteger()) return dateTimeBuilder.normalizeDate(value) ?? value
+  return field?.type === 'number' ? databaseAdapter.numberFilterValue(value) : value
+}
 
 const handleGt: FilterOperatorHandler = (ctx) => gt(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
 const handleGte: FilterOperatorHandler = (ctx) => gte(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))

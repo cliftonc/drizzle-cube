@@ -205,6 +205,14 @@ export interface DatabaseAdapter {
   isTimestampInteger(): boolean
 
   /**
+   * The parameter a filter compares a number member with. Engines that convert
+   * a text parameter to a number themselves return the value as given.
+   * @param value - one filter value, usually a string from the query
+   * @returns the value to bind as the parameter
+   */
+  numberFilterValue(value: unknown): unknown
+
+  /**
    * Convert time dimension result values back to Date objects for consistency
    * @param value - The time dimension value from query results
    * @returns Date object or original value if not a time dimension
@@ -487,6 +495,14 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
    */
   isTimestampInteger(): boolean {
     return false
+  }
+
+  /**
+   * The parameter a filter compares a number member with. Default: the value as
+   * given, which the database converts to the member's type.
+   */
+  numberFilterValue(value: unknown): unknown {
+    return value
   }
 
   /**
