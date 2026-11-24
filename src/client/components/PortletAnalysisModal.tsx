@@ -9,7 +9,7 @@ import { funnelModeAdapter } from '../adapters/funnelModeAdapter.js'
 import { flowModeAdapter } from '../adapters/flowModeAdapter.js'
 import { retentionModeAdapter } from '../adapters/retentionModeAdapter.js'
 import { useTranslation } from '../hooks/useTranslation.js'
-import { analysisConfigHasContent, getEmptyContentMessage } from './portletAnalysisModal/saveValidation.js'
+import { analysisConfigHasContent, getEmptyContentMessage, withoutUnfinishedFilters } from './portletAnalysisModal/saveValidation.js'
 import RefreshSettings, {
   fromRefreshSettingsValue,
   toRefreshSettingsValue,
@@ -243,7 +243,7 @@ export default function PortletAnalysisModal({
       title: formTitle.trim(),
 
       // === Canonical format - single source of truth ===
-      analysisConfig,
+      analysisConfig: withoutUnfinishedFilters(analysisConfig),
 
       // Preserve dashboard filter mapping and eager load settings
       dashboardFilterMapping: portlet?.dashboardFilterMapping,

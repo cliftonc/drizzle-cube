@@ -9,6 +9,7 @@
 
 import type { CubeQuery, Filter, SimpleFilter, GroupFilter, CubeMeta } from '../../types.js'
 import { transformFilterFromServer } from '../queryTransforms.js'
+import { FILTER_OPERATORS } from './operators.js'
 
 // ============================================================================
 // Filter type guards
@@ -297,6 +298,34 @@ export function transformFiltersForServer(filters: Filter[]): any[] {
   }
 
   return filters.map(transformFilter)
+}
+
+/**
+ * Whether the user has filled in a simple filter far enough to send it. A
+ * filter that needs values and has none yet, or a between / notBetween
+ * without both bounds, is still a draft, and the server would reject it.
+ */
+export function isFinishedFilter(filter: SimpleFilter): boolean {
+  if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return true
+  if (filter.operator === 'inDateRange' && filter.dateRange) return true
+  const usableValues = (filter.values ?? []).filter(value => value !== null && value !== undefined && value !== '')
+  const needed = filter.operator === 'between' || filter.operator === 'notBetween' ? 2 : 1
+  return usableValues.length >= needed
+}
+
+/**
+ * Remove the filters a user has not finished filling in, inside groups too,
+ * along with the groups this leaves empty. The server rejects an unfinished
+ * filter, so a draft must not reach it. A filter in any other shape, such as
+ * a group in the server's `{ and: [...] }` format, is left as it is.
+ */
+export function removeUnfinishedFilters(filters: Filter[]): Filter[] {
+  return filters.flatMap((filter): Filter[] => {
+    if (isSimpleFilter(filter)) return isFinishedFilter(filter) ? [filter] : []
+    if (!isGroupFilter(filter)) return [filter]
+    const finished = removeUnfinishedFilters(filter.filters)
+    return finished.length > 0 ? [{ ...filter, filters: finished }] : []
+  })
 }
 
 /**

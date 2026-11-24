@@ -11,6 +11,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useDataBrowserStore } from '../stores/dataBrowserStore.js'
 import { useCubeMeta } from '../providers/CubeProvider.js'
 import { useCubeLoadQuery } from './queries/useCubeLoadQuery.js'
+import { removeUnfinishedFilters } from '../shared/filters/index.js'
 import type { CubeQuery } from '../types.js'
 
 /**
@@ -126,7 +127,8 @@ export function useDataBrowser() {
     }
 
     if (measures.length > 0) q.measures = measures
-    if (filters.length > 0) q.filters = filters
+    const finishedFilters = removeUnfinishedFilters(filters)
+    if (finishedFilters.length > 0) q.filters = finishedFilters
     if (effectiveSortColumn) q.order = { [effectiveSortColumn]: effectiveSortDirection }
 
     return q

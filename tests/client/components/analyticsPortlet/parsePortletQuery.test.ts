@@ -135,3 +135,19 @@ describe('parsePortletQuery auto granularity', () => {
     expect(multiQueryConfig?.queries.map(q => q.timeDimensions?.[0].granularity)).toEqual(['minute', 'minute'])
   })
 })
+
+describe('parsePortletQuery dashboard filters with nothing selected', () => {
+  const nothingSelected: DashboardFilter[] = [
+    { id: 'subject', label: 'Subject', filter: { member: 'Sessions.subject', operator: 'equals', values: [] } },
+    { id: 'name', label: 'Name', filter: { member: 'Sessions.name', operator: 'contains', values: [] } },
+    { id: 'after', label: 'After', filter: { member: 'Sessions.createdAt', operator: 'afterDate', values: [] } }
+  ]
+  const mapping = nothingSelected.map(dashboardFilter => dashboardFilter.id)
+
+  it('runs the portlet query with its own filters only', () => {
+    const ownFilters = [{ member: 'Sessions.country', operator: 'equals', values: ['NL'] }]
+
+    expect(parse(kpi, nothingSelected, mapping).queryObject?.filters).toBeUndefined()
+    expect(parse({ ...kpi, filters: ownFilters }, nothingSelected, mapping).queryObject?.filters).toEqual(ownFilters)
+  })
+})

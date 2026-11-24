@@ -4,6 +4,9 @@
  */
 
 import type { CubeQuery } from '../../types.js'
+import { isMultiQueryConfig } from '../../types.js'
+import type { AnalysisConfig } from '../../types/analysisConfig.js'
+import { removeUnfinishedFilters } from '../../shared/filters/index.js'
 
 /** True if a (possibly multi/funnel/flow/retention) query has content worth saving. */
 export function analysisConfigHasContent(query: any): boolean {
@@ -49,6 +52,27 @@ function queryHasFields(query: CubeQuery | undefined): boolean {
     (query?.dimensions && query.dimensions.length > 0) ||
     (query?.timeDimensions && query.timeDimensions.length > 0)
   )
+}
+
+/**
+ * The config to save from the builder: a query-mode config without the
+ * filters the user has not finished, which the preview leaves out as well.
+ */
+export function withoutUnfinishedFilters(config: AnalysisConfig): AnalysisConfig {
+  if (config.analysisType !== 'query') return config
+  const { query } = config
+  return {
+    ...config,
+    query: isMultiQueryConfig(query)
+      ? { ...query, queries: query.queries.map(withFinishedFiltersOnly) }
+      : withFinishedFiltersOnly(query)
+  }
+}
+
+function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
+  const { filters, ...rest } = query
+  const finished = removeUnfinishedFilters(filters ?? [])
+  return finished.length > 0 ? { ...rest, filters: finished } : rest
 }
 
 /** Alert message shown when a query of the given analysis type has no content. */

@@ -7,7 +7,7 @@
 import type { CubeQuery, Filter } from '../../../types.js'
 import type { MetricItem, BreakdownItem } from '../types.js'
 import { removeComparisonDateFilter, buildCompareDateRangeFromFilter } from './filterUtils.js'
-import { shouldIncludeFilter } from '../../../utils/filterUtils.js'
+import { removeUnfinishedFilters } from '../../../shared/filters/index.js'
 
 /**
  * Convert metrics and breakdowns to CubeQuery format
@@ -48,9 +48,9 @@ export function buildCubeQuery(
     }
   }
 
-  // Strip filters with empty values (e.g., {member: "X.id", values: [], operator: "equals"})
-  // These generate AND FALSE conditions on the server
-  filteredFilters = filteredFilters.filter(f => shouldIncludeFilter(f))
+  // Strip filters the user has not finished (e.g., {member: "X.id", values: [], operator: "equals"})
+  // The server rejects them
+  filteredFilters = removeUnfinishedFilters(filteredFilters)
 
   const query: CubeQuery = {
     measures: metrics.map((m) => m.field),

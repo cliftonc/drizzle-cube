@@ -10,6 +10,7 @@ import { getIcon } from '../../icons/index.js'
 import type { DashboardFilter, SimpleFilter } from '../../types.js'
 import type { MetaResponse } from '../../shared/types.js'
 import { FILTER_OPERATORS } from '../../shared/types.js'
+import { isFinishedFilter } from '../../shared/filters/index.js'
 import { findFieldInSchema, getFieldTitle } from '../AnalysisBuilder/utils/index.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
 
@@ -103,7 +104,7 @@ export default function DashboardFilterItem({
   const iconTextClass = isTimeField ? 'text-dc-time-dimension-text' : isMeasureField ? 'text-dc-measure-text' : 'text-dc-dimension-text'
 
   // Check if filter needs configuration
-  const needsConfiguration = !fieldName || (operatorMeta?.requiresValues && (!simpleFilter.values || simpleFilter.values.length === 0) && !simpleFilter.dateRange)
+  const needsConfiguration = !fieldName || !isFinishedFilter(simpleFilter)
 
   return (
     <div className="dc:flex dc:items-start dc:gap-2 dc:px-2 dc:py-1.5 bg-dc-surface-secondary dc:rounded-lg dc:group hover:bg-dc-surface-tertiary dc:transition-all dc:duration-150">

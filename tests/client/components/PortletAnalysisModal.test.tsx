@@ -149,6 +149,26 @@ describe('PortletAnalysisModal', () => {
       )
     })
 
+    it('should save the query without the filters the user has not finished', async () => {
+      const user = userEvent.setup()
+      const props = createDefaultProps()
+      props.portlet = null
+      const finished = { member: 'Sales.category', operator: 'equals' as const, values: ['Books'] }
+      mockGetAnalysisConfig.mockReturnValue(createMockAnalysisConfig({
+        query: {
+          measures: ['Sales.total'],
+          filters: [finished, { member: 'Sales.region', operator: 'contains', values: [] }]
+        }
+      }))
+
+      render(<PortletAnalysisModal {...props} />)
+      await user.type(screen.getByPlaceholderText(/enter portlet title/i), 'New Portlet')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+
+      const saved = (props.onSave as ReturnType<typeof vi.fn>).mock.calls[0][0]
+      expect(saved.analysisConfig.query).toEqual({ measures: ['Sales.total'], filters: [finished] })
+    })
+
     it('should show alert if title is empty on save', async () => {
       const user = userEvent.setup()
       const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})

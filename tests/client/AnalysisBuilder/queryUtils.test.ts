@@ -87,6 +87,25 @@ describe('queryUtils', () => {
       expect(query.filters).toEqual(filters)
     })
 
+    it('should leave out filters that are not finished, inside groups too', () => {
+      const finished: Filter = { member: 'Employees.department', operator: 'equals', values: ['Engineering'] }
+      const filters: Filter[] = [
+        { type: 'and', filters: [finished, { member: 'Employees.name', operator: 'contains', values: [''] }] },
+        { member: 'Employees.salary', operator: 'between', values: [50000] },
+        { type: 'or', filters: [{ member: 'Employees.name', operator: 'equals', values: [] }] }
+      ]
+
+      const query = buildCubeQuery([], [], filters)
+
+      expect(query.filters).toEqual([{ type: 'and', filters: [finished] }])
+    })
+
+    it('should pass on a filter in a shape the builder does not show', () => {
+      const serverGroup = { and: [{ member: 'Employees.department', operator: 'equals', values: ['Engineering'] }] } as unknown as Filter
+
+      expect(buildCubeQuery([], [], [serverGroup]).filters).toEqual([serverGroup])
+    })
+
     it('should build query with order', () => {
       const metrics: MetricItem[] = [
         { id: '1', field: 'Employees.count', label: 'A' }
