@@ -329,3 +329,37 @@ describe('createCubeHttpHandler — the reasons of a refused query', () => {
     expect(port.sent[0].body).not.toHaveProperty('reasons')
   })
 })
+
+describe('createCubeHttpHandler — a query the planner refuses', () => {
+  const getBaseSC = async () => ({ organisationId: 'org1' })
+  const query = { measures: ['Departments.totalBudget', 'Employees.count'], dimensions: ['Missing.name'] }
+  const reasons = [{ code: 'server.errors.noJoinPath', members: [] }]
+  const refuse = async () => {
+    throw new QueryValidationError("No join path to Missing", [], reasons)
+  }
+
+  it.each<[string, 'handleLoadPost' | 'handleSqlPost' | 'handleExplainPost']>([
+    ['/load', 'handleLoadPost'],
+    ['/sql', 'handleSqlPost'],
+    ['/explain', 'handleExplainPost']
+  ])('should answer 400 on %s with the reasons, not 500', async (_endpoint, handle) => {
+    const onError = vi.fn()
+    const handler = createCubeHttpHandler({
+      semanticLayer: createStubSemanticLayer({
+        validateQuery: vi.fn(() => ({ isValid: true, errors: [], issues: [], reasons: [] })),
+        executeMultiCubeQuery: vi.fn(refuse),
+        generateSQL: vi.fn(refuse),
+        explainQuery: vi.fn(refuse)
+      }),
+      onError
+    })
+    const port = createFakePort({ body: query })
+
+    await handler[handle](port, getBaseSC)
+
+    expect(port.sent).toHaveLength(1)
+    expect(port.sent[0].status).toBe(400)
+    expect(port.sent[0].body).toMatchObject({ error: expect.stringContaining('Missing'), reasons })
+    expect(onError).not.toHaveBeenCalled()
+  })
+})

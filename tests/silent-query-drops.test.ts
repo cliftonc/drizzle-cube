@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
@@ -1102,6 +1102,58 @@ describe('Silent query drops', () => {
       }
       expect(hours((await executor.execute(allCubes, { ...merged, filters: accepted[0] }, org1)).data))
         .toBe(hours(everyone))
+    })
+  })
+
+  describe('bug 21: a measure filter in a query that counts a joined cube once per row', () => {
+    const gt = (member: string, value: number): Filter => ({ member, operator: 'gt', values: [value] })
+    const strategyOf = (query: SemanticQuery) =>
+      executor.analyzeQuery(cubes, query, testSecurityContexts.org1).querySummary.measureStrategy
+    const budgetAndSalary: SemanticQuery = {
+      measures: ['Departments.totalBudget', 'Employees.totalSalary'],
+      dimensions: ['Employees.id'],
+      order: { 'Employees.id': 'asc' }
+    }
+
+    it('accepts a nonnegative employee count on the existing keys plan', async () => {
+      const baseline = await run(budgetAndSalary)
+      const query = { ...budgetAndSalary, filters: [{ member: 'Employees.count', operator: 'gte' as const, values: [0] }] }
+      expect((await run(query)).data).toEqual(baseline.data)
+    })
+
+    it('answers the same query without the measure filter', async () => {
+      expect(strategyOf(budgetAndSalary)).toBe('keysDeduplication')
+      expect((await run(budgetAndSalary)).data.length).toBeGreaterThan(0)
+    })
+
+    it('applies a filter on a measure of the joined cube, which plans without keys deduplication', async () => {
+      const filtered = { ...budgetAndSalary, filters: [gt('Departments.totalBudget', 200000)] }
+      const { employees, departments } = await getTestSchema()
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const organisationId = testSecurityContexts.org1.organisationId
+      const staff: Array<{ id: number, departmentId: number | null, salary: number | null }> = await database.db
+        .select({ id: employees.id, departmentId: employees.departmentId, salary: employees.salary })
+        .from(employees)
+        .where(eq(employees.organisationId, organisationId))
+      const departmentRows: Array<{ id: number, budget: number | null }> = await database.db
+        .select({ id: departments.id, budget: departments.budget })
+        .from(departments)
+        .where(eq(departments.organisationId, organisationId))
+      closeDatabase()
+      const budgets = new Map(departmentRows.map(department => [Number(department.id), Number(department.budget)]))
+      const expected = staff
+        .map(employee => [Number(employee.id), budgets.get(Number(employee.departmentId)) ?? 0, Number(employee.salary)])
+        .filter(([, budget]) => budget > 200000)
+        .sort(([a], [b]) => a - b)
+
+      expect(strategyOf(filtered)).toBe('ctePreAggregateFallback')
+      const rows = (await run(filtered)).data
+      expect(expected.length).toBeGreaterThan(0)
+      expect(rows.map(row => [
+        Number(row['Employees.id']),
+        Number(row['Departments.totalBudget']),
+        Number(row['Employees.totalSalary'])
+      ])).toEqual(expected)
     })
   })
 

@@ -42,7 +42,7 @@ import type {
   PlannedJoin
 } from './types.js'
 import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-merge.js'
-import { diagnosticMessage } from '../validation-diagnostic.js'
+import { refusal } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 import { measuredCubes } from './planner-utils.js'
 
@@ -104,7 +104,7 @@ export class LogicalPlanBuilder {
   ): LogicalPlanWithAnalysis {
     const unappliedFilter = multiFactFilterDiagnostic(query, cubes)
     if (unappliedFilter) {
-      throw new Error(diagnosticMessage(unappliedFilter))
+      throw refusal(unappliedFilter)
     }
 
     const split = splitExistenceFilters(cubes, query, ctx)

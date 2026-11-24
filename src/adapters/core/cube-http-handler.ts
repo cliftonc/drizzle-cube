@@ -22,6 +22,7 @@
 
 import type { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { SemanticQuery } from '../../server/index.js'
+import { QueryValidationError } from '../../server/index.js'
 import type { MCPOptions } from '../utils.js'
 import { formatCubeResponse, formatErrorResponse } from '../utils.js'
 import type { HttpPort, McpHttpPort } from './http-port.js'
@@ -70,8 +71,14 @@ export function createCubeHttpHandler(options: CubeHttpHandlerOptions): CubeHttp
   const restHandlers = createRestHandlers(semanticLayer)
   const { handleMcpPost, authorizeMcpStream } = createMcpPostHandler(semanticLayer, mcp)
 
-  /** Map an unexpected (thrown) error to a 500, logging it via the injected onError. */
+  /**
+   * Map a query refused while it is planned to a 400 with its reasons, and any
+   * other thrown error to a 500, logging it via the injected onError.
+   */
   function handleCatchAll<TRes>(error: unknown, port: HttpPort<TRes>): TRes {
+    if (error instanceof QueryValidationError) {
+      return port.send(400, formatErrorResponse(error.message, 400, error.issues, error.reasons))
+    }
     onError(error)
     return port.send(500, formatErrorResponse(
       error instanceof Error ? error.message : 'Query execution failed',

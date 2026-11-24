@@ -29,7 +29,7 @@ import type { FilterOperator } from '../types/index.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DateTimeBuilder } from './date-time-builder.js'
 import { validateInDateRange, dateRangeInputDiagnostic } from './in-date-range-validation.js'
-import { t } from '../../i18n/runtime.js'
+import { refusal } from '../validation-diagnostic.js'
 
 /**
  * Context passed to every operator handler. Carries the resolved field
@@ -222,7 +222,7 @@ const pgArrayCondition = (
 ): FilterOperatorHandler => ({ fieldExpr, filteredValues, databaseAdapter }) => {
   const engine = databaseAdapter.getEngineType()
   if (engine !== 'postgres') {
-    throw new Error(t('server.errors.arrayFilterOperatorUnsupported', { operator, engine }))
+    throw refusal({ key: 'server.errors.arrayFilterOperatorUnsupported', params: { operator, engine } })
   }
   return fn(fieldExpr as AnyColumn, filteredValues)
 }

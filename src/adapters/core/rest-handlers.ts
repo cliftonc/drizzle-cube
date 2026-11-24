@@ -108,6 +108,9 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
       return await runSql(query, securityContext, port)
     } catch (error) {
+      if (error instanceof QueryValidationError) {
+        return port.send(400, formatErrorResponse(error.message, 400, error.issues, error.reasons))
+      }
       console.error('SQL generation error:', sanitizeForLog(error))
       return port.send(500, formatErrorResponse(
         error instanceof Error ? error.message : 'SQL generation failed',
@@ -136,6 +139,9 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
       return await runSql(query, securityContext, port)
     } catch (error) {
+      if (error instanceof QueryValidationError) {
+        return port.send(400, formatErrorResponse(error.message, 400, error.issues, error.reasons))
+      }
       console.error('SQL generation error:', sanitizeForLog(error))
       return port.send(500, formatErrorResponse(
         error instanceof Error ? error.message : 'SQL generation failed',
@@ -233,6 +239,9 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       const explainResult = await semanticLayer.explainQuery(query, securityContext, options)
       return port.send(200, explainResult)
     } catch (error) {
+      if (error instanceof QueryValidationError) {
+        return port.send(400, { error: error.message, reasons: error.reasons })
+      }
       console.error('Explain error:', error)
       return port.send(500, {
         error: error instanceof Error ? error.message : 'Explain query failed'
