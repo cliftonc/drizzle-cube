@@ -1045,6 +1045,66 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 20: an or group across cubes in a query that merges two fact cubes', () => {
+    const merged: SemanticQuery = {
+      measures: ['Productivity.recordCount', 'TimeEntries.totalHours'],
+      dimensions: ['Employees.name']
+    }
+    const anyLines: Filter = { member: 'Productivity.linesOfCode', operator: 'gte', values: [0] }
+    const anyHappiness: Filter = { member: 'Productivity.happinessIndex', operator: 'gte', values: [0] }
+    const allocated: Filter = { member: 'TimeEntries.allocationType', operator: 'set', values: [] }
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+    const active: Filter = { member: 'Employees.isActive', operator: 'equals', values: [true] }
+    const org1 = testSecurityContexts.org1
+    let allCubes: Map<string, Cube>
+
+    beforeAll(async () => {
+      allCubes = await getTestCubes()
+    })
+
+    it('rejects a group on a fact cube and the shared cube, or on two fact cubes, at any depth', () => {
+      const refused: Array<[Filter, string[]]> = [
+        [{ or: [anyLines, nobody] }, ['Productivity.linesOfCode', 'Employees.name']],
+        [{ or: [anyLines, allocated] }, ['Productivity.linesOfCode', 'TimeEntries.allocationType']],
+        [{ and: [active, { or: [{ and: [anyLines, anyHappiness] }, nobody] }] }, ['Productivity.happinessIndex', 'Employees.name']]
+      ]
+      for (const [filter, members] of refused) {
+        const result = validateQueryAgainstCubes(allCubes, { ...merged, filters: [filter] })
+        expect(result.isValid, JSON.stringify(filter)).toBe(false)
+        for (const member of members) {
+          expect(result.errors.join(' '), JSON.stringify(filter)).toContain(`'${member}'`)
+        }
+        expect(result.errors.join(' '), JSON.stringify(filter)).not.toContain('Employees.isActive')
+      }
+    })
+
+    it('refuses to run the query instead of zeroing the other fact cube', async () => {
+      const filters: Filter[] = [{ or: [anyLines, nobody] }]
+
+      await expect(executor.execute(allCubes, { ...merged, filters }, org1)).rejects.toThrow('Employees.name')
+      await expect(executor.generateMultiCubeSQL(allCubes, { ...merged, filters }, org1)).rejects.toThrow('Employees.name')
+    })
+
+    it('still merges with an or group on one cube and an and group across cubes', async () => {
+      const everyone = (await executor.execute(allCubes, merged, org1)).data
+      const hours = (rows: Array<Record<string, unknown>>) =>
+        rows.reduce((total, row) => total + Number(row['TimeEntries.totalHours'] ?? 0), 0)
+      const accepted: Filter[][] = [
+        [{ or: [anyLines, anyHappiness] }],
+        [{ or: [active, { and: [active, nobody] }] }],
+        [{ and: [anyLines, allocated, { or: [active, nobody] }] }]
+      ]
+
+      for (const filters of accepted) {
+        const query = { ...merged, filters }
+        expect(validateQueryAgainstCubes(allCubes, query).errors, JSON.stringify(filters)).toEqual([])
+        expect(executor.analyzeQuery(allCubes, query, org1).querySummary.measureStrategy).toBe('multiFactMerge')
+      }
+      expect(hours((await executor.execute(allCubes, { ...merged, filters: accepted[0] }, org1)).data))
+        .toBe(hours(everyone))
+    })
+  })
+
   describe('bug 15: a date that normalises to zero', () => {
     it('applies beforeDate for the first day of 1970', async () => {
       const filter: Filter = { member: 'Employees.createdAt', operator: 'beforeDate', values: ['1970-01-01'] }
