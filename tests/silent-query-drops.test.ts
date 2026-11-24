@@ -856,6 +856,30 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 16: a date operator on a member that is not a time', () => {
+    it('rejects inDateRange, beforeDate and afterDate on a string dimension', () => {
+      const filters: Filter[] = [
+        { member: 'Employees.name', operator: 'inDateRange', values: ['2024-01-01', '2024-12-31'] },
+        { member: 'Employees.name', operator: 'inDateRange', values: [], dateRange: 'last 30 days' },
+        { member: 'Employees.name', operator: 'beforeDate', values: ['2024-01-01'] },
+        { member: 'Employees.name', operator: 'afterDate', values: ['2024-01-01'] }
+      ]
+      for (const filter of filters) {
+        const { isValid, message } = rejection(filter)
+        expect(isValid, JSON.stringify(filter)).toBe(false)
+        expect(message).toContain('Employees.name')
+        expect(message).toContain('time dimension')
+      }
+    })
+
+    it('keeps accepting them on a time dimension', () => {
+      for (const operator of ['beforeDate', 'afterDate'] as const) {
+        expect(rejection({ member: 'Employees.createdAt', operator, values: ['2024-01-01'] }).isValid).toBe(true)
+      }
+      expect(rejection({ member: 'Employees.createdAt', operator: 'inDateRange', values: [], dateRange: 'last 30 days' }).isValid).toBe(true)
+    })
+  })
+
   describe('bug 15: a date that normalises to zero', () => {
     it('applies beforeDate for the first day of 1970', async () => {
       const filter: Filter = { member: 'Employees.createdAt', operator: 'beforeDate', values: ['1970-01-01'] }

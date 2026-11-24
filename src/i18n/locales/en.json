@@ -940,6 +940,7 @@
   "server.validation.query.filterValueCount": "Filter on '{member}' uses '{operator}', which needs exactly {expected} in its values array, but has {actual}.",
   "server.validation.query.filterMixesShapes": "A filter has {keys} together, so only one of them would be applied. Use either one condition (member, operator, values) or one group with a single 'and' or 'or' list, and nest groups to combine them.",
   "server.validation.query.filterGroupMustBeList": "A filter's '{key}' must be a list of filters.",
+  "server.validation.query.dateOperatorNeedsTimeDimension": "Filter on '{member}' uses '{operator}', but '{member}' is a {type} dimension. Date operators and dateRange can only be used on time dimensions. Use 'gt', 'lt' or 'between' to compare its values, or filter on a time dimension.",
   "server.validation.query.dateRangeNeedsInDateRange": "Filter on '{member}': dateRange can only be used with 'inDateRange' operator, but got '{operator}'. Use explicit date values in the 'values' array for other date operators.",
   "server.validation.query.invalidInDateRangeValues": "Invalid inDateRange values for '{member}': {reason}",
   "server.validation.query.invalidInDateRangeDateRange": "Invalid inDateRange dateRange for '{member}': {reason}",

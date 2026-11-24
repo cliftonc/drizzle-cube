@@ -612,8 +612,21 @@ function validateFilter(
       t('server.validation.query.filterFieldNotFound', { fieldName, cubeName, hint }))
   }
 
+  const dimensionType = cube.dimensions[fieldName]?.type
+  if (dimensionType && dimensionType !== 'time' && DATE_FILTER_OPERATORS.has(filter.operator)) {
+    errors.push(t('server.validation.query.dateOperatorNeedsTimeDimension', {
+      member: filter.member, operator: filter.operator, type: dimensionType
+    }))
+  }
+
   validateFilterOperatorAndValues(filter, errors)
 }
+
+/**
+ * Operators that compare a member with dates. On a dimension of another type
+ * they match no rows on some engines and fail in the database on others.
+ */
+const DATE_FILTER_OPERATORS = new Set(['inDateRange', 'beforeDate', 'afterDate'])
 
 /** Operators whose single value must parse as a date. */
 const SINGLE_DATE_OPERATORS = new Set(['beforeDate', 'afterDate'])

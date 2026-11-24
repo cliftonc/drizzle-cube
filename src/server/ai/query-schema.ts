@@ -197,6 +197,7 @@ type FilterCondition = {
   values?: (string | number | boolean)[]  // omit for set/notSet/isEmpty/isNotEmpty
                                 // every other operator (inDateRange with a dateRange aside): at least one value, never null or ''
                                 // between/notBetween: exactly two; gt/gte/lt/lte/beforeDate/afterDate: exactly one
+                                // inDateRange/beforeDate/afterDate: time dimensions only
                                 // inDateRange ONLY: ["last 3 months"] | ["2024-01-15"] | ["2024-01-01", "2024-03-31"]
                                 // flat, never [[start, end]]; only strings/numbers for dates
   dateRange?: string | [string, string]  // inDateRange only; prefer values: [] with this

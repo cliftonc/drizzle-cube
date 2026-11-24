@@ -940,6 +940,7 @@
   "server.validation.query.filterValueCount": "Filter op '{member}' gebruikt '{operator}', dat precies {expected} in de values-array vereist, maar heeft er {actual}.",
   "server.validation.query.filterMixesShapes": "Een filter bevat {keys} tegelijk, waardoor er maar één zou worden toegepast. Gebruik één voorwaarde (member, operator, values) of één groep met een enkele 'and'- of 'or'-lijst, en nest groepen om ze te combineren.",
   "server.validation.query.filterGroupMustBeList": "De '{key}' van een filter moet een lijst met filters zijn.",
+  "server.validation.query.dateOperatorNeedsTimeDimension": "Filter op '{member}' gebruikt '{operator}', maar '{member}' is een dimensie van het type {type}. Datumoperatoren en dateRange kunnen alleen op tijddimensies worden gebruikt. Gebruik 'gt', 'lt' of 'between' om de waarden te vergelijken, of filter op een tijddimensie.",
   "server.validation.query.dateRangeNeedsInDateRange": "Filter op '{member}': dateRange kan alleen worden gebruikt met de operator 'inDateRange', maar kreeg '{operator}'. Gebruik expliciete datumwaarden in de 'values'-array voor andere datumoperatoren.",
   "server.validation.query.invalidInDateRangeValues": "Ongeldige inDateRange-waarden voor '{member}': {reason}",
   "server.validation.query.invalidInDateRangeDateRange": "Ongeldig inDateRange-datumbereik voor '{member}': {reason}",
