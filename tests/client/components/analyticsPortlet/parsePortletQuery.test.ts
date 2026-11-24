@@ -195,6 +195,21 @@ describe('parsePortletQuery universal time placeholder', () => {
     }
   })
 
+  it('applies a filter mapped to a member as inDateRange on that member', () => {
+    const mapping: DashboardFilterMapping = [{ filterId: 'date', member: 'Sessions.expiresAt' }]
+    const onMember = [{ member: 'Sessions.expiresAt', operator: 'inDateRange', values: ['last 30 days'] }]
+
+    const withoutTime = parse(kpi, [asCreated], mapping)
+    expect(withoutTime.queryObject?.filters).toEqual(onMember)
+    expect(withoutTime.queryObject?.timeDimensions).toBeUndefined()
+    expect(JSON.stringify(withoutTime)).not.toContain(placeholder)
+
+    const withTime = parse({ ...timeSeries, filters: ownFilters }, [asCreated], mapping)
+    expect(withTime.queryObject?.filters).toEqual([{ and: [...onMember, ...ownFilters] }])
+    expect(withTime.queryObject?.timeDimensions).toEqual(timeSeries.timeDimensions)
+    expect(JSON.stringify(withTime)).not.toContain(placeholder)
+  })
+
   it('applies the range to funnel step 0 on the funnel time dimension', () => {
     const funnel = {
       funnel: {
