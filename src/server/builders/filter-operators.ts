@@ -48,29 +48,30 @@ export interface FilterOperatorContext {
 
 type FilterOperatorHandler = (ctx: FilterOperatorContext) => SQL | null
 
+/**
+ * The value an equality operator compares the member with: a time member's
+ * date is normalised as the date operators normalise it, so an ISO string
+ * matches a timestamp stored as an integer or as a date.
+ */
+const equalityValue = ({ field, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown =>
+  field?.type === 'time' ? dateTimeBuilder.normalizeDate(value) || value : value
+
 const handleEquals: FilterOperatorHandler = (ctx) => {
-  const { fieldExpr, filteredValues, value, field, databaseAdapter, dateTimeBuilder } = ctx
+  const { fieldExpr, filteredValues, databaseAdapter } = ctx
   if (filteredValues.length > 1) {
-    // For time-type fields, normalize all values
-    if (field?.type === 'time') {
-      const normalizedValues = filteredValues.map(v => dateTimeBuilder.normalizeDate(v) || v)
-      return inArray(fieldExpr as AnyColumn, normalizedValues)
-    }
-    return inArray(fieldExpr as AnyColumn, filteredValues)
+    return inArray(fieldExpr as AnyColumn, filteredValues.map(v => equalityValue(ctx, v)))
   } else if (filteredValues.length === 1) {
-    // For time-type fields, normalize the single value
-    const finalValue = field?.type === 'time' ? dateTimeBuilder.normalizeDate(value) || value : value
-    return eq(fieldExpr as AnyColumn, finalValue)
+    return eq(fieldExpr as AnyColumn, equalityValue(ctx, filteredValues[0]))
   }
   return databaseAdapter.buildBooleanLiteral(false)
 }
 
 const handleNotEquals: FilterOperatorHandler = (ctx) => {
-  const { fieldExpr, filteredValues, value } = ctx
+  const { fieldExpr, filteredValues } = ctx
   if (filteredValues.length > 1) {
-    return notInArray(fieldExpr as AnyColumn, filteredValues)
+    return notInArray(fieldExpr as AnyColumn, filteredValues.map(v => equalityValue(ctx, v)))
   } else if (filteredValues.length === 1) {
-    return ne(fieldExpr as AnyColumn, value)
+    return ne(fieldExpr as AnyColumn, equalityValue(ctx, filteredValues[0]))
   }
   return null
 }
@@ -183,16 +184,16 @@ const handleNotBetween: FilterOperatorHandler = (ctx) => {
   return null
 }
 
-const handleIn: FilterOperatorHandler = ({ fieldExpr, filteredValues }) => {
-  if (filteredValues.length > 0) {
-    return inArray(fieldExpr as AnyColumn, filteredValues)
+const handleIn: FilterOperatorHandler = (ctx) => {
+  if (ctx.filteredValues.length > 0) {
+    return inArray(ctx.fieldExpr as AnyColumn, ctx.filteredValues.map(v => equalityValue(ctx, v)))
   }
   return null
 }
 
-const handleNotIn: FilterOperatorHandler = ({ fieldExpr, filteredValues }) => {
-  if (filteredValues.length > 0) {
-    return notInArray(fieldExpr as AnyColumn, filteredValues)
+const handleNotIn: FilterOperatorHandler = (ctx) => {
+  if (ctx.filteredValues.length > 0) {
+    return notInArray(ctx.fieldExpr as AnyColumn, ctx.filteredValues.map(v => equalityValue(ctx, v)))
   }
   return null
 }
