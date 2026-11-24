@@ -1157,6 +1157,29 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 22: an or group across cubes that the plan cannot put in one WHERE', () => {
+    const salaryOrEngineering: Filter = {
+      or: [
+        { member: 'Employees.salary', operator: 'gt', values: [100000] },
+        { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
+      ]
+    }
+
+    it.each([
+      ['counts a joined cube once per row', 'Departments.totalBudget'],
+      ['pre-aggregates a joined cube', 'Departments.maxBudget']
+    ])('refuses it in a query that %s, with the reason of a refused query', async (_label, measure) => {
+      const query: SemanticQuery = { measures: [measure], filters: [salaryOrEngineering] }
+      const refused = {
+        name: 'QueryValidationError',
+        reasons: [{ code: 'server.errors.crossCubeOrFilterUnsupported', members: ['Employees.salary'], operator: 'gt' }]
+      }
+
+      await expect(run(query)).rejects.toMatchObject(refused)
+      await expect(dryRun(query)).rejects.toMatchObject(refused)
+    })
+  })
+
   describe('bug 15: a date that normalises to zero', () => {
     it('applies beforeDate for the first day of 1970', async () => {
       const filter: Filter = { member: 'Employees.createdAt', operator: 'beforeDate', values: ['1970-01-01'] }

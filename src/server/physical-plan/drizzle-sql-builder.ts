@@ -32,7 +32,7 @@ import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
 import { buildSemiJoinCondition, buildCubeSemiJoin, toKeyPairs, type SemiJoinKeyPair } from './semi-join.js'
 import { JoinPathResolver, type InternalJoinPathStep } from '../resolvers/join-path-resolver.js'
-import { t } from '../../i18n/runtime.js'
+import { refusal } from '../validation-diagnostic.js'
 import { DateTimeBuilder } from '../builders/date-time-builder.js'
 import { FilterBuilder } from '../builders/filter-builder.js'
 import { GroupByBuilder } from '../builders/group-by-builder.js'
@@ -522,11 +522,15 @@ export class DrizzleSqlBuilder {
 
     const hops = this.findSemiJoinPath(leafCubeName, cubes, known, queryPlan)
     if (!hops) {
-      throw new Error(t('server.errors.crossCubeOrFilterUnsupported', {
-        member: leaf.member,
-        cubeName: leafCubeName,
-        contextCube: [...cubes.keys()].filter(name => this.isCubeInScope(name, cubes, queryPlan)).join(', ')
-      }))
+      throw refusal({
+        key: 'server.errors.crossCubeOrFilterUnsupported',
+        params: {
+          member: leaf.member,
+          operator: leaf.operator,
+          cubeName: leafCubeName,
+          contextCube: [...cubes.keys()].filter(name => this.isCubeInScope(name, cubes, queryPlan)).join(', ')
+        }
+      })
     }
 
     // Build the leaf against its own cube (no plan → no CTE skipping)
