@@ -28,7 +28,7 @@ import {
   buildRelationshipMetadata,
   buildHierarchyMetadata
 } from './compiler-metadata.js'
-import { validateQueryAgainstCubes } from './query-validator.js'
+import { validateQueryAgainstCubes, QueryValidationError } from './query-validator.js'
 import type { QueryValidationResult } from './query-validator.js'
 import type { PlanOptimiser } from './logical-plan/index.js'
 import type { DatabaseCapabilities } from './adapters/base-adapter.js'
@@ -880,11 +880,25 @@ export class SemanticLayerCompiler {
   }
 
   /**
-   * Validate a query against registered cubes
-   * Ensures all referenced cubes and fields exist
+   * Validate a query against the caller's cubes, and refuse it as `execute`
+   * would before it reaches the database: with a database configured, the
+   * query's SQL is built as `dryRun` builds it, and a refusal raised while it
+   * is planned or built makes the query invalid.
+   *
+   * @throws Any error other than a refusal that building the SQL raises, as
+   *   `execute` would throw it
    */
   validateQuery(query: SemanticQuery, securityContext: SecurityContext): QueryValidationResult {
-    return validateQueryAgainstCubes(this.resolveCubes(securityContext), query, this.resolveEngineType())
+    const cubes = this.resolveCubes(securityContext)
+    const validation = validateQueryAgainstCubes(cubes, query, this.resolveEngineType())
+    if (!validation.isValid || !this.db) return validation
+    try {
+      this.createQueryExecutor().buildSQL(cubes, query, securityContext)
+    } catch (error) {
+      if (!(error instanceof QueryValidationError)) throw error
+      return { isValid: false, errors: [error.message], issues: error.issues, reasons: error.reasons }
+    }
+    return validation
   }
 
   /**

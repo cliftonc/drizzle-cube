@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
+import { createTestDatabaseExecutor, createTestSemanticLayer, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { getTestCubes } from './helpers/test-cubes'
 import { QueryExecutor } from '../src/server/executor'
+import type { SemanticLayerCompiler } from '../src/server/compiler'
 import { validateQueryAgainstCubes } from '../src/server/query-validator'
 import type { QueryValidationReason } from '../src/server/query-validator'
 import type { Cube, Filter, MeasureType, SemanticQuery } from '../src/server/types'
@@ -249,5 +250,58 @@ describe('Query validation reasons', () => {
       name: 'QueryValidationError',
       reasons: [{ code: query('filterValuesRequired'), members: ['Employees.name'], operator: 'equals' }]
     })
+  })
+})
+
+describe('validateQuery of the semantic layer', () => {
+  let semanticLayer: SemanticLayerCompiler
+  let close: () => void
+
+  beforeAll(async () => {
+    const created = await createTestSemanticLayer()
+    semanticLayer = created.semanticLayer
+    close = created.close
+    for (const cube of (await getTestCubes()).values()) {
+      semanticLayer.registerCube(cube)
+    }
+  })
+
+  afterAll(() => close())
+
+  const validate = (checked: SemanticQuery) => semanticLayer.validateQuery(checked, testSecurityContexts.org1)
+
+  it.each<[string, SemanticQuery, QueryValidationReason]>([
+    ['an or group across cubes the SQL cannot place',
+      { measures: ['Departments.totalBudget'], filters: [{ or: [
+        { member: 'Employees.salary', operator: 'gt', values: [100000] },
+        { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
+      ] }] },
+      { code: 'server.errors.crossCubeOrFilterUnsupported', members: ['Employees.salary'], operator: 'gt' }],
+    ['a funnel on a time dimension its cube lacks',
+      { funnel: { bindingKey: 'Employees.id', timeDimension: 'Employees.nope', steps: [
+        { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },
+        { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
+      ] } } as unknown as SemanticQuery,
+      { code: 'server.errors.funnelValidationFailed', members: [] }]
+  ])('should refuse %s, as execute does', async (_label, refused, reason) => {
+    const validation = validate(refused)
+    let executed: unknown
+    try {
+      await semanticLayer.execute(refused, testSecurityContexts.org1)
+    } catch (error) {
+      executed = error
+    }
+
+    expect(validation).toMatchObject({ isValid: false, reasons: [reason] })
+    expect(validation.errors).toHaveLength(1)
+    expect(executed).toMatchObject({ name: 'QueryValidationError', reasons: [reason] })
+  })
+
+  it('should accept a query whose measure filter the plan applies', () => {
+    expect(validate({
+      measures: ['Employees.count'],
+      dimensions: ['Employees.departmentId'],
+      filters: [{ member: 'Employees.count', operator: 'gt', values: [1] }]
+    })).toMatchObject({ isValid: true, errors: [], reasons: [] })
   })
 })
