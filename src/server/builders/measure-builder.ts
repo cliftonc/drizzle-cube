@@ -22,11 +22,13 @@ import {
 
 import type {
   Cube,
-  MeasureType,
+  Measure,
+  PreAggregationCTEInfo,
   QueryContext,
   PhysicalQueryPlan
 } from '../types/index.js'
 
+import { getCountColumn } from '../count-measure.js'
 import { resolveSqlExpression } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import {
@@ -43,8 +45,10 @@ import { substituteTemplate, getMemberReferences, type ResolvedMeasures } from '
 import { getCubesFromPlan } from '../physical-plan/processors/shared.js'
 
 /** A left join can leave a group with no pre-aggregated count to roll up. */
-export function coalesceEmptyCount(type: MeasureType, aggregate: SQL): SQL {
-  return type === 'count' || type === 'countDistinct' ? sql`COALESCE(${aggregate}, 0)` : aggregate
+export function coalesceEmptyCount(measure: Pick<Measure, 'type' | 'sql' | 'filters'>, aggregate: SQL): SQL {
+  return measure.type === 'count' || measure.type === 'countDistinct' || getCountColumn(measure)
+    ? sql`COALESCE(${aggregate}, 0)`
+    : aggregate
 }
 
 export class MeasureBuilder {
@@ -259,9 +263,9 @@ export class MeasureBuilder {
    * @returns SQL expression for the calculated measure using CTE column references
    */
   buildCTECalculatedMeasure(
-    measure: any,
+    measure: Measure,
     cube: Cube,
-    cteInfo: { cteAlias: string; measures: string[]; cube: Cube },
+    cteInfo: Pick<PreAggregationCTEInfo, 'cteAlias' | 'measures' | 'cube'> & Partial<Pick<PreAggregationCTEInfo, 'joinKeys'>>,
     allCubes: Map<string, Cube>,
     context: QueryContext
   ): SQL {
@@ -271,38 +275,40 @@ export class MeasureBuilder {
       )
     }
 
-    // Build a resolvedMeasures map with CTE column references
-    const cteResolvedMeasures = new Map<string, () => SQL>()
+    const cteAlias = sql.identifier(cteInfo.cteAlias)
+    const joinKey = cteInfo.joinKeys?.[0]
+    // A matched CTE row has a non-null equality join key.
+    const emptyGroup = joinKey && sql`COUNT(${cteAlias}.${sql.identifier(joinKey.targetColumn)}) = 0`
 
-    // Get all dependencies for this calculated measure
-    const deps = getMemberReferences(measure.calculatedSql, cube.name)
+    const buildFormula = (formula: Measure, template: string, owner: Cube, forEmptyGroup = false): SQL => {
+      const fillCounts = CalculatedMeasureResolver.dividesOnlyBySafeDivisors(template)
+      const resolved: ResolvedMeasures = new Map()
 
-    for (const depMeasureName of deps) {
-      const [depCubeName, depFieldName] = depMeasureName.split('.')
-      const depCube = allCubes.get(depCubeName)
+      for (const member of getMemberReferences(template, owner.name)) {
+        const [cubeName, field] = member.split('.')
+        const depCube = allCubes.get(cubeName)
+        const dependency = depCube?.measures[field]
+        if (!depCube || !dependency || !cteInfo.measures.includes(member)) continue
 
-      if (depCube && depCube.measures[depFieldName]) {
-        const depMeasure = depCube.measures[depFieldName]
-
-        // Check if this dependency is also in the CTE
-        if (cteInfo.measures.includes(depMeasureName)) {
-          // Reference the CTE column and apply appropriate aggregation
-          const cteDepColumn = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(depFieldName)}`
-          const aggregatedDep = this.reAggregateCteColumn(depMeasure.type, cteDepColumn)
-          // Store the aggregated CTE column as a builder function
-          cteResolvedMeasures.set(depMeasureName, () => aggregatedDep)
+        const column = sql`${cteAlias}.${sql.identifier(field)}`
+        let aggregate = this.reAggregateCteColumn(dependency.type, column)
+        if (fillCounts) {
+          if (emptyGroup && dependency.type === 'calculated' && dependency.calculatedSql &&
+              CalculatedMeasureResolver.dividesOnlyBySafeDivisors(dependency.calculatedSql)) {
+            // Preserve the existing rollup for groups that have a subtotal.
+            const emptyValue = buildFormula(dependency, dependency.calculatedSql, depCube, true)
+            aggregate = forEmptyGroup ? emptyValue : sql`CASE WHEN ${emptyGroup} THEN ${emptyValue} ELSE ${aggregate} END`
+          } else {
+            aggregate = coalesceEmptyCount(dependency, aggregate)
+          }
         }
+        resolved.set(member, () => aggregate)
       }
+
+      return this.buildCalculatedMeasure(formula, owner, allCubes, resolved, context)
     }
 
-    // Re-apply the calculated measure template with CTE-based dependencies
-    return this.buildCalculatedMeasure(
-      measure,
-      cube,
-      allCubes,
-      cteResolvedMeasures,
-      context
-    )
+    return buildFormula(measure, measure.calculatedSql, cube)
   }
 
   /**
@@ -378,7 +384,7 @@ export class MeasureBuilder {
     measure: any,
     context: QueryContext,
     queryPlan: PhysicalQueryPlan,
-    cteInfo: { cteAlias: string; measures: string[]; cube: Cube }
+    cteInfo: Pick<PreAggregationCTEInfo, 'cteAlias' | 'measures' | 'cube'> & Partial<Pick<PreAggregationCTEInfo, 'joinKeys'>>
   ): SQL {
     if (measure.type === 'calculated' && measure.calculatedSql) {
       const cubeMap = getCubesFromPlan(queryPlan)
@@ -394,7 +400,7 @@ export class MeasureBuilder {
 
     // For non-calculated measures, aggregate the CTE column directly
     const cteColumn = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldKey)}`
-    return coalesceEmptyCount(measure.type, this.reAggregateCteColumn(measure.type, cteColumn))
+    return coalesceEmptyCount(measure, this.reAggregateCteColumn(measure.type, cteColumn))
   }
 
   /**

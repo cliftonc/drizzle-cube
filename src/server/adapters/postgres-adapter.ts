@@ -23,7 +23,14 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
    * by 1.0: an integer becomes NUMERIC and a real becomes DOUBLE PRECISION.
    */
   preprocessCalculatedTemplate(calculatedSql: string): string {
-    return this.rewriteDivisionNumerators(calculatedSql, numerator => `(${numerator} * 1.0)`)
+    // Only treat a bare slash as division in arithmetic templates. Other SQL
+    // can contain slashes in literals, comments or dialect-specific operators.
+    const arithmetic = !/--|\/\*|\/\//.test(calculatedSql) && /^[+\-*/(),\s]*$/.test(
+      calculatedSql.replace(/\{[\w.]+\}|\b(?:NULLIF|COALESCE)\b|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/gi, '')
+    )
+    return this.rewriteDivisionNumerators(
+      calculatedSql, numerator => `(${numerator} * 1.0)`, arithmetic ? ' * 1.0 / ' : undefined
+    )
   }
 
   // ============================================

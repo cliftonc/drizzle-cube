@@ -961,7 +961,26 @@ describe('Filters on cubes used only for filtering', () => {
     return { id: department['Departments.id'] as number, name: department['Departments.name'] as string }
   }
 
-  it('should test the filter-only cube from the measure cube, not from the cube that leads the query', async () => {
+  it('should keep a plain belongsTo filter on its row-level join', async () => {
+    const cubes = await timeEntryPaths('hasOne', false)
+    const department = await firstDepartment(cubes)
+    const filters: Filter[] = [{ member: 'Departments.name', operator: 'equals', values: [department.name] }]
+    const executor = new QueryExecutor(dbExecutor)
+    const query: SemanticQuery = {
+      measures: ['Employees.count'], dimensions: ['Employees.id'], order: { 'Employees.id': 'asc' }, filters
+    }
+    expect(executor.analyzeQuery(cubes, query, testSecurityContexts.org1).primaryCube.selectedCube).toBe('Employees')
+    const { sql } = await executor.generateMultiCubeSQL(cubes, query, testSecurityContexts.org1)
+
+    expect(sql).toMatch(/join\s+\S*departments/i)
+    const expected = await executor.execute(cubes, {
+      ...query,
+      filters: [{ member: 'Employees.departmentId', operator: 'equals', values: [department.id] }]
+    }, testSecurityContexts.org1)
+    expect((await executor.execute(cubes, query, testSecurityContexts.org1)).data).toEqual(expected.data)
+  })
+
+  it('should join a to-one filter using the measure cube key', async () => {
     const cubes = await timeEntryPaths('hasOne', false)
     const department = await firstDepartment(cubes)
     const execute = (query: SemanticQuery) => new QueryExecutor(dbExecutor).execute(cubes, query, testSecurityContexts.org1)
@@ -984,7 +1003,7 @@ describe('Filters on cubes used only for filtering', () => {
 
     expect(expected.length).toBeGreaterThan(0)
     expect(result).toEqual(expected)
-    expect(sql).not.toMatch(/join\s+\S*departments/i)
+    expect(sql.replace(/["`]/g, '')).toMatch(/join departments on time_entries\.department_id = departments\.id/i)
   })
 
   async function departmentWithTimeEntries(cubes: Map<string, Cube>): Promise<{ name: string; staff: Set<unknown>; headcount: number }> {

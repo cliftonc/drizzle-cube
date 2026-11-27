@@ -41,7 +41,7 @@ import type {
   LogicalSchema,
   ColumnRef
 } from './types.js'
-import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, type ExistenceSplit } from './existence-joins.js'
+import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 
 export interface LogicalPlanWithAnalysis {
   plan: QueryNode
@@ -132,7 +132,7 @@ export class LogicalPlanBuilder {
    * Plan a query whose filter-only cubes become existence joins: the primary
    * cube comes from the cubes the query uses and must be the cube the
    * row-level plan starts from, and the join plan over every cube it names
-   * loses each subtree that reaches only filter-only cubes.
+   * can detach multiplying subtrees used only for filtering.
    *
    * @param cubes - Every registered cube
    * @param requestedQuery - Query as the caller sent it
@@ -170,8 +170,9 @@ export class LogicalPlanBuilder {
     }
 
     const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
-    const detached = detachExistenceJoins(primaryCubeName, plannedJoins, split.usedCubes, split.filtersByCube)
+    if (!plannedJoins.some(multipliesRows)) return null
     const rowLevelPreAggregations = this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, plannedJoins, requestedQuery, ctx) ?? []
+    const detached = detachExistenceJoins(primaryCubeName, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations)
     const existenceJoins = detached && followPreAggregations(cubes, plannedJoins, detached.existenceJoins, rowLevelPreAggregations)
     if (!detached || !existenceJoins) {
       return null

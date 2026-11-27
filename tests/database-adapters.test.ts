@@ -668,6 +668,15 @@ describe('Database Adapters', () => {
       })
     })
 
+    it('should leave slashes in non-arithmetic SQL alone', () => {
+      for (const template of [
+        "LENGTH('a/b') + {count} * 100 / 3",
+        '{count} * 100 / 3 /* units/person */'
+      ]) {
+        expect(adapter.preprocessCalculatedTemplate(template)).toBe(template)
+      }
+    })
+
     describe('buildTimeDimension', () => {
       const mockField = sql`created_at`
 

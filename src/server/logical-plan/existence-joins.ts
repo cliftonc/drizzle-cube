@@ -115,23 +115,29 @@ function toCubeFilter(filter: Filter, cubes: Map<string, Cube>, ctx: QueryContex
   return { cubeName, filter, conditions }
 }
 
+export function multipliesRows(join: PlannedJoin): boolean {
+  return join.relationship === 'hasMany' || join.relationship === 'belongsToMany'
+}
+
 /**
- * Detach from a join plan every subtree that reaches only cubes used for
+ * Detach from a join plan a multiplying subtree that reaches only cubes used for
  * filtering, so the query tests it with an existence condition on the cube it
- * hangs from instead of joining it. A filter-only cube that the plan still
- * joins, because a used cube lies beyond it, keeps its filters row by row.
+ * hangs from instead of joining it. A to-one branch stays joined unless a
+ * pre-aggregation applies its filters directly to the measured rows.
  *
  * @param primaryCubeName - Cube that the join plan starts from
  * @param joins - Join plan over the used cubes and the filter-only cubes
  * @param usedCubes - Cubes that the query uses for more than filtering
  * @param filtersByCube - Filters by filter-only cube, from `splitExistenceFilters`
- * @returns The joins to keep, the detached joins and the filters to keep row by row, or null when a detached join uses a custom comparator or a right or full join type
+ * @param preAggregations - The row-level pre-aggregations whose filters must follow their measure rows
+ * @returns The joins to keep, the detached joins and the filters to keep row by row, or null if no branch can be detached safely
  */
 export function detachExistenceJoins(
   primaryCubeName: string,
   joins: PlannedJoin[],
   usedCubes: Set<string>,
-  filtersByCube: Map<string, Filter[]>
+  filtersByCube: Map<string, Filter[]>,
+  preAggregations: PreAggregations
 ): { joins: JoinRef[]; existenceJoins: ExistenceJoin[]; rowLevelFilters: Filter[] } | null {
   const joinsFrom = new Map<string, PlannedJoin[]>()
   for (const join of joins) {
@@ -139,6 +145,12 @@ export function detachExistenceJoins(
   }
   const reachesUsedCube = (join: PlannedJoin): boolean =>
     usedCubes.has(join.target.name) || (joinsFrom.get(join.target.name) ?? []).some(reachesUsedCube)
+  const measureRowTargets = new Set(preAggregations.flatMap(cte =>
+    (cte.downstreamJoinKeys ?? []).map(key => key.targetCubeName)
+  ))
+  const needsExistence = (join: PlannedJoin): boolean =>
+    multipliesRows(join) || measureRowTargets.has(join.target.name) ||
+    (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({
     cube: join.target.cube,
     joinDef: join.joinDef,
@@ -148,15 +160,17 @@ export function detachExistenceJoins(
     joins: (joinsFrom.get(join.target.name) ?? []).map(toExistenceJoin)
   })
 
-  const keptJoins = joins.filter(reachesUsedCube)
-  const keptCubes = new Set([primaryCubeName, ...keptJoins.map(join => join.target.name)])
+  const usedPathCubes = new Set([primaryCubeName, ...joins.filter(reachesUsedCube).map(join => join.target.name)])
   const existenceJoins = joins
-    .filter(join => keptCubes.has(join.sourceCubeName) && !reachesUsedCube(join))
+    .filter(join => usedPathCubes.has(join.sourceCubeName) && !reachesUsedCube(join) && needsExistence(join))
     .map(toExistenceJoin)
 
-  if (listExistenceJoins(existenceJoins).some(needsRowLevelJoin)) {
+  const detachedJoins = listExistenceJoins(existenceJoins)
+  if (detachedJoins.length === 0 || detachedJoins.some(needsRowLevelJoin)) {
     return null
   }
+  const detachedCubes = new Set(detachedJoins.map(join => join.cube.name))
+  const keptJoins = joins.filter(join => !detachedCubes.has(join.target.name))
   const rowLevelFilters = keptJoins.flatMap(join => filtersByCube.get(join.target.name) ?? [])
   return { joins: keptJoins, existenceJoins, rowLevelFilters }
 }

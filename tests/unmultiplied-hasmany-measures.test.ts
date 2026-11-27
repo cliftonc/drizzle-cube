@@ -97,6 +97,9 @@ async function createCubes(): Promise<Map<string, Cube>> {
       withOrganisations: { name: 'withOrganisations', type: 'calculated', calculatedSql: '{count} + {organisations}' },
       withSalary: { name: 'withSalary', type: 'calculated', calculatedSql: '{count} + {totalSalary}' },
       organisationsPerEmployee: { name: 'organisationsPerEmployee', type: 'calculated', calculatedSql: '{organisations} / NULLIF({count}, 0)' },
+      scaledBeforeDivision: { name: 'scaledBeforeDivision', type: 'calculated', calculatedSql: '100 * {organisations} / NULLIF({count}, 0)' },
+      scaledAfterDivision: { name: 'scaledAfterDivision', type: 'calculated', calculatedSql: '{organisations} * 100 / NULLIF({count}, 0)' },
+      compoundNumerator: { name: 'compoundNumerator', type: 'calculated', calculatedSql: '({organisations} + {organisations}) / NULLIF({count}, 0)' },
       organisationsPerHundred: { name: 'organisationsPerHundred', type: 'calculated', calculatedSql: '{organisationsPerEmployee} * 100' },
       unguardedRatio: { name: 'unguardedRatio', type: 'calculated', calculatedSql: '{distinctCount} / {count}' },
       unguardedPercent: { name: 'unguardedPercent', type: 'calculated', calculatedSql: '{unguardedRatio} * 100' },
@@ -217,6 +220,51 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
 
     for (const measure of ['Employees.count', 'Employees.distinctCount']) {
       expect(await rows({ measures: [measure], dimensions: ['Departments.id'] }, 'Departments.id')).toEqual(counts)
+    }
+  })
+
+  it('should give empty departments the same counts and safe calculations with either plan', async () => {
+    const query: SemanticQuery = {
+      dimensions: ['Departments.id'],
+      measures: [
+        'Employees.count', 'Employees.distinctCount', 'Employees.withOrganisations',
+        'Employees.quadrupled', 'Employees.organisationsPerEmployee'
+      ],
+      order: { 'Departments.id': 'asc' }
+    }
+    const onName = { member: 'Departments.name', operator: 'set' as const, values: [] }
+    const plain = await testExecutor.executeQuery(query)
+    const preAggregated = await testExecutor.executeQuery({ ...query, filters: [onName] })
+    expect(preAggregated.data).toEqual(plain.data)
+
+    const emptyIds = departments.filter(department => !employeeDepartments.includes(department.id))
+      .map(department => department.id).sort((a, b) => a - b)
+    expect(emptyIds.length).toBeGreaterThan(0)
+    for (const member of ['Employees.distinctCount', 'Employees.withOrganisations', 'Employees.quadrupled']) {
+      const filtered = await testExecutor.executeQuery({
+        ...query, filters: [onName, { member, operator: 'equals', values: [0] }]
+      })
+      expect(filtered.data.map(row => Number(row['Departments.id']))).toEqual(emptyIds)
+    }
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('should preserve fractional ratios with scaled and compound numerators', async () => {
+    const counts = expected(department => String(department.id), count => count)
+    expect(Object.values(counts).some(count => count > 2 && 100 % count !== 0)).toBe(true)
+    const result = await testExecutor.executeQuery({
+      dimensions: ['Departments.id'],
+      measures: ['Employees.scaledBeforeDivision', 'Employees.scaledAfterDivision', 'Employees.compoundNumerator']
+    })
+    for (const row of result.data) {
+      const count = counts[String(row['Departments.id'])]
+      if (count === 0) {
+        expect(row['Employees.scaledAfterDivision']).toBeNull()
+        expect(row['Employees.compoundNumerator']).toBeNull()
+      } else {
+        expect(Number(row['Employees.scaledBeforeDivision'])).toBeCloseTo(100 / count, 8)
+        expect(Number(row['Employees.scaledAfterDivision'])).toBeCloseTo(100 / count, 8)
+        expect(Number(row['Employees.compoundNumerator'])).toBeCloseTo(2 / count, 8)
+      }
     }
   })
 
