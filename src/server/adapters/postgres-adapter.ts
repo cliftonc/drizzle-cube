@@ -12,14 +12,7 @@ import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import type { TimeGranularity } from '../types/index.js'
 import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
 
-const ARITHMETIC_VALUE = /\{[\w.]+\}|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/
-const GROUPED_ARITHMETIC = String.raw`\(\s*([+-]?(?:${ARITHMETIC_VALUE.source})(?:\s*[+*-]\s*[+-]?(?:${ARITHMETIC_VALUE.source}))*)\s*\)`
-const PRODUCT_NUMERATOR = String.raw`(${ARITHMETIC_VALUE.source})((?:\s*\*\s*[+-]?(?:${ARITHMETIC_VALUE.source}))*)`
-const ARITHMETIC_DIVISION = new RegExp(String.raw`(?:${GROUPED_ARITHMETIC}|${PRODUCT_NUMERATOR})\s*/\s*|\s*/\s*`, 'gi')
-
-function promote(value: string): string {
-  return `(${value} * 1.0)`
-}
+import { promotePostgresDivision, promotePostgresValue } from './postgres-arithmetic.js'
 
 export class PostgresAdapter extends BaseDatabaseAdapter {
   getEngineType(): 'postgres' {
@@ -28,21 +21,12 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
 
   /**
    * PostgreSQL divides integers as integers, and COUNT returns bigint, so
-   * `{activeCount} / {count}` would truncate. Multiply each division numerator
-   * by 1.0: an integer becomes NUMERIC and a real becomes DOUBLE PRECISION.
+   * `{activeCount} / {count}` would truncate. Widen the arithmetic inputs of each
+   * numerator: an integer becomes NUMERIC and a real becomes DOUBLE PRECISION.
    */
   preprocessCalculatedTemplate(calculatedSql: string): string {
     if (calculatedSql.length > 1000 || !calculatedSql.includes('/')) return calculatedSql
-    // Recognize only arithmetic before rewriting bare division operators.
-    const arithmetic = !/--|\/\*|\/\//.test(calculatedSql) && /^[+\-*/(),\s]*$/.test(
-      calculatedSql.replace(new RegExp(String.raw`${ARITHMETIC_VALUE.source}|\b(?:NULLIF|COALESCE)\b`, 'gi'), '')
-    )
-    if (!arithmetic) return this.rewriteDivisionNumerators(calculatedSql, promote)
-
-    return calculatedSql.replace(ARITHMETIC_DIVISION, (_, group?: string, first?: string, factors?: string) => {
-      if (group) return `(${group.replace(new RegExp(ARITHMETIC_VALUE.source, 'gi'), promote)}) / `
-      return first ? `${promote(first)}${factors ?? ''} / ` : ' * 1.0 / '
-    })
+    return promotePostgresDivision(calculatedSql) ?? this.rewriteDivisionNumerators(calculatedSql, promotePostgresValue)
   }
 
   // ============================================

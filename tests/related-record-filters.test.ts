@@ -980,7 +980,7 @@ describe('Filters on cubes used only for filtering', () => {
     expect((await executor.execute(cubes, query, testSecurityContexts.org1)).data).toEqual(expected.data)
   })
 
-  it('should keep a to-one filter separate if its table already appears in the query', async () => {
+  it.each(['table', 'raw SQL'])('should keep a to-one filter separate from the same %s relation', async relation => {
     const cubes = await timeEntryPaths('hasOne', false)
     const department = await firstDepartment(cubes)
     const { departments } = await getTestSchema()
@@ -993,7 +993,10 @@ describe('Filters on cubes used only for filtering', () => {
       ...staff,
       sql: ctx => {
         const base = staff.sql(ctx)
-        return { ...base, joins: [{ table: departments, type: 'left', on: eq(departments.id, Number(otherDepartmentId)) }] }
+        return { ...base, joins: [{
+          table: relation === 'table' ? departments : sql`${departments}`,
+          type: 'left', on: eq(departments.id, Number(otherDepartmentId))
+        }] }
       }
     })
 
@@ -1007,6 +1010,71 @@ describe('Filters on cubes used only for filtering', () => {
       filters: [{ member: 'Employees.departmentId', operator: 'equals', values: [department.id] }]
     }, testSecurityContexts.org1)
     expect(expected.data.length).toBeGreaterThan(0)
+    expect((await executor.execute(cubes, query, testSecurityContexts.org1)).data).toEqual(expected.data)
+  })
+
+  it('should keep a filter separate from a retained junction on the same table', async () => {
+    const { employees, employeeTeams } = await getTestSchema()
+    const cubes = await staffSquadsAndDays()
+    const membership = defineCube('PreferredMembership', {
+      sql: () => ({ from: employeeTeams }),
+      dimensions: {
+        id: { name: 'id', type: 'number', sql: employeeTeams.id, primaryKey: true },
+        role: { name: 'role', type: 'string', sql: employeeTeams.role }
+      },
+      measures: {}
+    })
+    const staff = cubes.get('Staff')!
+    cubes.set(staff.name, {
+      ...staff,
+      dimensions: { ...staff.dimensions, name: { name: 'name', type: 'string', sql: employees.name } },
+      joins: { ...staff.joins, PreferredMembership: {
+        targetCube: () => membership, relationship: 'belongsTo',
+        on: [{ source: employees.id, target: employeeTeams.id }]
+      } }
+    })
+    cubes.set(membership.name, membership)
+
+    const executor = new QueryExecutor(dbExecutor)
+    const context = testSecurityContexts.org1
+    const role: Filter = { member: 'PreferredMembership.role', operator: 'equals', values: ['lead'] }
+    const qualifying = await executor.execute(cubes, { dimensions: ['PreferredMembership.id'], filters: [role] }, context)
+    const ids = qualifying.data.map(row => row['PreferredMembership.id'])
+    const query: SemanticQuery = {
+      dimensions: ['Staff.id', 'Staff.name', 'Squads.name'],
+      order: { 'Staff.id': 'asc', 'Squads.name': 'asc' }
+    }
+    const expected = await executor.execute(cubes, {
+      ...query, filters: [{ member: 'Staff.id', operator: 'in', values: ids }]
+    }, context)
+    expect(expected.data.length).toBeGreaterThan(0)
+    expect((await executor.execute(cubes, { ...query, filters: [role] }, context)).data).toEqual(expected.data)
+  })
+
+  it("should prevent a to-one target's internal joins from repeating the measured rows", async () => {
+    const cubes = await timeEntryPaths('hasOne', false)
+    const department = await firstDepartment(cubes)
+    const { departments, employees } = await getTestSchema()
+    const coworkers = aliasedTable(employees, 'coworkers')
+    const target = cubes.get('Departments')!
+    cubes.set(target.name, {
+      ...target,
+      sql: ctx => ({
+        ...target.sql(ctx),
+        joins: [{ table: coworkers, type: 'left', on: eq(departments.id, coworkers.departmentId) }]
+      })
+    })
+
+    const executor = new QueryExecutor(dbExecutor)
+    const query: SemanticQuery = {
+      measures: ['Employees.count'], dimensions: ['Employees.id'], order: { 'Employees.id': 'asc' },
+      filters: [{ member: 'Departments.name', operator: 'equals', values: [department.name] }]
+    }
+    const expected = await executor.execute(cubes, {
+      ...query,
+      filters: [{ member: 'Employees.departmentId', operator: 'equals', values: [department.id] }]
+    }, testSecurityContexts.org1)
+    expect(expected.data.length).toBeGreaterThan(1)
     expect((await executor.execute(cubes, query, testSecurityContexts.org1)).data).toEqual(expected.data)
   })
 

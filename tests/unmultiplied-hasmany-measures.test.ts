@@ -283,7 +283,7 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
     }
     const expression = builder.buildCTECalculatedMeasure(
       cube.measures.organisationsPerHundred, cube, cte, cubes,
-      { db: database.db, securityContext: testSecurityContexts.org1, ...testCastHelpers }
+      { db: database.db, securityContext: testSecurityContexts.org1, ...testCastHelpers() }
     )
     const [row] = await database.execute<Array<{ value: number }>>(sql`
       WITH employees_agg(department_id, count, organisations, "organisationsPerEmployee") AS (
@@ -294,10 +294,14 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
     expect(Number(row.value)).toBeCloseTo(100 * (1 / 2 + 1 / 3), 8)
   })
 
-  it.skipIf(getTestDatabaseType() !== 'postgres')('should promote an integer factor before the numerator product can overflow', async () => {
-    const formula = database.databaseAdapter.preprocessCalculatedTemplate('25000000 * 100 / NULLIF(3, 0)')
+  it.skipIf(getTestDatabaseType() !== 'postgres').each([
+    ['25000000 * 100', 2500000000],
+    ['25000000 * 100 * (3)', 7500000000],
+    ['((25000000 * 100))', 2500000000]
+  ])('should promote the integer numerator %s before multiplication can overflow', async (numerator, expected) => {
+    const formula = database.databaseAdapter.preprocessCalculatedTemplate(`${numerator} / NULLIF(3, 0)`)
     const [row] = await database.execute<Array<{ value: number }>>(sql`SELECT ${sql.raw(formula)} AS value`, ['value'])
-    expect(Number(row.value)).toBeCloseTo(25000000 * 100 / 3, 5)
+    expect(Number(row.value)).toBeCloseTo(expected / 3, 5)
   })
 
   it('should retain departments with zero pre-aggregated counts when filtering for zero', async () => {

@@ -126,24 +126,38 @@ function relationName(relation: QueryableRelation): string | undefined {
   if (is(relation, Subquery)) return relation._.alias
 }
 
-function cubesWithSharedRelations(cubes: Cube[], context: QueryContext): Set<string> {
+function cubesNeedingRelationScope(primaryCube: Cube, joins: PlannedJoin[], context: QueryContext): Set<string> {
+  const cubes = [primaryCube, ...joins.map(join => join.target.cube)]
   const owners = new Map<string, string>()
-  const shared = new Set<string>()
-  for (const cube of cubes) {
-    const base = resolveCubeBase(cube, context)
-    for (const relation of [base.from, ...(base.joins ?? []).map(join => join.table)]) {
-      const name = relationName(relation)
-      if (name === undefined) continue
-      const previous = owners.get(name)
-      if (previous !== undefined && previous !== cube.name) {
-        shared.add(previous)
-        shared.add(cube.name)
-      } else {
-        owners.set(name, cube.name)
-      }
+  const isolated = new Set<string>()
+  let hasUnnamedRelation = false
+  const recordRelation = (relation: QueryableRelation, cubeName: string) => {
+    const name = relationName(relation)
+    if (name === undefined) {
+      hasUnnamedRelation = true
+      return
+    }
+    const previous = owners.get(name)
+    if (previous !== undefined) {
+      isolated.add(previous)
+      isolated.add(cubeName)
+    } else {
+      owners.set(name, cubeName)
     }
   }
-  return shared
+
+  for (const cube of cubes) {
+    const base = resolveCubeBase(cube, context)
+    recordRelation(base.from, cube.name)
+    // The cube's internal joins can repeat a row reached by a to-one step.
+    if (base.joins?.length) isolated.add(cube.name)
+    for (const join of base.joins ?? []) recordRelation(join.table, cube.name)
+  }
+  for (const join of joins) {
+    if (join.junctionTable) recordRelation(join.junctionTable.table, join.target.name)
+  }
+  // Raw SQL does not expose the name it puts into the outer relation scope.
+  return hasUnnamedRelation ? new Set(cubes.map(cube => cube.name)) : isolated
 }
 
 /**
@@ -177,9 +191,9 @@ export function detachExistenceJoins(
   const measureRowTargets = new Set(preAggregations.flatMap(cte =>
     (cte.downstreamJoinKeys ?? []).map(key => key.targetCubeName)
   ))
-  const sharedRelations = cubesWithSharedRelations([primaryCube, ...joins.map(join => join.target.cube)], context)
+  const isolatedCubes = cubesNeedingRelationScope(primaryCube, joins, context)
   const needsExistence = (join: PlannedJoin): boolean =>
-    multipliesRows(join) || sharedRelations.has(join.target.name) || measureRowTargets.has(join.target.name) ||
+    multipliesRows(join) || isolatedCubes.has(join.target.name) || measureRowTargets.has(join.target.name) ||
     (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({
     cube: join.target.cube,
