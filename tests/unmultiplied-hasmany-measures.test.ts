@@ -304,6 +304,13 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
     expect(Number(row.value)).toBeCloseTo(expected / 3, 5)
   })
 
+  it.skipIf(getTestDatabaseType() !== 'postgres')('should preserve the precision of the NULLIF comparison before dividing its result', async () => {
+    const formula = database.databaseAdapter.preprocessCalculatedTemplate('NULLIF({value}, {value} + {increment}) / 2')
+      .replaceAll('{value}', '16777216::real').replaceAll('{increment}', '1::real')
+    const [row] = await database.execute<Array<{ value: number | null }>>(sql`SELECT ${sql.raw(formula)} AS value`, ['value'])
+    expect(row.value).toBeNull()
+  })
+
   it('should retain departments with zero pre-aggregated counts when filtering for zero', async () => {
     const emptyIds = departments.filter(department => !employeeDepartments.includes(department.id))
       .map(department => department.id).sort((a, b) => a - b)

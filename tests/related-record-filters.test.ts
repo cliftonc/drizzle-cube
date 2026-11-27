@@ -980,7 +980,7 @@ describe('Filters on cubes used only for filtering', () => {
     expect((await executor.execute(cubes, query, testSecurityContexts.org1)).data).toEqual(expected.data)
   })
 
-  it.each(['table', 'raw SQL'])('should keep a to-one filter separate from the same %s relation', async relation => {
+  it.each(['table', 'raw SQL', 'mixed-case alias'])('should keep a to-one filter separate from the same %s relation', async relation => {
     const cubes = await timeEntryPaths('hasOne', false)
     const department = await firstDepartment(cubes)
     const { departments } = await getTestSchema()
@@ -988,14 +988,15 @@ describe('Filters on cubes used only for filtering', () => {
       { member: 'Departments.id', operator: 'gt', values: [department.id] }
     ])
     expect(otherDepartmentId).toBeDefined()
+    const joinedDepartment = relation === 'mixed-case alias' ? aliasedTable(departments, 'Departments') : departments
     const staff = cubes.get('Employees')!
     cubes.set(staff.name, {
       ...staff,
       sql: ctx => {
         const base = staff.sql(ctx)
         return { ...base, joins: [{
-          table: relation === 'table' ? departments : sql`${departments}`,
-          type: 'left', on: eq(departments.id, Number(otherDepartmentId))
+          table: relation === 'raw SQL' ? sql`${joinedDepartment}` : joinedDepartment,
+          type: 'left', on: eq(joinedDepartment.id, Number(otherDepartmentId))
         }] }
       }
     })

@@ -132,7 +132,8 @@ function cubesNeedingRelationScope(primaryCube: Cube, joins: PlannedJoin[], cont
   const isolated = new Set<string>()
   let hasUnnamedRelation = false
   const recordRelation = (relation: QueryableRelation, cubeName: string) => {
-    const name = relationName(relation)
+    // Some engines resolve identifiers without regard to case.
+    const name = relationName(relation)?.toLowerCase()
     if (name === undefined) {
       hasUnnamedRelation = true
       return

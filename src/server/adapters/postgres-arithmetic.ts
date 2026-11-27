@@ -5,6 +5,7 @@ interface ArithmeticToken {
 
 const VALUE = /\{[\w.]+\}|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i
 const VALUE_TOKEN = new RegExp('^(?:' + VALUE.source + ')$', 'i')
+const PROMOTION_SUFFIX = ' * 1.0)'
 const TOKEN = new RegExp(VALUE.source + String.raw`|\b(?:NULLIF|COALESCE)\b|\S`, 'gi')
 
 function precedence(operator: string | undefined): number {
@@ -14,7 +15,7 @@ function precedence(operator: string | undefined): number {
 }
 
 export function promotePostgresValue(value: string): string {
-  return '(' + value + ' * 1.0)'
+  return '(' + value + PROMOTION_SUFFIX
 }
 
 /** Widen arithmetic operands before PostgreSQL evaluates each division numerator. */
@@ -36,15 +37,15 @@ export function promotePostgresDivision(template: string): string | undefined {
     }
     if (!/^(?:NULLIF|COALESCE)$/i.test(token.text) || tokens[next++]?.text !== '(') return undefined
 
-    const args = readExpression(1)
-    if (!args) return undefined
+    if (!readExpression(1)) return undefined
     while (tokens[next]?.text === ',') {
       next++
-      const arg = readExpression(1)
-      if (!arg) return undefined
-      args.push(...arg)
+      if (!readExpression(1)) return undefined
     }
-    return tokens[next++]?.text === ')' ? args : undefined
+    const close = tokens[next++]
+    if (close?.text !== ')') return undefined
+    // Keep function argument types intact, including the comparison in NULLIF.
+    return [{ text: template.slice(token.offset, close.offset + 1), offset: token.offset }]
   }
 
   function readExpression(minPrecedence: number): ArithmeticToken[] | undefined {
@@ -66,13 +67,16 @@ export function promotePostgresDivision(template: string): string | undefined {
 
   if (!readExpression(1) || next !== tokens.length) return undefined
 
+  const insertions = [...widened].flatMap(({ text, offset }) => [
+    { offset, text: '(' },
+    { offset: offset + text.length, text: PROMOTION_SUFFIX }
+  ]).sort((left, right) => left.offset - right.offset)
+
   let offset = 0
   let result = ''
-  for (const token of tokens) {
-    if (!widened.has(token)) continue
-    const { text, offset: start } = token
-    result += template.slice(offset, start) + promotePostgresValue(text)
-    offset = start + text.length
+  for (const insertion of insertions) {
+    result += template.slice(offset, insertion.offset) + insertion.text
+    offset = insertion.offset
   }
   return result + template.slice(offset)
 }
