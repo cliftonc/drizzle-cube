@@ -159,7 +159,8 @@ export class LogicalPlanBuilder {
     }
 
     const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(requestedQuery))
-    if (this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes).selectedCube !== primaryCubeName) {
+    const rowLevelPrimary = this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes)
+    if (rowLevelPrimary.selectedCube !== primaryCubeName) {
       return null
     }
     const joinPaths = cubeNames
@@ -170,13 +171,21 @@ export class LogicalPlanBuilder {
     }
 
     const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
-    if (!plannedJoins.some(multipliesRows)) return null
-    const rowLevelPreAggregations = this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, plannedJoins, requestedQuery, ctx) ?? []
-    const detached = detachExistenceJoins(primaryCubeName, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations)
-    const existenceJoins = detached && followPreAggregations(cubes, plannedJoins, detached.existenceJoins, rowLevelPreAggregations)
-    if (!detached || !existenceJoins) {
-      return null
+    const preAggregate = () => this.queryPlanner.buildPreAggregationCTEs(
+      cubes, primaryCube, plannedJoins, requestedQuery, ctx
+    ) ?? []
+    const multiplying = plannedJoins.some(multipliesRows)
+    const rowLevelPreAggregations = multiplying ? preAggregate() : []
+    const detached = detachExistenceJoins(primaryCube, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations, ctx)
+    if (!detached) {
+      return this.assemblePlan(cubes, requestedQuery, ctx, {
+        cubeNames, primaryCubeSelection: rowLevelPrimary, primaryCube, joinPaths, joinCubes: plannedJoins
+      })
     }
+    const existenceJoins = followPreAggregations(
+      cubes, plannedJoins, detached.existenceJoins, multiplying ? rowLevelPreAggregations : preAggregate()
+    )
+    if (!existenceJoins) return null
 
     const query: SemanticQuery = { ...split.query, filters: [...(split.query.filters ?? []), ...detached.rowLevelFilters] }
     const planned = this.assemblePlan(cubes, query, ctx, {

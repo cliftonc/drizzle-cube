@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { aliasedTable, and, eq, gte, sql } from 'drizzle-orm'
+import { MeasureBuilder } from '../src/server/builders/measure-builder'
 import { defineCube } from '../src/server/cube-utils'
-import type { BaseQueryDefinition, Cube, CubeJoin, QueryContext, SemanticQuery } from '../src/server/types'
+import type { BaseQueryDefinition, Cube, CubeJoin, DatabaseExecutor, QueryContext, SemanticQuery } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
+import { testCastHelpers } from './helpers/query-context'
 import { TestExecutor } from './helpers/test-utilities'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
@@ -146,6 +148,7 @@ async function createCubes(): Promise<Map<string, Cube>> {
 
 describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE', () => {
   let executor: QueryExecutor
+  let database: DatabaseExecutor
   let testExecutor: TestExecutor
   let close: () => void
   let departments: Array<{ id: number; name: string; size: string }>
@@ -154,7 +157,8 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
   beforeAll(async () => {
     const created = await createTestDatabaseExecutor()
     close = created.close
-    executor = new QueryExecutor(created.executor)
+    database = created.executor
+    executor = new QueryExecutor(database)
     testExecutor = new TestExecutor(executor, await createCubes(), testSecurityContexts.org1)
     departments = (await testExecutor.executeQuery({ dimensions: ['Departments.id', 'Departments.name', 'Departments.size'] })).data
       .map(row => ({ id: Number(row['Departments.id']), name: String(row['Departments.name']), size: String(row['Departments.size']) }))
@@ -266,6 +270,34 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
         expect(Number(row['Employees.compoundNumerator'])).toBeCloseTo(2 / count, 8)
       }
     }
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('should keep the rollup for preserved CTE rows with a null join key', async () => {
+    const cubes = await createCubes()
+    const cube = cubes.get('Employees')!
+    const builder = new MeasureBuilder(database.databaseAdapter)
+    const cte = {
+      cube, cteAlias: 'employees_agg',
+      joinKeys: [{ sourceColumn: 'id', targetColumn: 'department_id' }],
+      measures: ['Employees.count', 'Employees.organisations', 'Employees.organisationsPerEmployee']
+    }
+    const expression = builder.buildCTECalculatedMeasure(
+      cube.measures.organisationsPerHundred, cube, cte, cubes,
+      { db: database.db, securityContext: testSecurityContexts.org1, ...testCastHelpers }
+    )
+    const [row] = await database.execute<Array<{ value: number }>>(sql`
+      WITH employees_agg(department_id, count, organisations, "organisationsPerEmployee") AS (
+        VALUES (NULL::integer, 2, 1, 1.0 / 2), (NULL::integer, 3, 1, 1.0 / 3)
+      )
+      SELECT ${expression} AS value FROM employees_agg
+    `, ['value'])
+    expect(Number(row.value)).toBeCloseTo(100 * (1 / 2 + 1 / 3), 8)
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('should promote an integer factor before the numerator product can overflow', async () => {
+    const formula = database.databaseAdapter.preprocessCalculatedTemplate('25000000 * 100 / NULLIF(3, 0)')
+    const [row] = await database.execute<Array<{ value: number }>>(sql`SELECT ${sql.raw(formula)} AS value`, ['value'])
+    expect(Number(row.value)).toBeCloseTo(25000000 * 100 / 3, 5)
   })
 
   it('should retain departments with zero pre-aggregated counts when filtering for zero', async () => {

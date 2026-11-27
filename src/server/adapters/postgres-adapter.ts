@@ -12,6 +12,15 @@ import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import type { TimeGranularity } from '../types/index.js'
 import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
 
+const ARITHMETIC_VALUE = /\{[\w.]+\}|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/
+const GROUPED_ARITHMETIC = String.raw`\(\s*([+-]?(?:${ARITHMETIC_VALUE.source})(?:\s*[+*-]\s*[+-]?(?:${ARITHMETIC_VALUE.source}))*)\s*\)`
+const PRODUCT_NUMERATOR = String.raw`(${ARITHMETIC_VALUE.source})((?:\s*\*\s*[+-]?(?:${ARITHMETIC_VALUE.source}))*)`
+const ARITHMETIC_DIVISION = new RegExp(String.raw`(?:${GROUPED_ARITHMETIC}|${PRODUCT_NUMERATOR})\s*/\s*|\s*/\s*`, 'gi')
+
+function promote(value: string): string {
+  return `(${value} * 1.0)`
+}
+
 export class PostgresAdapter extends BaseDatabaseAdapter {
   getEngineType(): 'postgres' {
     return 'postgres'
@@ -23,14 +32,17 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
    * by 1.0: an integer becomes NUMERIC and a real becomes DOUBLE PRECISION.
    */
   preprocessCalculatedTemplate(calculatedSql: string): string {
-    // Only treat a bare slash as division in arithmetic templates. Other SQL
-    // can contain slashes in literals, comments or dialect-specific operators.
+    if (calculatedSql.length > 1000 || !calculatedSql.includes('/')) return calculatedSql
+    // Recognize only arithmetic before rewriting bare division operators.
     const arithmetic = !/--|\/\*|\/\//.test(calculatedSql) && /^[+\-*/(),\s]*$/.test(
-      calculatedSql.replace(/\{[\w.]+\}|\b(?:NULLIF|COALESCE)\b|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/gi, '')
+      calculatedSql.replace(new RegExp(String.raw`${ARITHMETIC_VALUE.source}|\b(?:NULLIF|COALESCE)\b`, 'gi'), '')
     )
-    return this.rewriteDivisionNumerators(
-      calculatedSql, numerator => `(${numerator} * 1.0)`, arithmetic ? ' * 1.0 / ' : undefined
-    )
+    if (!arithmetic) return this.rewriteDivisionNumerators(calculatedSql, promote)
+
+    return calculatedSql.replace(ARITHMETIC_DIVISION, (_, group?: string, first?: string, factors?: string) => {
+      if (group) return `(${group.replace(new RegExp(ARITHMETIC_VALUE.source, 'gi'), promote)}) / `
+      return first ? `${promote(first)}${factors ?? ''} / ` : ' * 1.0 / '
+    })
   }
 
   // ============================================

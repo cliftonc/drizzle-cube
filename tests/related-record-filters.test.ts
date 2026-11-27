@@ -980,6 +980,36 @@ describe('Filters on cubes used only for filtering', () => {
     expect((await executor.execute(cubes, query, testSecurityContexts.org1)).data).toEqual(expected.data)
   })
 
+  it('should keep a to-one filter separate if its table already appears in the query', async () => {
+    const cubes = await timeEntryPaths('hasOne', false)
+    const department = await firstDepartment(cubes)
+    const { departments } = await getTestSchema()
+    const [otherDepartmentId] = await distinctValues('Departments.id', [
+      { member: 'Departments.id', operator: 'gt', values: [department.id] }
+    ])
+    expect(otherDepartmentId).toBeDefined()
+    const staff = cubes.get('Employees')!
+    cubes.set(staff.name, {
+      ...staff,
+      sql: ctx => {
+        const base = staff.sql(ctx)
+        return { ...base, joins: [{ table: departments, type: 'left', on: eq(departments.id, Number(otherDepartmentId)) }] }
+      }
+    })
+
+    const executor = new QueryExecutor(dbExecutor)
+    const query: SemanticQuery = {
+      measures: ['Employees.count'], dimensions: ['Employees.id'], order: { 'Employees.id': 'asc' },
+      filters: [{ member: 'Departments.name', operator: 'equals', values: [department.name] }]
+    }
+    const expected = await executor.execute(cubes, {
+      ...query,
+      filters: [{ member: 'Employees.departmentId', operator: 'equals', values: [department.id] }]
+    }, testSecurityContexts.org1)
+    expect(expected.data.length).toBeGreaterThan(0)
+    expect((await executor.execute(cubes, query, testSecurityContexts.org1)).data).toEqual(expected.data)
+  })
+
   it('should join a to-one filter using the measure cube key', async () => {
     const cubes = await timeEntryPaths('hasOne', false)
     const department = await firstDepartment(cubes)

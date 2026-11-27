@@ -23,12 +23,11 @@ import {
 import type {
   Cube,
   Measure,
-  PreAggregationCTEInfo,
   QueryContext,
   PhysicalQueryPlan
 } from '../types/index.js'
 
-import { getCountColumn } from '../count-measure.js'
+import { isCountMeasure } from '../count-measure.js'
 import { resolveSqlExpression } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import {
@@ -46,7 +45,7 @@ import { getCubesFromPlan } from '../physical-plan/processors/shared.js'
 
 /** A left join can leave a group with no pre-aggregated count to roll up. */
 export function coalesceEmptyCount(measure: Pick<Measure, 'type' | 'sql' | 'filters'>, aggregate: SQL): SQL {
-  return measure.type === 'count' || measure.type === 'countDistinct' || getCountColumn(measure)
+  return isCountMeasure(measure)
     ? sql`COALESCE(${aggregate}, 0)`
     : aggregate
 }
@@ -265,7 +264,7 @@ export class MeasureBuilder {
   buildCTECalculatedMeasure(
     measure: Measure,
     cube: Cube,
-    cteInfo: Pick<PreAggregationCTEInfo, 'cteAlias' | 'measures' | 'cube'> & Partial<Pick<PreAggregationCTEInfo, 'joinKeys'>>,
+    cteInfo: { cteAlias: string; measures: string[]; cube: Cube },
     allCubes: Map<string, Cube>,
     context: QueryContext
   ): SQL {
@@ -276,9 +275,11 @@ export class MeasureBuilder {
     }
 
     const cteAlias = sql.identifier(cteInfo.cteAlias)
-    const joinKey = cteInfo.joinKeys?.[0]
-    // A matched CTE row has a non-null equality join key.
-    const emptyGroup = joinKey && sql`COUNT(${cteAlias}.${sql.identifier(joinKey.targetColumn)}) = 0`
+    const countField = context.ungrouped ? undefined : Object.keys(cteInfo.cube.measures).find(field =>
+      cteInfo.measures.includes(`${cteInfo.cube.name}.${field}`) && isCountMeasure(cteInfo.cube.measures[field])
+    )
+    // A subtotal's count is non-null even when its join keys are null.
+    const emptyGroup = countField && sql`COUNT(${cteAlias}.${sql.identifier(countField)}) = 0`
 
     const buildFormula = (formula: Measure, template: string, owner: Cube, forEmptyGroup = false): SQL => {
       const fillCounts = CalculatedMeasureResolver.dividesOnlyBySafeDivisors(template)
@@ -384,7 +385,7 @@ export class MeasureBuilder {
     measure: any,
     context: QueryContext,
     queryPlan: PhysicalQueryPlan,
-    cteInfo: Pick<PreAggregationCTEInfo, 'cteAlias' | 'measures' | 'cube'> & Partial<Pick<PreAggregationCTEInfo, 'joinKeys'>>
+    cteInfo: { cteAlias: string; measures: string[]; cube: Cube }
   ): SQL {
     if (measure.type === 'calculated' && measure.calculatedSql) {
       const cubeMap = getCubesFromPlan(queryPlan)

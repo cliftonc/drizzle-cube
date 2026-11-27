@@ -1,4 +1,4 @@
-import { Column, is } from 'drizzle-orm'
+import { Column, getTableName, getViewName, is, Subquery, Table, View } from 'drizzle-orm'
 import type {
   Cube,
   CubeJoin,
@@ -8,13 +8,14 @@ import type {
   FilterOperator,
   PhysicalQueryPlan,
   QueryContext,
+  QueryableRelation,
   SemanticQuery
 } from '../types/index.js'
 import { getMemberReferences } from '../template-substitution.js'
 import { getWindowBaseMeasure } from '../measure-classification.js'
 import { isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
-import { resolveCubeReference } from '../cube-utils.js'
+import { resolveCubeBase, resolveCubeReference } from '../cube-utils.js'
 import { analyzeCubeUsage } from './planner-utils.js'
 import type { JoinRef, PlannedJoin } from './types.js'
 
@@ -119,25 +120,53 @@ export function multipliesRows(join: PlannedJoin): boolean {
   return join.relationship === 'hasMany' || join.relationship === 'belongsToMany'
 }
 
+function relationName(relation: QueryableRelation): string | undefined {
+  if (is(relation, Table)) return getTableName(relation)
+  if (is(relation, View)) return getViewName(relation)
+  if (is(relation, Subquery)) return relation._.alias
+}
+
+function cubesWithSharedRelations(cubes: Cube[], context: QueryContext): Set<string> {
+  const owners = new Map<string, string>()
+  const shared = new Set<string>()
+  for (const cube of cubes) {
+    const base = resolveCubeBase(cube, context)
+    for (const relation of [base.from, ...(base.joins ?? []).map(join => join.table)]) {
+      const name = relationName(relation)
+      if (name === undefined) continue
+      const previous = owners.get(name)
+      if (previous !== undefined && previous !== cube.name) {
+        shared.add(previous)
+        shared.add(cube.name)
+      } else {
+        owners.set(name, cube.name)
+      }
+    }
+  }
+  return shared
+}
+
 /**
  * Detach from a join plan a multiplying subtree that reaches only cubes used for
  * filtering, so the query tests it with an existence condition on the cube it
- * hangs from instead of joining it. A to-one branch stays joined unless a
- * pre-aggregation applies its filters directly to the measured rows.
+ * hangs from instead of joining it. A to-one branch stays joined unless
+ * it needs a separate relation scope or must filter pre-aggregated rows.
  *
- * @param primaryCubeName - Cube that the join plan starts from
+ * @param primaryCube - Cube that the join plan starts from
  * @param joins - Join plan over the used cubes and the filter-only cubes
  * @param usedCubes - Cubes that the query uses for more than filtering
  * @param filtersByCube - Filters by filter-only cube, from `splitExistenceFilters`
  * @param preAggregations - The row-level pre-aggregations whose filters must follow their measure rows
+ * @param context - Request context for resolving relations
  * @returns The joins to keep, the detached joins and the filters to keep row by row, or null if no branch can be detached safely
  */
 export function detachExistenceJoins(
-  primaryCubeName: string,
+  primaryCube: Cube,
   joins: PlannedJoin[],
   usedCubes: Set<string>,
   filtersByCube: Map<string, Filter[]>,
-  preAggregations: PreAggregations
+  preAggregations: PreAggregations,
+  context: QueryContext
 ): { joins: JoinRef[]; existenceJoins: ExistenceJoin[]; rowLevelFilters: Filter[] } | null {
   const joinsFrom = new Map<string, PlannedJoin[]>()
   for (const join of joins) {
@@ -148,8 +177,9 @@ export function detachExistenceJoins(
   const measureRowTargets = new Set(preAggregations.flatMap(cte =>
     (cte.downstreamJoinKeys ?? []).map(key => key.targetCubeName)
   ))
+  const sharedRelations = cubesWithSharedRelations([primaryCube, ...joins.map(join => join.target.cube)], context)
   const needsExistence = (join: PlannedJoin): boolean =>
-    multipliesRows(join) || measureRowTargets.has(join.target.name) ||
+    multipliesRows(join) || sharedRelations.has(join.target.name) || measureRowTargets.has(join.target.name) ||
     (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({
     cube: join.target.cube,
@@ -160,7 +190,7 @@ export function detachExistenceJoins(
     joins: (joinsFrom.get(join.target.name) ?? []).map(toExistenceJoin)
   })
 
-  const usedPathCubes = new Set([primaryCubeName, ...joins.filter(reachesUsedCube).map(join => join.target.name)])
+  const usedPathCubes = new Set([primaryCube.name, ...joins.filter(reachesUsedCube).map(join => join.target.name)])
   const existenceJoins = joins
     .filter(join => usedPathCubes.has(join.sourceCubeName) && !reachesUsedCube(join) && needsExistence(join))
     .map(toExistenceJoin)

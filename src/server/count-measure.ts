@@ -12,3 +12,8 @@ export function getCountColumn(measure: Pick<Measure, 'type' | 'sql' | 'filters'
   if (is(start, StringChunk) && /^\s*count\s*\(\s*(?:distinct\s+)?$/i.test(start.value.join('')) &&
       is(column, Column) && is(end, StringChunk) && /^\s*\)\s*$/.test(end.value.join(''))) return column
 }
+
+/** These measures produce a non-null count for every aggregated group. */
+export function isCountMeasure(measure: Pick<Measure, 'type' | 'sql' | 'filters'>): boolean {
+  return measure.type === 'count' || measure.type === 'countDistinct' || getCountColumn(measure) !== undefined
+}

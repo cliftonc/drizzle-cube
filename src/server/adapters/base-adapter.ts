@@ -316,29 +316,24 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
 
   /**
    * Rewrite a direct or parenthesized member used as the numerator of a division.
-   * The caller can supply a replacement operator for other division numerators
-   * after checking the template is arithmetic.
    */
   protected rewriteDivisionNumerators(
     calculatedSql: string,
-    rewriteNumerator: (numerator: string) => string,
-    otherDivision?: string
+    rewriteNumerator: (numerator: string) => string
   ): string {
     if (calculatedSql.length > 1000) return calculatedSql
     return calculatedSql.replace(
-      /(\{[^}]+\})((?:\s*\))*)\s*\/(?!\*)\s*|\s*\/(?!\*)\s*/g,
+      /(\{[^}]+\})((?:\s*\))*)\s*\/(?!\*)\s*/g,
       (match: string, numerator: string, closing: string, offset: number) => {
-        if (!numerator) return otherDivision ?? match
-        const keepOrPromote = () => otherDivision ? match.replace(/\s*\/\s*$/, otherDivision) : match
         if (closing) {
           let prefix = calculatedSql.slice(0, offset).trimEnd()
           for (const character of closing) {
             if (character !== ')') continue
-            if (!prefix.endsWith('(')) return keepOrPromote()
+            if (!prefix.endsWith('(')) return match
             prefix = prefix.slice(0, -1).trimEnd()
           }
           // A call such as ABS({count}) has the same parentheses as a grouped member.
-          if (prefix && !/[+\-*/%(,]$/.test(prefix)) return keepOrPromote()
+          if (prefix && !/[+\-*/%(,]$/.test(prefix)) return match
         }
         return `${rewriteNumerator(numerator)}${closing} / `
       }
