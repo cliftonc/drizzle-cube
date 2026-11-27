@@ -31,15 +31,11 @@ import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
 import type { TranslationKey, TranslationParams } from '../i18n/types.js'
-import { diagnosticReason } from './validation-diagnostic.js'
-import type {
-  QueryValidationIssue,
-  QueryValidationReason,
-  ValidationDiagnostic
-} from './validation-diagnostic.js'
+import { diagnosticReason, type ValidationDiagnostic } from './validation-diagnostic.js'
+import type { QueryValidationIssue, QueryValidationReason } from './query-validation-error.js'
 
-export { QueryValidationError } from './validation-diagnostic.js'
-export type { QueryValidationIssue, QueryValidationReason } from './validation-diagnostic.js'
+export { QueryValidationError } from './query-validation-error.js'
+export type { QueryValidationIssue, QueryValidationReason } from './query-validation-error.js'
 
 type ValidationMode = 'regular' | 'comparison' | 'funnel' | 'flow' | 'retention'
 type EngineType = ReturnType<DatabaseAdapter['getEngineType']>
