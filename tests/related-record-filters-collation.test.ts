@@ -148,6 +148,48 @@ it('should aggregate a reversed child join with the parent key collation on SQLi
   }
 })
 
+it('should count a measured row once when its to-one key matches two filtered parents through the collation', async () => {
+  const parents = sqliteTable('parents', { code: text('code').primaryKey(), name: text('name').notNull() })
+  const children = sqliteTable('children', { id: integer('id').primaryKey(), parentCode: text('parent_code').notNull() })
+  const client = new Database(':memory:')
+  try {
+    client.exec(`
+      CREATE TABLE parents (code TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE children (id INTEGER PRIMARY KEY, parent_code TEXT COLLATE NOCASE NOT NULL);
+      INSERT INTO parents VALUES ('A', 'Engineering'), ('a', 'Engineering');
+      INSERT INTO children VALUES (1, 'A');
+    `)
+    const parent = defineCube('Parents', {
+      sql: () => ({ from: parents }),
+      dimensions: {
+        code: { name: 'code', type: 'string', sql: parents.code, primaryKey: true },
+        name: { name: 'name', type: 'string', sql: parents.name }
+      },
+      measures: {}
+    })
+    const child = defineCube('Children', {
+      sql: () => ({ from: children }),
+      joins: {
+        Parents: { targetCube: () => parent, relationship: 'belongsTo', on: [{ source: children.parentCode, target: parents.code }] }
+      },
+      dimensions: { id: { name: 'id', type: 'number', sql: children.id, primaryKey: true } },
+      measures: { count: { name: 'count', type: 'count', sql: children.id } }
+    })
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite' })
+    layer.registerCube(parent)
+    layer.registerCube(child)
+
+    const { data } = await layer.execute({
+      measures: ['Children.count'],
+      filters: [{ member: 'Parents.name', operator: 'equals', values: ['Engineering'] }]
+    }, { organisationId: 1 })
+
+    expect(data).toEqual([{ 'Children.count': 1 }])
+  } finally {
+    client.close()
+  }
+})
+
 describe('Filters on cubes used only for filtering, joined on keys with different collations (SQLite)', () => {
   const parents = sqliteTable('collation_parents', {
     organisationId: integer('organisation_id').notNull(),

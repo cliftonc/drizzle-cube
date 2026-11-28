@@ -17,6 +17,7 @@ import { isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-val
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
 import { resolveCubeBase, resolveCubeReference } from '../cube-utils.js'
 import { analyzeCubeUsage } from './planner-utils.js'
+import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import type { JoinRef, PlannedJoin } from './types.js'
 
 /** A query without the filters on cubes it uses only for filtering, those filters by cube, and the cubes it uses for more than filtering. */
@@ -195,6 +196,7 @@ export function detachExistenceJoins(
   const isolatedCubes = cubesNeedingRelationScope(primaryCube, joins, context)
   const needsExistence = (join: PlannedJoin): boolean =>
     multipliesRows(join) || isolatedCubes.has(join.target.name) || measureRowTargets.has(join.target.name) ||
+    join.joinDef.on.some(key => sqliteKeyCanMatchSeveralRows(key.source, key.target, true)) ||
     (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({
     cube: join.target.cube,

@@ -9,7 +9,6 @@
  */
 
 import { Table, getTableName, is } from 'drizzle-orm'
-import { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type {
   Cube,
   QueryContext,
@@ -24,6 +23,7 @@ import {
 } from '../cube-utils.js'
 import { categorizeForPostAggregation } from '../measure-classification.js'
 import { getCountColumn } from '../count-measure.js'
+import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { flattenFilters } from '../filter-cache.js'
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
 import { ResolverCache, analyzeCubeUsage } from './planner-utils.js'
@@ -470,16 +470,8 @@ export class CTEPlanner {
     if (key.as || primaryKeys.length !== 1) return false
     const primaryKeyColumn = primaryKeys[0][1].sql
     if (key.source !== primaryKeyColumn && key.target !== primaryKeyColumn) return false
-    if (is(primaryKeyColumn, SQLiteColumn)) {
-      // SQLite can match more than one unique parent key after affinity
-      // coercion, or when a reversed comparison uses the child's collation.
-      const [sourceType, targetType] = [key.source, key.target].map(column =>
-        column.getSQLType().toLowerCase().replace(/^text\(\d+\)$/, 'text')
-      )
-      if (sourceType !== targetType) return false
-      if (join.joinDef.relationship === 'belongsTo' &&
-          (key.source.dataType !== 'number' || key.target.dataType !== 'number')) return false
-    }
+    // A reversed comparison uses the child's collation.
+    if (sqliteKeyCanMatchSeveralRows(key.source, key.target, join.joinDef.relationship === 'belongsTo')) return false
     const primaryKeyMember = `${primaryCube.name}.${primaryKeys[0][0]}`
 
     const cube = join.target.cube
