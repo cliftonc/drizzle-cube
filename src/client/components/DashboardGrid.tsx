@@ -28,6 +28,7 @@ import type {
   CubeMeta,
   DashboardLayoutMode,
   DashboardMeta,
+  DateRangeHint,
   PortletExpandPayload
 } from '../types.js'
 
@@ -60,6 +61,8 @@ interface DashboardGridProps {
   onDashboardMetaChange?: (meta: { name: string; description?: string }) => Promise<void> | void
   /** Replaces the built-in Expand modal; features.portletExpand shows the button */
   onPortletExpand?: (payload: PortletExpandPayload) => void
+  /** Time window the host applies itself; features.autoGranularity reads it */
+  dateRangeHint?: DateRangeHint
 }
 
 export default function DashboardGrid(props: DashboardGridProps) {

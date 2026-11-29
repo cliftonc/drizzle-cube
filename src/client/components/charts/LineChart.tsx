@@ -3,13 +3,13 @@ import { useTranslation } from '../../hooks/useTranslation.js'
 import { LineChart as RechartsLineChart, XAxis, CartesianGrid } from 'recharts'
 import ChartContainer from './ChartContainer.js'
 import ChartTooltip from './ChartTooltip.js'
-import AngledXAxisTick from './AngledXAxisTick.js'
 import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStates.js'
 import { resolveChartAxisFields } from './chartAxisResolution.js'
 import {
   getDualAxisInfo,
   getYAxisChartMargins,
-  resolveAngledAxisHeight,
+  getCartesianXAxisProps,
+  getLegendPaddingTop,
   getPlotLeftOffset,
   withTargetData,
   renderDualYAxes,
@@ -19,6 +19,7 @@ import {
 } from './chartScaffolding.js'
 import {
   makeComparisonTickFormatter,
+  makeTimeAxisTickFormatter,
   makeComparisonLabelFormatter,
   buildSeriesKeyToFieldMap,
   makeSeriesKeyResolver,
@@ -42,7 +43,7 @@ const LineChart = React.memo(function LineChart({
   onDataPointClick,
   drillEnabled
 }: ChartProps) {
-  const { t } = useTranslation()
+  const { t, locale } = useTranslation()
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
@@ -134,6 +135,26 @@ const LineChart = React.memo(function LineChart({
     // Process target values and add to chart data
     const { spreadTargets, enhancedChartData } = withTargetData(chartData, displayConfig?.target)
 
+    // Compact time ticks (`21:00`, `28 Nov`); the tooltip keeps the full label.
+    const timeTickOptions = {
+      locale,
+      formatQuarter: (quarter: number, year: string) => t('chart.axis.quarterTick', { quarter, year })
+    }
+    const xAxisValues = enhancedChartData.map((row: any) => row?.[effectiveXAxisKey])
+    const timeTickFormatter = hasComparisonData
+      ? undefined
+      : makeTimeAxisTickFormatter(xAxisValues, queryObject, xAxisField, timeTickOptions)
+    const xAxisProps = getCartesianXAxisProps({
+      values: xAxisValues,
+      tickFormatter: hasComparisonData
+        ? makeComparisonTickFormatter(hasComparisonData, chartData, queryObject, xAxisField, timeTickOptions)
+        : timeTickFormatter,
+      mode: displayConfig?.xAxisLabels,
+      // Comparison ticks are the current period's dates, compact like a time axis.
+      isTimeAxis: hasComparisonData || timeTickFormatter !== undefined,
+      showAllLabels: showAllXLabels
+    })
+
     // Validate transformed data
     if (!chartData || chartData.length === 0) {
       return (
@@ -169,11 +190,11 @@ const LineChart = React.memo(function LineChart({
           <XAxis
             dataKey={effectiveXAxisKey}
             type="category"
-            tick={<AngledXAxisTick tickFormatter={
-              makeComparisonTickFormatter(hasComparisonData, chartData, queryObject, xAxisField)
-            } />}
-            height={resolveAngledAxisHeight(enhancedChartData.map((row: any) => row?.[effectiveXAxisKey]))}
-            interval={showAllXLabels ? 0 : undefined}
+            tick={xAxisProps.tick}
+            tickFormatter={xAxisProps.tickFormatter}
+            height={xAxisProps.height}
+            interval={xAxisProps.interval}
+            minTickGap={xAxisProps.minTickGap}
           />
           {renderDualYAxes(axisInfo, getFieldLabel, leftYAxisFormat, rightYAxisFormat)}
           {safeDisplayConfig.showTooltip && (
@@ -192,7 +213,7 @@ const LineChart = React.memo(function LineChart({
           {renderHoverLegend({
             show: showLegend,
             iconType: 'line',
-            paddingTop: 25,
+            paddingTop: getLegendPaddingTop(xAxisProps.orientation, 25),
             onHover: setHoveredLegend,
             onLeave: () => setHoveredLegend(null)
           })}

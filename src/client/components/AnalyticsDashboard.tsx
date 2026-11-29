@@ -24,7 +24,8 @@ export default function AnalyticsDashboard({
   onDirtyStateChange,
   dashboardMeta,
   onDashboardMetaChange,
-  onPortletExpand
+  onPortletExpand,
+  dateRangeHint
 }: AnalyticsDashboardProps) {
   // Get cube metadata for filter building
   const { meta } = useCubeMeta()
@@ -73,6 +74,7 @@ export default function AnalyticsDashboard({
         dashboardMeta={dashboardMeta}
         onDashboardMetaChange={onDashboardMetaChange}
         onPortletExpand={onPortletExpand}
+        dateRangeHint={dateRangeHint}
       />
     </div>
   )

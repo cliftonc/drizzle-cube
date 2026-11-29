@@ -3,7 +3,7 @@ import { useTranslation } from '../../hooks/useTranslation.js'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, ReferenceLine, Legend } from 'recharts'
 import ChartContainer from './ChartContainer.js'
 import ChartTooltip from './ChartTooltip.js'
-import AngledXAxisTick from './AngledXAxisTick.js'
+import { getCartesianXAxisProps } from './chartScaffolding.js'
 import { CHART_COLORS, CHART_MARGINS } from '../../utils/chartConstants.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
@@ -134,12 +134,24 @@ const MeasureProfileChart = React.memo(function MeasureProfileChart({
         </div>
       )
     }
+    const xAxisProps = getCartesianXAxisProps({
+      values: profileData.map((row) => String(row.measureLabel ?? '')),
+      mode: displayConfig?.xAxisLabels
+    })
+
     return (
       <div className="dc:relative dc:w-full" style={{ height }}>
         <ChartContainer height="100%">
           <LineChart data={profileData} margin={{ ...CHART_MARGINS, left: 40 }} accessibilityLayer={false}>
             <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
-            <XAxis dataKey="measureLabel" type="category" tick={<AngledXAxisTick />} height={60} />
+            <XAxis
+              dataKey="measureLabel"
+              type="category"
+              tick={xAxisProps.tick}
+              height={xAxisProps.height}
+              interval={xAxisProps.interval}
+              minTickGap={xAxisProps.minTickGap}
+            />
             <YAxis
               tick={{ fontSize: 12 }}
               tickFormatter={yAxisFormat ? (v) => formatAxisValue(v, yAxisFormat) : undefined}

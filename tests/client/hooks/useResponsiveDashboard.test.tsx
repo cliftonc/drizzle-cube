@@ -252,6 +252,50 @@ describe('useResponsiveDashboard', () => {
     })
   })
 
+  describe('desktopMinWidth option', () => {
+    const setWidth = (value: number) => Object.defineProperty(window, 'innerWidth', {
+      value,
+      writable: true,
+      configurable: true
+    })
+
+    it('should render desktop and be editable at 1024 with desktopMinWidth 1024', () => {
+      setWidth(1024)
+
+      const { result } = renderHook(() => useResponsiveDashboard({ desktopMinWidth: 1024 }))
+
+      expect(result.current.displayMode).toBe('desktop')
+      expect(result.current.isEditable).toBe(true)
+      expect(result.current.scaleFactor).toBe(1)
+    })
+
+    it('should scale the 1200px design below desktopMinWidth', () => {
+      setWidth(900)
+
+      const { result } = renderHook(() => useResponsiveDashboard({ desktopMinWidth: 1024 }))
+
+      expect(result.current.displayMode).toBe('scaled')
+      expect(result.current.isEditable).toBe(false)
+      expect(result.current.scaleFactor).toBe(0.75)
+      expect(result.current.designWidth).toBe(1200)
+    })
+
+    it('should keep 1200 when unset or invalid', () => {
+      setWidth(1100)
+
+      expect(renderHook(() => useResponsiveDashboard()).result.current.isEditable).toBe(false)
+      expect(renderHook(() => useResponsiveDashboard({ desktopMinWidth: Number.NaN })).result.current.isEditable).toBe(false)
+    })
+
+    it('should not go below the mobile threshold', () => {
+      setWidth(700)
+
+      const { result } = renderHook(() => useResponsiveDashboard({ desktopMinWidth: 500 }))
+
+      expect(result.current.displayMode).toBe('mobile')
+    })
+  })
+
   describe('containerRef callback', () => {
     it('should handle null node (cleanup)', () => {
       const { result } = renderHook(() => useResponsiveDashboard())

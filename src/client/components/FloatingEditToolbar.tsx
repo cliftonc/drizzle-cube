@@ -8,7 +8,7 @@
  * - Icon-only buttons with tooltips
  * - Configurable left/right positioning
  * - Smooth slide-in/out animation
- * - Only visible on desktop (≥1200px)
+ * - Only visible on desktop (features.desktopMinWidth, default ≥1200px)
  * - Compact palette dropdown that opens opposite to toolbar position
  */
 

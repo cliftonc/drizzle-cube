@@ -8,6 +8,7 @@ import type {
   ChartType,
   DashboardFilter,
   DashboardFilterMapping,
+  DateRangeHint,
   PortletFreshness
 } from '../types.js'
 import AnalyticsPortlet from './AnalyticsPortlet.js'
@@ -36,6 +37,8 @@ interface PortletChartBodyProps {
   renderDisplayConfig: unknown
   dashboardFilters?: DashboardFilter[]
   dashboardFilterMapping?: DashboardFilterMapping
+  autoGranularity: boolean
+  dateRangeHint?: DateRangeHint
   eagerLoad: boolean
   hasIntervalRefresh: boolean
   title: string
@@ -57,6 +60,8 @@ const PortletChartBody = React.memo(function PortletChartBody({
   renderDisplayConfig,
   dashboardFilters,
   dashboardFilterMapping,
+  autoGranularity,
+  dateRangeHint,
   eagerLoad,
   hasIntervalRefresh,
   title,
@@ -80,6 +85,8 @@ const PortletChartBody = React.memo(function PortletChartBody({
         displayConfig={renderDisplayConfig as Record<string, unknown> | undefined}
         dashboardFilters={dashboardFilters}
         dashboardFilterMapping={dashboardFilterMapping}
+        autoGranularity={autoGranularity}
+        dateRangeHint={dateRangeHint}
         eagerLoad={eagerLoad}
         hasIntervalRefresh={hasIntervalRefresh}
         title={title}
@@ -100,6 +107,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
   editable,
   layoutMode = 'grid',
   dashboardFilters,
+  dateRangeHint,
   configEagerLoad,
   dashboardRefresh,
   loadingComponent,
@@ -158,6 +166,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
   // the feature is disabled.
   const { features } = useCubeFeatures()
   const xlsExportEnabled = !!features.xlsExport?.enabled
+  const autoGranularity = !!features.autoGranularity
   const [registeredChartExport, setRegisteredChartExport] = useState<ChartExportHandler | null>(null)
   // The updater form stores the handler. setState(handler) would call it.
   const handleExportReady = useCallback((handler: ChartExportHandler | null) => {
@@ -289,6 +298,8 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
         displayConfig: renderDisplayConfig as ChartDisplayConfig | undefined,
         dashboardFilters,
         dashboardFilterMapping: portlet.dashboardFilterMapping,
+        autoGranularity,
+        dateRangeHint,
         eagerLoad,
         title: portlet.title,
         colorPalette,
@@ -304,7 +315,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
   }, [
     onPortletExpand, isEditMode, isInSelectionMode, renderQuery, renderChartType,
     renderChartConfig, renderDisplayConfig, dashboardFilters, portlet.dashboardFilterMapping,
-    eagerLoad, portlet.title, portlet.id, colorPalette, loadingComponent
+    autoGranularity, dateRangeHint, eagerLoad, portlet.title, portlet.id, colorPalette, loadingComponent
   ])
 
   const handleSetChartContainerRef = useCallback((el: HTMLDivElement | null) => {
@@ -368,6 +379,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
           isEditMode={isEditMode}
           isInSelectionMode={isInSelectionMode}
           debugData={debugData}
+          showDebug={features.showDebug !== false}
           copyAvailable={copyAvailable}
           copySuccess={copySuccess}
           xlsExportAvailable={downloadAvailable}
@@ -401,6 +413,8 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
         renderDisplayConfig={renderDisplayConfig}
         dashboardFilters={dashboardFilters}
         dashboardFilterMapping={portlet.dashboardFilterMapping}
+        autoGranularity={autoGranularity}
+        dateRangeHint={dateRangeHint}
         eagerLoad={eagerLoad}
         hasIntervalRefresh={!!effectiveRefresh}
         title={portlet.title}

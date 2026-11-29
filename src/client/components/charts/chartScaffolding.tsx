@@ -1,9 +1,10 @@
 import { Fragment } from 'react'
 import { YAxis, Line, Legend } from 'recharts'
+import AngledXAxisTick from './AngledXAxisTick.js'
 import { CHART_MARGINS } from '../../utils/chartConstants.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
 import { parseTargetValues, spreadTargetValues } from '../../utils/targetUtils.js'
-import type { AxisFormatConfig } from '../../types.js'
+import type { AxisFormatConfig, XAxisLabelMode } from '../../types.js'
 
 /**
  * Shared scaffolding for the Cartesian recharts charts (bar, line, area).
@@ -75,6 +76,107 @@ export function resolveAngledAxisHeight(values: Array<string | number | undefine
   const projected = longest * TICK_CHAR_WIDTH * Math.SQRT1_2
   const needed = Math.ceil(projected) + 20 // the tick's dy offset plus a little air
   return Math.max(MIN_ANGLED_AXIS_HEIGHT, Math.min(needed, MAX_ANGLED_AXIS_HEIGHT))
+}
+
+/** Height of an X axis with horizontal labels: tick line, margin, one 12px line. */
+export const HORIZONTAL_AXIS_HEIGHT = 24
+/**
+ * In `auto` mode, category labels up to this many characters stay horizontal;
+ * longer ones are angled so more of them fit. Time axes are always horizontal
+ * in `auto`: their compact labels are short by construction.
+ */
+export const HORIZONTAL_LABEL_MAX_CHARS = 12
+/** Minimum gap between horizontal labels; recharts drops ticks to keep it. */
+export const HORIZONTAL_MIN_TICK_GAP = 12
+
+export type XAxisOrientation = 'horizontal' | 'angled'
+
+/**
+ * Pick the X-axis label orientation.
+ *
+ * `auto` keeps labels horizontal when they are short (or the axis is a time
+ * axis) and recharts may thin them. Showing every label (`showAllXLabels`) only
+ * fits angled, so `auto` angles then. An explicit mode always wins.
+ */
+export function resolveXAxisOrientation({
+  labels,
+  mode = 'auto',
+  isTimeAxis = false,
+  showAllLabels = false
+}: {
+  labels: Array<string | number | undefined>
+  mode?: XAxisLabelMode
+  isTimeAxis?: boolean
+  showAllLabels?: boolean
+}): XAxisOrientation {
+  if (mode === 'horizontal' || mode === 'angled') return mode
+  if (showAllLabels) return 'angled'
+  if (isTimeAxis) return 'horizontal'
+  let longest = 0
+  for (const label of labels) {
+    if (label === null || label === undefined) continue
+    longest = Math.max(longest, String(label).length)
+  }
+  return longest <= HORIZONTAL_LABEL_MAX_CHARS ? 'horizontal' : 'angled'
+}
+
+/** Axis height for the orientation actually drawn, so no empty band is left. */
+export function resolveXAxisHeight(
+  orientation: XAxisOrientation,
+  labels: Array<string | number | undefined>
+): number {
+  return orientation === 'horizontal' ? HORIZONTAL_AXIS_HEIGHT : resolveAngledAxisHeight(labels)
+}
+
+/**
+ * Props for a category `<XAxis>` shared by the Cartesian charts: the tick
+ * (horizontal or angled), its height, thinning and the label formatter.
+ *
+ * The formatter goes on the axis, not the tick, so recharts measures the
+ * labels it will draw when it decides which ticks to drop. Labels are sized
+ * from the formatted text, not the raw values.
+ */
+export function getCartesianXAxisProps({
+  values,
+  tickFormatter,
+  mode,
+  isTimeAxis = false,
+  showAllLabels = false
+}: {
+  values: Array<string | number | undefined>
+  tickFormatter?: (value: any, index: number) => string
+  mode?: XAxisLabelMode
+  isTimeAxis?: boolean
+  showAllLabels?: boolean
+}) {
+  const labels = tickFormatter
+    ? values.map((value, index) => (value === undefined ? undefined : tickFormatter(value, index)))
+    : values
+  const orientation = resolveXAxisOrientation({ labels, mode, isTimeAxis, showAllLabels })
+  const height = resolveXAxisHeight(orientation, labels)
+  if (orientation === 'horizontal') {
+    return {
+      orientation,
+      height,
+      tickFormatter,
+      tick: { fontSize: 12, fill: 'var(--dc-text-muted)' },
+      interval: showAllLabels ? 0 : ('preserveStartEnd' as const),
+      minTickGap: HORIZONTAL_MIN_TICK_GAP
+    }
+  }
+  return {
+    orientation,
+    height,
+    tickFormatter,
+    tick: <AngledXAxisTick />,
+    interval: showAllLabels ? 0 : undefined,
+    minTickGap: undefined
+  }
+}
+
+/** Legend gap under the X axis: small once the axis reserves its own labels. */
+export function getLegendPaddingTop(orientation: XAxisOrientation, angledPadding: number): number {
+  return orientation === 'horizontal' ? 8 : angledPadding
 }
 
 /**

@@ -89,3 +89,49 @@ describe('parsePortletQuery dashboard date filters', () => {
     ])
   })
 })
+
+describe('parsePortletQuery auto granularity', () => {
+  const hourly = {
+    measures: ['Sessions.count'],
+    timeDimensions: [{ dimension: 'Sessions.createdAt', granularity: 'hour' }]
+  }
+  const hint = { from: '2026-11-28T21:00:00Z', to: '2026-11-28T21:15:00Z' }
+
+  function parseWith(query: object, options: { autoGranularity?: boolean; dashboardFilters?: DashboardFilter[]; mapping?: DashboardFilterMapping }) {
+    const dashboardFilters = options.dashboardFilters ?? []
+    const mapping = options.mapping ?? []
+    return parsePortletQuery({
+      query: JSON.stringify(query),
+      shouldSkipQuery: false,
+      regularFilters: getRegularDashboardFilters(dashboardFilters, mapping),
+      dashboardFilters,
+      dashboardFilterMapping: mapping,
+      autoGranularity: options.autoGranularity,
+      dateRangeHint: hint
+    })
+  }
+
+  it('keeps the saved granularity when off', () => {
+    const { queryObject } = parseWith(hourly, {})
+
+    expect(queryObject?.timeDimensions?.[0].granularity).toBe('hour')
+  })
+
+  it('picks the granularity from the host hint when on', () => {
+    const { queryObject } = parseWith(hourly, { autoGranularity: true })
+
+    expect(queryObject?.timeDimensions?.[0].granularity).toBe('minute')
+  })
+
+  it('picks it from a dashboard date filter before the hint', () => {
+    const { queryObject } = parseWith(hourly, { autoGranularity: true, dashboardFilters: [universal], mapping: ['date'] })
+
+    expect(queryObject?.timeDimensions?.[0]).toMatchObject({ dateRange: 'last 90 days', granularity: 'week' })
+  })
+
+  it('applies to each query of a multi-query portlet', () => {
+    const { multiQueryConfig } = parseWith({ queries: [hourly, hourly], mergeStrategy: 'concat' }, { autoGranularity: true })
+
+    expect(multiQueryConfig?.queries.map(q => q.timeDimensions?.[0].granularity)).toEqual(['minute', 'minute'])
+  })
+})

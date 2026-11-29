@@ -16,6 +16,7 @@ import DashboardFilterBar from '../../../../src/client/components/dashboard/Dash
 import DashboardGridSurface from '../../../../src/client/components/dashboard/DashboardGridSurface'
 import DashboardModals from '../../../../src/client/components/dashboard/DashboardModals'
 import { useDashboardContext } from '../../../../src/client/components/dashboard/DashboardContext'
+import { useCubeFeatures } from '../../../../src/client/providers/CubeProvider'
 import type { DashboardConfig, PortletConfig } from '../../../../src/client/types'
 
 vi.mock('../../../../src/client/providers/CubeProvider', () => ({
@@ -62,8 +63,12 @@ let mockResponsiveState = {
   isEditable: true,
   designWidth: 1200
 }
+let responsiveOptions: unknown
 vi.mock('../../../../src/client/hooks/useResponsiveDashboard', () => ({
-  useResponsiveDashboard: () => mockResponsiveState
+  useResponsiveDashboard: (options: unknown) => {
+    responsiveOptions = options
+    return mockResponsiveState
+  }
 }))
 
 vi.mock('../../../../src/client/providers/ScrollContainerContext', () => ({
@@ -71,7 +76,13 @@ vi.mock('../../../../src/client/providers/ScrollContainerContext', () => ({
 }))
 
 vi.mock('../../../../src/client/components/AnalyticsPortlet', () => ({
-  default: React.forwardRef((props: any) => <div data-testid="analytics-portlet" data-query={props.query} />)
+  default: React.forwardRef((props: any) => (
+    <div
+      data-testid="analytics-portlet"
+      data-query={props.query}
+      data-date-range-hint={props.dateRangeHint ? `${props.dateRangeHint.from}/${props.dateRangeHint.to}` : ''}
+    />
+  ))
 }))
 
 vi.mock('../../../../src/client/components/PortletFilterConfigModal', () => ({ default: () => null }))
@@ -174,6 +185,39 @@ describe('DashboardProvider / composable pieces', () => {
     expect(button.textContent).toBe('idle')
     fireEvent.click(button)
     await waitFor(() => expect(button.textContent).toBe('editing'))
+  })
+
+  it('passes features.desktopMinWidth to the responsive breakpoint', () => {
+    vi.mocked(useCubeFeatures).mockReturnValue({
+      features: { desktopMinWidth: 1024 },
+      dashboardModes: ['grid', 'rows'],
+      updateFeatures: vi.fn()
+    })
+    try {
+      render(
+        <DashboardProvider config={createTestConfig(1)} editable>
+          <DashboardGridSurface />
+        </DashboardProvider>
+      )
+      expect(responsiveOptions).toEqual({ desktopMinWidth: 1024 })
+    } finally {
+      vi.mocked(useCubeFeatures).mockReturnValue({
+        features: {},
+        dashboardModes: ['grid', 'rows'],
+        updateFeatures: vi.fn()
+      })
+    }
+  })
+
+  it('hands dateRangeHint to every portlet', () => {
+    const { getAllByTestId } = render(
+      <DashboardProvider config={createTestConfig(2)} dateRangeHint={{ from: '2026-11-28T21:00:00Z', to: '2026-11-28T21:15:00Z' }}>
+        <DashboardGridSurface />
+      </DashboardProvider>
+    )
+
+    const hints = getAllByTestId('analytics-portlet').map(el => el.getAttribute('data-date-range-hint'))
+    expect(hints).toEqual(['2026-11-28T21:00:00Z/2026-11-28T21:15:00Z', '2026-11-28T21:00:00Z/2026-11-28T21:15:00Z'])
   })
 
   it('hideToolbar suppresses both the top bar and the floating toolbar', () => {

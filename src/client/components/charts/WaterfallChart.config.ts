@@ -1,3 +1,4 @@
+import { xAxisLabelsDisplayOption } from '../../charts/chartConfigHelpers.js'
 import type { ChartTypeConfig } from '../../charts/chartConfigs.js'
 
 /**
@@ -32,6 +33,7 @@ export const waterfallChartConfig: ChartTypeConfig = {
     },
   ],
   displayOptionsConfig: [
+    xAxisLabelsDisplayOption,
     {
       key: 'showTotal',
       label: 'chart.option.showTotal.label',

@@ -20,6 +20,8 @@ interface EditModeFilterListProps {
   dashboardFilters: DashboardFilter[]
   onAddFilter: () => void
   onAddTimeFilter: () => void
+  /** Offers "+ Date Range" (features.dateRangeFilter, default true) */
+  allowDateRange?: boolean
   onEditFilter: (filterId: string) => void
   onRemoveFilter: (filterId: string) => void
   selectedFilterId?: string | null
@@ -30,6 +32,7 @@ const EditModeFilterList: React.FC<EditModeFilterListProps> = ({
   dashboardFilters,
   onAddFilter,
   onAddTimeFilter,
+  allowDateRange = true,
   onEditFilter,
   onRemoveFilter,
   selectedFilterId,
@@ -126,7 +129,7 @@ const EditModeFilterList: React.FC<EditModeFilterListProps> = ({
 
           <div className="dc:flex dc:items-center dc:gap-1">
             {/* Only show Date Range button if no universal time filter exists */}
-            {!dashboardFilters.some(f => f.isUniversalTime) && (
+            {allowDateRange && !dashboardFilters.some(f => f.isUniversalTime) && (
               <button
                 onClick={(e) => {
                   e.stopPropagation()
@@ -226,7 +229,7 @@ const EditModeFilterList: React.FC<EditModeFilterListProps> = ({
         {/* Add Button Section */}
         <div className="dc:flex dc:items-center dc:gap-1 dc:shrink-0">
           {/* Only show Date Range button if no universal time filter exists */}
-          {!dashboardFilters.some(f => f.isUniversalTime) && (
+          {allowDateRange && !dashboardFilters.some(f => f.isUniversalTime) && (
             <button
               onClick={onAddTimeFilter}
               className="dc:inline-flex dc:items-center dc:gap-1 dc:px-2 dc:py-1 dc:rounded-md dc:text-xs dc:font-medium dc:transition-colors dc:hover:opacity-80"

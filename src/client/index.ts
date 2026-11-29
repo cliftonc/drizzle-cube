@@ -287,6 +287,7 @@ export type {
   // Portlet expand types
   PortletViewState,
   PortletExpandPayload,
+  DateRangeHint,
   AnalyticsPortletRef,
   // Multi-query types
   MultiQueryConfig,

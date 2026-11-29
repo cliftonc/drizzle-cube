@@ -29,6 +29,8 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
   dashboardFilters,
   dashboardFilterMapping,
   eagerLoad = false,
+  autoGranularity = false,
+  dateRangeHint,
   isVisible: _isVisible, // Deprecated - visibility now handled internally via useInView
   height = 300,
   title: _title,
@@ -71,8 +73,10 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
   // Parse query from JSON string, merge dashboard filters, and detect query type
   // Supports: CubeQuery, MultiQueryConfig, ServerFunnelQuery, ServerFlowQuery, and ServerRetentionQuery formats
   const { queryObject, multiQueryConfig, serverFunnelQuery, serverFlowQuery, serverRetentionQuery } = useMemo(
-    () => parsePortletQuery({ query, shouldSkipQuery, regularFilters, dashboardFilters, dashboardFilterMapping }),
-    [query, shouldSkipQuery, regularFilters, dashboardFilters, dashboardFilterMapping]
+    () => parsePortletQuery({
+      query, shouldSkipQuery, regularFilters, dashboardFilters, dashboardFilterMapping, autoGranularity, dateRangeHint
+    }),
+    [query, shouldSkipQuery, regularFilters, dashboardFilters, dashboardFilterMapping, autoGranularity, dateRangeHint]
   )
 
   // Determine whether to skip queries based on various conditions
