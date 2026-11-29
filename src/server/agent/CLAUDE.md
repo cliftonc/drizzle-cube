@@ -53,3 +53,5 @@ src/server/agent/
 3. The agentic loop has a max-iterations guard to prevent runaway tool-use cycles
 4. SSE events follow the `AgentSSEEvent` discriminated union — no ad-hoc event shapes
 5. Provider selection supports runtime overrides via request headers (provider, model, baseURL)
+6. `AgentConfig.llmProvider` (an `LLMProvider` instance) wins over `provider`/`apiKey`: no API key is required and the
+   header overrides are ignored. Non-streaming providers emit one burst per call. See `docs/agent-custom-provider.md`

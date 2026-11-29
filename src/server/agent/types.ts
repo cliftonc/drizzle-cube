@@ -5,6 +5,7 @@
 
 import type { ChartType, ChartAxisConfig, ChartDisplayConfig, DashboardConfig } from '../../client/types.js'
 import type { ChartTypeConfig } from '../../client/charts/chartConfigs.js'
+import type { LLMProvider } from './providers/types.js'
 
 /**
  * A tool call from a prior conversation turn (for history replay)
@@ -100,6 +101,14 @@ export interface AgentConfig {
    * - 'google': Gemini models via @google/generative-ai
    */
   provider?: 'anthropic' | 'openai' | 'google'
+  /**
+   * A provider instance to use instead of the built-in ones. When set it wins over
+   * `provider`, `baseURL` and `apiKey`: no API key is required, and the client
+   * override headers (X-Agent-Provider, X-Agent-Model, X-Agent-Provider-Endpoint)
+   * are ignored. `model` (default '') is passed to its `createStream`.
+   * See docs/agent-custom-provider.md.
+   */
+  llmProvider?: LLMProvider
   /**
    * Base URL for OpenAI-compatible providers.
    * Only used when provider is 'openai'. Examples:

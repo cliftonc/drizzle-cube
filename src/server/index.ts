@@ -5,6 +5,7 @@
 
 // Export main classes with Drizzle integration
 export { SemanticLayerCompiler, BASE_CUBE_SET_ID, SINGLE_TENANT_CONTEXT } from './compiler.js'
+export type { DatabaseCapabilities } from './adapters/base-adapter.js'
 export type { CubeSetRegistrationInfo, CubeSetStats } from './compiler.js'
 export { QueryValidationError } from './query-validator.js'
 export type { QueryValidationIssue, QueryValidationResult } from './query-validator.js'
@@ -135,7 +136,17 @@ export type {
   AgentSSEEvent,
   PortletBlockData,
   MarkdownBlockData,
-  ToolExecutionResult
+  ToolExecutionResult,
+  AgentHistoryMessage,
+  AgentHistoryToolCall,
+  LLMProvider,
+  LLMStreamParams,
+  ProviderName,
+  ToolDefinition,
+  InternalMessage,
+  ContentBlock,
+  ToolResult,
+  NormalizedEvent
 } from './agent/index.js'
 
 // Export AI-ready data layer utilities

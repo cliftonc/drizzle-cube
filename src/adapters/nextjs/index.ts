@@ -819,7 +819,7 @@ export function createAgentChatHandler(
         }
       }
 
-      if (!apiKey) {
+      if (!apiKey && !agentConfig.llmProvider) {
         return NextResponse.json(
           { error: 'No API key configured. Set agent.apiKey in server config or send X-Agent-Api-Key header.' },
           { status: 401 }

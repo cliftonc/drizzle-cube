@@ -9,7 +9,7 @@ import { t } from '../../i18n/runtime.js'
 import type { SemanticLayerCompiler } from '../compiler.js'
 import type { SecurityContext } from '../types/index.js'
 import type { AgentConfig, AgentSSEEvent, AgentHistoryMessage } from './types.js'
-import type { InternalMessage } from './providers/types.js'
+import type { InternalMessage, LLMProvider } from './providers/types.js'
 import { buildAgentSystemPrompt } from './system-prompt.js'
 import { getToolDefinitions, createToolExecutor } from './tools.js'
 import { createProvider } from './providers/factory.js'
@@ -43,6 +43,7 @@ export async function* handleAgentChat(options: {
   semanticLayer: SemanticLayerCompiler
   securityContext: SecurityContext
   agentConfig: AgentConfig
+  /** API key for a built-in provider; ignored (may be '') when agentConfig.llmProvider is set */
   apiKey: string
   /** Per-request context appended to the system prompt (e.g. user info, tenant context) */
   systemContext?: string
@@ -57,17 +58,22 @@ export async function* handleAgentChat(options: {
   const traceId = crypto.randomUUID()
   const chatStartTime = Date.now()
 
-  // Resolve provider and model — per-request overrides take precedence
-  const providerName: ProviderName = (options.providerOverride as ProviderName) || agentConfig.provider || 'anthropic'
-  const model = options.modelOverride || agentConfig.model || DEFAULT_MODELS[providerName] || 'claude-sonnet-4-6'
+  // Resolve provider and model. An injected provider wins over the built-in ones,
+  // and client override headers never replace it.
+  const injected = agentConfig.llmProvider
+  const builtinName: ProviderName = (options.providerOverride as ProviderName) || agentConfig.provider || 'anthropic'
+  const providerName = injected ? 'custom' : builtinName
+  const model = injected
+    ? agentConfig.model || ''
+    : options.modelOverride || agentConfig.model || DEFAULT_MODELS[builtinName] || 'claude-sonnet-4-6'
   const baseURL = options.baseURLOverride || agentConfig.baseURL
   const maxTurns = agentConfig.maxTurns || 25
   const maxTokens = agentConfig.maxTokens || 8192
 
   // Create the LLM provider
-  let provider
+  let provider: LLMProvider
   try {
-    provider = await createProvider(providerName, apiKey, { baseURL })
+    provider = injected ?? await createProvider(builtinName, apiKey, { baseURL })
   } catch (error) {
     console.error('[agent] Failed to create %s provider: %s', String(providerName).replace(/\n|\r/g, ''), String(error instanceof Error ? error.message : error).replace(/\n|\r/g, ''))
     yield {

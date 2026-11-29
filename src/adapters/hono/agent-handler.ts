@@ -98,7 +98,7 @@ export async function handleAgentChatRequest(
     }
 
     const apiKey = resolveApiKey(c, agentConfig)
-    if (!apiKey) {
+    if (!apiKey && !agentConfig.llmProvider) {
       return c.json({
         error: 'No API key configured. Set agent.apiKey in server config or send X-Agent-Api-Key header.'
       }, 401)

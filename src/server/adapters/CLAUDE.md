@@ -67,7 +67,7 @@ Each `BaseDatabaseExecutor` holds an adapter instance. The `QueryExecutor` (in `
 ## Key Interfaces
 
 - `DatabaseAdapter` — defined in `base-adapter.ts`; declares all adapter methods
-- `DatabaseCapabilities` — feature flags per engine (window functions, CTEs, etc.)
+- `DatabaseCapabilities` — feature flags per engine (window functions, CTEs, etc.). `new SemanticLayerCompiler({ databaseCapabilities })` overrides them per compiler, for an engine that speaks a dialect only in part (e.g. Postgres without LATERAL: flow `auto` then picks `window`)
 - `DatabaseExecutor` — defined in `types/executor.ts`; declares query execution contract
 - `BaseDatabaseExecutor` — abstract base in `executors/base-executor.ts`
 
