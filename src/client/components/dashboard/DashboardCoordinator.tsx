@@ -100,7 +100,7 @@ export default function DashboardCoordinator({
     scaleFactor,
     isEditable: isResponsiveEditable,
     designWidth
-  } = useResponsiveDashboard()
+  } = useResponsiveDashboard({ desktopMinWidth: features.desktopMinWidth })
 
   // allowedModes is passed to useDashboard hook which computes layoutMode
   const allowedModes: DashboardLayoutMode[] = dashboardModes && dashboardModes.length > 0
@@ -130,7 +130,7 @@ export default function DashboardCoordinator({
   }, [containerRef])
 
   // Calculate grid width based on display mode
-  // Desktop: use actual container width (allows wider than 1200px)
+  // Desktop: use actual container width (from features.desktopMinWidth, default 1200px, upwards)
   // Scaled: use design width (1200px) and apply CSS scaling
   const gridWidth = displayMode === 'desktop' ? containerWidth : designWidth
 

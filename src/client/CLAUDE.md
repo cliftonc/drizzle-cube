@@ -263,6 +263,7 @@ A host that composes `DashboardProvider`, `DashboardFilterBar`, `DashboardGridSu
 
 - `features.showDebug` (default `true`): `false` hides the "Debug chart configuration" button on dashboard cards in edit mode and in `PortletContainer`. Debug data is still collected (the XLSX export reads it).
 - `features.dateRangeFilter` (default `true`): `false` takes date-range (universal time) filters out of the filter UI: no "+ Date Range" in edit mode, no date presets/Custom/XTD in the bar, no chips for saved ones (`DashboardFilterPanel` filters them out, `EditModeFilterList` and `CompactFilterBar` take `allowDateRange`). Saved date-range filters still apply to queries and are kept when other filters change; remove them from the config if the host owns the time range.
+- `features.desktopMinWidth` (default `1200`): the dashboard container width (not the viewport) at and above which the grid renders unscaled at its real width and Edit is enabled (`useResponsiveDashboard({ desktopMinWidth })`, `hooks/useResponsiveDashboard.ts`). Between 768 and it, the 1200px design is scaled down read-only; below 768 the mobile stacked layout shows. A laptop with a sidebar leaves the container under 1200, so hosts set `1024`. It is opt-in, not a lower default, so existing dashboards at 1024–1199 keep their scaled look.
 
 ## CSS Isolation
 

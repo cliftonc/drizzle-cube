@@ -51,7 +51,7 @@ export { useDirtyStateTracking } from './hooks/useDirtyStateTracking.js'
 export type { UseDirtyStateTrackingOptions, UseDirtyStateTrackingResult } from './hooks/useDirtyStateTracking.js'
 export { useFilterValues } from './hooks/useFilterValues.js'
 export { useResponsiveDashboard } from './hooks/useResponsiveDashboard.js'
-export type { DashboardDisplayMode, UseResponsiveDashboardResult } from './hooks/useResponsiveDashboard.js'
+export type { DashboardDisplayMode, UseResponsiveDashboardResult, UseResponsiveDashboardOptions } from './hooks/useResponsiveDashboard.js'
 export { useNotebookLayout } from './hooks/useNotebookLayout.js'
 export type { NotebookLayoutMode, UseNotebookLayoutResult } from './hooks/useNotebookLayout.js'
 

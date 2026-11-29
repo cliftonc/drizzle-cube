@@ -16,6 +16,7 @@ import DashboardFilterBar from '../../../../src/client/components/dashboard/Dash
 import DashboardGridSurface from '../../../../src/client/components/dashboard/DashboardGridSurface'
 import DashboardModals from '../../../../src/client/components/dashboard/DashboardModals'
 import { useDashboardContext } from '../../../../src/client/components/dashboard/DashboardContext'
+import { useCubeFeatures } from '../../../../src/client/providers/CubeProvider'
 import type { DashboardConfig, PortletConfig } from '../../../../src/client/types'
 
 vi.mock('../../../../src/client/providers/CubeProvider', () => ({
@@ -62,8 +63,12 @@ let mockResponsiveState = {
   isEditable: true,
   designWidth: 1200
 }
+let responsiveOptions: unknown
 vi.mock('../../../../src/client/hooks/useResponsiveDashboard', () => ({
-  useResponsiveDashboard: () => mockResponsiveState
+  useResponsiveDashboard: (options: unknown) => {
+    responsiveOptions = options
+    return mockResponsiveState
+  }
 }))
 
 vi.mock('../../../../src/client/providers/ScrollContainerContext', () => ({
@@ -174,6 +179,28 @@ describe('DashboardProvider / composable pieces', () => {
     expect(button.textContent).toBe('idle')
     fireEvent.click(button)
     await waitFor(() => expect(button.textContent).toBe('editing'))
+  })
+
+  it('passes features.desktopMinWidth to the responsive breakpoint', () => {
+    vi.mocked(useCubeFeatures).mockReturnValue({
+      features: { desktopMinWidth: 1024 },
+      dashboardModes: ['grid', 'rows'],
+      updateFeatures: vi.fn()
+    })
+    try {
+      render(
+        <DashboardProvider config={createTestConfig(1)} editable>
+          <DashboardGridSurface />
+        </DashboardProvider>
+      )
+      expect(responsiveOptions).toEqual({ desktopMinWidth: 1024 })
+    } finally {
+      vi.mocked(useCubeFeatures).mockReturnValue({
+        features: {},
+        dashboardModes: ['grid', 'rows'],
+        updateFeatures: vi.fn()
+      })
+    }
   })
 
   it('hideToolbar suppresses both the top bar and the floating toolbar', () => {

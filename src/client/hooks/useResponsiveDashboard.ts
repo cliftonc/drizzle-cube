@@ -1,8 +1,8 @@
 /**
  * Custom hook for responsive dashboard layout management
- * Implements a three-tier responsive strategy:
- * - Desktop (1200px+): Normal grid layout with full editing
- * - Scaled (768-1199px): CSS transform scaling, read-only
+ * Implements a three-tier responsive strategy (container width):
+ * - Desktop (desktopMinWidth+, default 1200px): Normal grid layout with full editing
+ * - Scaled (768px to desktopMinWidth): CSS transform scaling of the 1200px design, read-only
  * - Mobile (<768px): Single-column stacked layout, read-only
  */
 
@@ -12,6 +12,20 @@ export type DashboardDisplayMode = 'desktop' | 'scaled' | 'mobile'
 
 const DESIGN_WIDTH = 1200
 const MOBILE_THRESHOLD = 768
+
+export interface UseResponsiveDashboardOptions {
+  /**
+   * Container width (px) at and above which the dashboard renders unscaled
+   * and can be edited (default: 1200). Values below 768 are raised to 768.
+   */
+  desktopMinWidth?: number
+}
+
+/** The desktop threshold to use: the default when unset or invalid, never below the mobile threshold. */
+export function resolveDesktopMinWidth(desktopMinWidth?: number): number {
+  if (desktopMinWidth === undefined || !Number.isFinite(desktopMinWidth)) return DESIGN_WIDTH
+  return Math.max(MOBILE_THRESHOLD, desktopMinWidth)
+}
 
 export interface UseResponsiveDashboardResult {
   containerRef: RefCallback<HTMLDivElement>
@@ -27,7 +41,8 @@ export interface UseResponsiveDashboardResult {
  * Uses ResizeObserver for accurate width detection and calculates
  * the appropriate display mode and scale factor
  */
-export function useResponsiveDashboard(): UseResponsiveDashboardResult {
+export function useResponsiveDashboard(options: UseResponsiveDashboardOptions = {}): UseResponsiveDashboardResult {
+  const desktopMinWidth = resolveDesktopMinWidth(options.desktopMinWidth)
   // Start with window width as initial estimate
   const [containerWidth, setContainerWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : DESIGN_WIDTH
@@ -97,10 +112,10 @@ export function useResponsiveDashboard(): UseResponsiveDashboardResult {
   }, [])
 
   const displayMode = useMemo<DashboardDisplayMode>(() => {
-    if (containerWidth >= DESIGN_WIDTH) return 'desktop'
+    if (containerWidth >= desktopMinWidth) return 'desktop'
     if (containerWidth >= MOBILE_THRESHOLD) return 'scaled'
     return 'mobile'
-  }, [containerWidth])
+  }, [containerWidth, desktopMinWidth])
 
   const scaleFactor = useMemo(() => {
     if (displayMode !== 'scaled') return 1
