@@ -61,19 +61,33 @@ export type NormalizedEvent =
   | { type: 'tool_use_end'; id?: string; input?: Record<string, unknown>; parseError?: boolean }
   | { type: 'message_meta'; inputTokens?: number; outputTokens?: number; stopReason: string }
 
+/** Parameters for one model call (one turn of the agentic loop). */
+export interface LLMStreamParams {
+  model: string
+  maxTokens: number
+  system: string
+  tools: ToolDefinition[]
+  /**
+   * The conversation so far: `user` messages (string content), `assistant`
+   * messages (string or ContentBlock[] with text and tool_use blocks), and
+   * whatever this provider's `formatToolResults()` returned, pushed verbatim.
+   */
+  messages: InternalMessage[]
+}
+
 /**
  * The core provider interface.
  * Each LLM provider implements these 7 methods to integrate with the agentic loop.
+ *
+ * Pass an instance as `AgentConfig.llmProvider` to use a model the built-in
+ * providers don't cover. A provider that doesn't stream works too: `createStream`
+ * makes the whole call and returns an async iterable yielding the one response,
+ * and `parseStreamEvents` emits it as one burst (text_delta, then tool_use_start +
+ * tool_use_end with `id` and parsed `input` per tool call, then message_meta).
  */
 export interface LLMProvider {
   /** Create a streaming API call and return the raw iterable. */
-  createStream(params: {
-    model: string
-    maxTokens: number
-    system: string
-    tools: ToolDefinition[]
-    messages: InternalMessage[]
-  }): Promise<AsyncIterable<unknown>>
+  createStream(params: LLMStreamParams): Promise<AsyncIterable<unknown>>
 
   /** Parse the raw stream into normalized events the handler understands. */
   parseStreamEvents(stream: AsyncIterable<unknown>): AsyncGenerator<NormalizedEvent>

@@ -351,7 +351,7 @@ export function createCubeRouter(
           }
         }
 
-        if (!apiKey) {
+        if (!apiKey && !agentConfig.llmProvider) {
           return res.status(401).json({
             error: 'No API key configured. Set agent.apiKey in server config or send X-Agent-Api-Key header.'
           })

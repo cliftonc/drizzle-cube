@@ -338,7 +338,7 @@ export const cubePlugin: FastifyPluginCallback<FastifyAdapterOptions> = function
           }
         }
 
-        if (!apiKey) {
+        if (!apiKey && !agentConfig.llmProvider) {
           return reply.status(401).send({
             error: 'No API key configured. Set agent.apiKey in server config or send X-Agent-Api-Key header.'
           })

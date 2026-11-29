@@ -31,6 +31,7 @@ import {
 import { validateQueryAgainstCubes } from './query-validator.js'
 import type { QueryValidationResult } from './query-validator.js'
 import type { PlanOptimiser } from './logical-plan/index.js'
+import type { DatabaseCapabilities } from './adapters/base-adapter.js'
 import { t } from '../i18n/runtime.js'
 
 // Re-exported for backward compatibility — the implementation now lives in
@@ -125,6 +126,7 @@ export class SemanticLayerCompiler {
   private cacheConfig?: CacheConfig
   private rlsSetup?: RLSSetupFn
   private planOptimiser?: PlanOptimiser
+  private capabilityOverrides?: Partial<DatabaseCapabilities>
 
   // Database ingredients — stored so we can create a fresh executor per request.
   // This avoids sharing mutable state between concurrent requests, which is
@@ -152,6 +154,15 @@ export class SemanticLayerCompiler {
      * Defaults to a no-op IdentityOptimiser when omitted.
      */
     planOptimiser?: PlanOptimiser
+    /**
+     * Override what the engine adapter reports it supports, for a database that
+     * speaks the engine's dialect but not all of it. For example a Postgres-dialect
+     * engine without LATERAL: `{ supportsLateralJoins: false,
+     * supportsLateralSubqueriesInCTE: false }` makes flow queries with
+     * `joinStrategy: 'auto'` (the default) use the window strategy, and rejects
+     * an explicit `'lateral'`.
+     */
+    databaseCapabilities?: Partial<DatabaseCapabilities>
     /**
      * Maps a security context to the cube set that serves it — drizzle-cube's
      * equivalent of Cube's `contextToAppId`. Return `undefined` (or omit this
@@ -185,6 +196,7 @@ export class SemanticLayerCompiler {
     this.cacheConfig = options?.cache
     this.rlsSetup = options?.rlsSetup
     this.planOptimiser = options?.planOptimiser
+    this.capabilityOverrides = options?.databaseCapabilities
     this.contextToCubeSetId = options?.contextToCubeSetId
     this.missingCubeSet = options?.missingCubeSet ?? 'base'
     this.onCubeSetRegistered = options?.onCubeSetRegistered
@@ -229,7 +241,15 @@ export class SemanticLayerCompiler {
     if (!this.db) {
       throw new Error(t('server.errors.dbNotConfigured'))
     }
-    return createDatabaseExecutor(this.db, this.schema, this.engineType)
+    const executor = createDatabaseExecutor(this.db, this.schema, this.engineType)
+    const overrides = this.capabilityOverrides
+    if (overrides) {
+      // The adapter is fresh per executor, so overriding it on the instance is safe
+      const adapter = executor.databaseAdapter
+      const base = adapter.getCapabilities()
+      adapter.getCapabilities = () => ({ ...base, ...overrides })
+    }
+    return executor
   }
 
   /**
