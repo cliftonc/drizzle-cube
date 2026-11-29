@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795949907939,
+  "lastUpdate": 1795949950565,
   "repoUrl": "https://github.com/cliftonc/drizzle-cube",
   "entries": {
     "drizzle-cube": [
@@ -177446,6 +177446,324 @@ window.BENCHMARK_DATA = {
             "range": "± 0.1ms p95",
             "unit": "ms",
             "extra": "Cache-enabled executor, warm cache · p95 0.3ms · 700 rows"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "clifton.cunningham@gmail.com",
+            "name": "Clifton Cunningham",
+            "username": "cliftonc"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "47fe19338567acb57c7c6cd84dadccbfdd8fed86",
+          "message": "feat(dashboard): compact time axes and embedding options (showDebug, dateRangeFilter, desktopMinWidth, autoGranularity) (#1551)\n\n* feat(charts): compact time-axis ticks and horizontal X labels by default\n\nTime-series X axes drew the full `2026-11-28 21:00` label, angled -45deg, and\nreserved axis height for the longest one, so short-window charts in small\nportlets lost most of their height to the axis.\n\n- Time-dimension ticks are formatted from the granularity and the span of the\n  data with Intl.DateTimeFormat in the viewer's locale, in UTC like the rest of\n  the time handling: `21:00` within a day; `28 Nov` / `28 Nov, 21:00` where the\n  day changes; `28 Nov` for day and week; `Nov 2026` then `Nov` for month;\n  `Q4 2026` (translated) for quarter; `2026` for year. The rows keep the full\n  label, so the tooltip still shows the whole timestamp.\n- Labels are horizontal when they fit (always for time axes), thinned with\n  `preserveStartEnd` and a minimum gap, and the axis reserves 24px. Long\n  category labels, and showAllXLabels, still angle; the reserved height\n  follows the orientation actually drawn. The legend sits 8px under a\n  horizontal axis.\n- New display option `xAxisLabels: 'auto' | 'horizontal' | 'angled'` on Line,\n  Area, Bar, Waterfall and Measure Profile charts.\n- The comparison tick formatter looks rows up by day index rather than tick\n  position, which was wrong once ticks were thinned.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* feat(dashboard): features.showDebug hides the card debug button\n\nA host that embeds the dashboard could not hide the \"Debug chart\nconfiguration\" button that dashboard cards show next to the title in edit\nmode. `features.showDebug: false` hides it on dashboard cards and in\nPortletContainer. Debug data is still collected, since the XLSX export reads\nit. The default (true) keeps today's behaviour.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* feat(dashboard): features.dateRangeFilter turns off date-range filters\n\nA host that owns the time range in its own top bar had no way to stop the\ndashboard offering its own. `features.dateRangeFilter: false` takes\ndate-range (universal time) filters out of the filter UI: no \"+ Date Range\"\nin edit mode, no date presets, Custom or XTD in the filter bar, and no chips\nfor saved ones. Saved date-range filters still apply to queries and are kept\nwhen other filters change. The default (true) keeps today's behaviour.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* feat(dashboard): features.desktopMinWidth sets the editable breakpoint\n\nEdit was disabled whenever the dashboard container was narrower than 1200px,\nwhich on a laptop with a sidebar is most of the time. The breakpoint is now\nconfigurable: `features.desktopMinWidth` (default 1200) is the container\nwidth at and above which the grid renders unscaled at its real width and can\nbe edited. Below it the 1200px design is still scaled down read-only, and\nbelow 768px the stacked mobile layout shows. Values under 768 are raised to\n768. `useResponsiveDashboard` takes it as `{ desktopMinWidth }`.\n\nIt is opt-in rather than a lower default so that dashboards viewed at\n1024-1199px keep their scaled look instead of reflowing.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* feat(dashboard): features.autoGranularity picks granularity from the range\n\nA portlet saved with `granularity: 'hour'` showed one or two points over a\n15-minute window. With `features.autoGranularity: true`, each time dimension\nthat has a granularity gets one from the span of its effective date range\nat query time: up to 2 hours minute, 2 days hour, 60 days day, a year week,\nthen month.\n\nThe range is the time dimension's dateRange (which carries a dashboard date\nfilter), its first compareDateRange period, a top-level inDateRange filter\non the member, and then the new `dateRangeHint?: { from, to }` prop of\nDashboardProvider (also on DashboardGrid and AnalyticsDashboard). The hint is\nfor a host that applies the window on its server and sends no dateRange; it\ndoes not filter. The coordinator keeps the hint stable by value, so a host\npassing a new object each render does not re-render every card.\n\nIt runs in parsePortletQuery after dashboard filters are merged, for single\nand multi queries. The saved config never changes. AnalyticsPortlet takes\n`autoGranularity` and `dateRangeHint` props, so standalone portlets and the\nExpand payload get the same behaviour. Every adapter, Postgres included,\nalready truncates to minute.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-11-29T10:56:18Z",
+          "tree_id": "e41e39d4da27fbe4430b300e80e2d55c03e2f319",
+          "url": "https://github.com/cliftonc/drizzle-cube/commit/47fe19338567acb57c7c6cd84dadccbfdd8fed86"
+        },
+        "date": 1795949944203,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "baseline.count-time-entries",
+            "value": 44.26,
+            "range": "± 1.7ms p95",
+            "unit": "ms",
+            "extra": "Count over ~730k time entries · p95 46.0ms · 1 rows"
+          },
+          {
+            "name": "baseline.sum-avg-productivity",
+            "value": 20.26,
+            "range": "± 0.9ms p95",
+            "unit": "ms",
+            "extra": "Sum + avg over ~335k productivity rows · p95 21.1ms · 1 rows"
+          },
+          {
+            "name": "baseline.count-distinct",
+            "value": 141.87,
+            "range": "± 6.6ms p95",
+            "unit": "ms",
+            "extra": "Count distinct employees over time entries · p95 148.5ms · 1 rows"
+          },
+          {
+            "name": "baseline.min-max",
+            "value": 18.96,
+            "range": "± 0.7ms p95",
+            "unit": "ms",
+            "extra": "Min + max lines of code · p95 19.6ms · 1 rows"
+          },
+          {
+            "name": "baseline.calculated-measure",
+            "value": 22.06,
+            "range": "± 0.3ms p95",
+            "unit": "ms",
+            "extra": "Calculated measure (productivity score) · p95 22.4ms · 1 rows"
+          },
+          {
+            "name": "multi.six-measures",
+            "value": 62.9,
+            "range": "± 0.6ms p95",
+            "unit": "ms",
+            "extra": "Six measures on time entries · p95 63.5ms · 1 rows"
+          },
+          {
+            "name": "multi.mixed-types",
+            "value": 56.01,
+            "range": "± 4.3ms p95",
+            "unit": "ms",
+            "extra": "Mixed aggregation types on productivity · p95 60.3ms · 1 rows"
+          },
+          {
+            "name": "groupby.low-cardinality",
+            "value": 80.89,
+            "range": "± 1.5ms p95",
+            "unit": "ms",
+            "extra": "Group by allocation type (6 groups) · p95 82.3ms · 6 rows"
+          },
+          {
+            "name": "groupby.mid-cardinality",
+            "value": 68.21,
+            "range": "± 4.9ms p95",
+            "unit": "ms",
+            "extra": "Group by department (~25 groups) · p95 73.1ms · 25 rows"
+          },
+          {
+            "name": "groupby.high-cardinality",
+            "value": 29.95,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Group by employee (~700 groups) · p95 30.2ms · 700 rows"
+          },
+          {
+            "name": "groupby.two-dimensions",
+            "value": 92.67,
+            "range": "± 1.1ms p95",
+            "unit": "ms",
+            "extra": "Group by allocation type + department · p95 93.8ms · 150 rows"
+          },
+          {
+            "name": "filter.equals",
+            "value": 47.74,
+            "range": "± 0.8ms p95",
+            "unit": "ms",
+            "extra": "Equals filter (development entries) · p95 48.5ms · 1 rows"
+          },
+          {
+            "name": "filter.numeric-range",
+            "value": 17.9,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Numeric range filter (linesOfCode > 100) · p95 18.1ms · 1 rows"
+          },
+          {
+            "name": "filter.string-contains",
+            "value": 1.31,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "String contains filter on employee name · p95 1.4ms · 1 rows"
+          },
+          {
+            "name": "filter.nested-and-or",
+            "value": 53.53,
+            "range": "± 0.9ms p95",
+            "unit": "ms",
+            "extra": "Nested AND/OR filter on time entries · p95 54.4ms · 1 rows"
+          },
+          {
+            "name": "filter.in-list-100",
+            "value": 46.81,
+            "range": "± 1.8ms p95",
+            "unit": "ms",
+            "extra": "IN-list filter with 100 employee ids · p95 48.7ms · 1 rows"
+          },
+          {
+            "name": "time.day-granularity-year",
+            "value": 105.62,
+            "range": "± 19.3ms p95",
+            "unit": "ms",
+            "extra": "Daily time series over 2024 (~366 buckets) · p95 125.0ms · 262 rows"
+          },
+          {
+            "name": "time.month-granularity",
+            "value": 108.82,
+            "range": "± 0.3ms p95",
+            "unit": "ms",
+            "extra": "Monthly time series over 2024 · p95 109.1ms · 12 rows"
+          },
+          {
+            "name": "time.week-with-dimension",
+            "value": 33.08,
+            "range": "± 1.3ms p95",
+            "unit": "ms",
+            "extra": "Weekly series split by allocation type (H1 2024) · p95 34.4ms · 104 rows"
+          },
+          {
+            "name": "time.gap-fill",
+            "value": 47.35,
+            "range": "± 0.4ms p95",
+            "unit": "ms",
+            "extra": "Daily series with fillMissingDates over 16 months · p95 47.7ms · 488 rows"
+          },
+          {
+            "name": "time.compare-date-range",
+            "value": 97.99,
+            "range": "± 17.4ms p95",
+            "unit": "ms",
+            "extra": "Period comparison Q1 vs Q2 2024 by month · p95 115.4ms · 6 rows"
+          },
+          {
+            "name": "join.belongs-to",
+            "value": 2.21,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Employees joined to departments · p95 2.4ms · 25 rows"
+          },
+          {
+            "name": "join.has-many-fanout",
+            "value": 304.53,
+            "range": "± 4.9ms p95",
+            "unit": "ms",
+            "extra": "Employee count with time-entry fan-out (~730k child rows) · p95 309.5ms · 25 rows"
+          },
+          {
+            "name": "join.many-to-many",
+            "value": 2.7,
+            "range": "± 0.4ms p95",
+            "unit": "ms",
+            "extra": "Employees by team via junction table · p95 3.1ms · 40 rows"
+          },
+          {
+            "name": "join.three-cubes",
+            "value": 260.86,
+            "range": "± 3.8ms p95",
+            "unit": "ms",
+            "extra": "Departments + employees + time entries · p95 264.6ms · 25 rows"
+          },
+          {
+            "name": "rows.ordered-700",
+            "value": 69.63,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "~700 ordered group rows · p95 69.7ms · 700 rows"
+          },
+          {
+            "name": "rows.deep-offset",
+            "value": 16.79,
+            "range": "± 1.3ms p95",
+            "unit": "ms",
+            "extra": "Ungrouped page at offset 100k (limit 1000) · p95 18.1ms · 1,000 rows"
+          },
+          {
+            "name": "rows.ungrouped-10k",
+            "value": 32.77,
+            "range": "± 0.7ms p95",
+            "unit": "ms",
+            "extra": "Ungrouped raw rows (limit 10,000) · p95 33.5ms · 10,000 rows"
+          },
+          {
+            "name": "analysis.funnel",
+            "value": 125.97,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Three-step funnel over ~335k events · p95 126.5ms · 3 rows"
+          },
+          {
+            "name": "analysis.flow",
+            "value": 41.04,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Flow with 2 steps before/after · p95 41.5ms · 1 rows"
+          },
+          {
+            "name": "analysis.retention",
+            "value": 398.85,
+            "range": "± 6.9ms p95",
+            "unit": "ms",
+            "extra": "Monthly retention over 2024 (6 periods) · p95 405.7ms · 7 rows"
+          },
+          {
+            "name": "compile.simple",
+            "value": 0.13,
+            "range": "± 0.0ms p95",
+            "unit": "ms",
+            "extra": "Compile simple aggregation query · p95 0.1ms · 0 rows"
+          },
+          {
+            "name": "compile.complex",
+            "value": 0.64,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Compile multi-cube query with filters + time dimension · p95 0.8ms · 0 rows"
+          },
+          {
+            "name": "eav.project-page",
+            "value": 1.07,
+            "range": "± 0.0ms p95",
+            "unit": "ms",
+            "extra": "Project 2 EAV attributes over a 25-row page · p95 1.1ms · 25 rows"
+          },
+          {
+            "name": "eav.project-page-total",
+            "value": 17.94,
+            "range": "± 1.0ms p95",
+            "unit": "ms",
+            "extra": "Same page, plus the total row count · p95 18.9ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-string",
+            "value": 1.19,
+            "range": "± 0.4ms p95",
+            "unit": "ms",
+            "extra": "Filter on a common string value (LIMIT satisfied early) · p95 1.6ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-numeric",
+            "value": 1.2,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Filter on a numeric attribute, incl. the tolerant cast · p95 1.3ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-selective",
+            "value": 619.33,
+            "range": "± 3.7ms p95",
+            "unit": "ms",
+            "extra": "Filter matching almost nothing — the full-scan case · p95 623.1ms · 0 rows"
+          },
+          {
+            "name": "eav.sort",
+            "value": 727.79,
+            "range": "± 25.2ms p95",
+            "unit": "ms",
+            "extra": "Order by a numeric EAV attribute (always a full scan) · p95 753.0ms · 25 rows"
+          },
+          {
+            "name": "eav.baseline-sort",
+            "value": 26.57,
+            "range": "± 1.3ms p95",
+            "unit": "ms",
+            "extra": "Same shape ordering by a real column, for comparison · p95 27.9ms · 25 rows"
+          },
+          {
+            "name": "cache.miss",
+            "value": 30.15,
+            "range": "± 0.9ms p95",
+            "unit": "ms",
+            "extra": "Cache-enabled executor, cache bypassed · p95 31.0ms · 700 rows"
+          },
+          {
+            "name": "cache.hit",
+            "value": 0.5,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Cache-enabled executor, warm cache · p95 0.6ms · 700 rows"
           }
         ]
       }
