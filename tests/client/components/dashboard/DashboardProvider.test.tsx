@@ -76,7 +76,13 @@ vi.mock('../../../../src/client/providers/ScrollContainerContext', () => ({
 }))
 
 vi.mock('../../../../src/client/components/AnalyticsPortlet', () => ({
-  default: React.forwardRef((props: any) => <div data-testid="analytics-portlet" data-query={props.query} />)
+  default: React.forwardRef((props: any) => (
+    <div
+      data-testid="analytics-portlet"
+      data-query={props.query}
+      data-date-range-hint={props.dateRangeHint ? `${props.dateRangeHint.from}/${props.dateRangeHint.to}` : ''}
+    />
+  ))
 }))
 
 vi.mock('../../../../src/client/components/PortletFilterConfigModal', () => ({ default: () => null }))
@@ -201,6 +207,17 @@ describe('DashboardProvider / composable pieces', () => {
         updateFeatures: vi.fn()
       })
     }
+  })
+
+  it('hands dateRangeHint to every portlet', () => {
+    const { getAllByTestId } = render(
+      <DashboardProvider config={createTestConfig(2)} dateRangeHint={{ from: '2026-11-28T21:00:00Z', to: '2026-11-28T21:15:00Z' }}>
+        <DashboardGridSurface />
+      </DashboardProvider>
+    )
+
+    const hints = getAllByTestId('analytics-portlet').map(el => el.getAttribute('data-date-range-hint'))
+    expect(hints).toEqual(['2026-11-28T21:00:00Z/2026-11-28T21:15:00Z', '2026-11-28T21:00:00Z/2026-11-28T21:15:00Z'])
   })
 
   it('hideToolbar suppresses both the top bar and the floating toolbar', () => {

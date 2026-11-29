@@ -87,10 +87,19 @@ export default function DashboardCoordinator({
   dashboardMeta,
   onDashboardMetaChange,
   onPortletExpand,
+  dateRangeHint: dateRangeHintProp,
   children
 }: DashboardProviderProps) {
   // Get features from context for conditional rendering
   const { features } = useCubeFeatures()
+
+  // A stable hint, so a host that passes a new object each render does not re-render every card
+  const hintFrom = dateRangeHintProp?.from
+  const hintTo = dateRangeHintProp?.to
+  const dateRangeHint = useMemo(
+    () => (hintFrom !== undefined && hintTo !== undefined ? { from: hintFrom, to: hintTo } : undefined),
+    [hintFrom, hintTo]
+  )
 
   // Responsive dashboard hook for three-tier layout strategy
   const {
@@ -957,6 +966,7 @@ export default function DashboardCoordinator({
       editable={editable}
       layoutMode={layoutMode}
       dashboardFilters={dashboardFilters}
+      dateRangeHint={dateRangeHint}
       configEagerLoad={config.eagerLoad}
       dashboardRefresh={config.refresh}
       loadingComponent={loadingComponent}
@@ -973,6 +983,7 @@ export default function DashboardCoordinator({
     editable,
     layoutMode,
     dashboardFilters,
+    dateRangeHint,
     config.eagerLoad,
     config.refresh,
     loadingComponent,

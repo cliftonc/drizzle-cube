@@ -36,6 +36,8 @@ vi.mock('../../../src/client/components/AnalyticsPortlet', () => {
         onDebugDataReady?: (data: unknown) => void
         onFreshnessChange?: (freshness: { computedAt?: string; isFetching: boolean }) => void
         onExportReady?: (handler: ChartExportHandler | null) => void
+        autoGranularity?: boolean
+        dateRangeHint?: { from: string; to: string }
       },
       ref: React.Ref<unknown>
     ) {
@@ -55,7 +57,9 @@ vi.mock('../../../src/client/components/AnalyticsPortlet', () => {
           'data-testid': 'analytics-portlet',
           'data-chart-type': props.chartType,
           'data-height': props.height,
-          'data-export-ready': onExportReady ? 'set' : 'unset'
+          'data-export-ready': onExportReady ? 'set' : 'unset',
+          'data-auto-granularity': String(!!props.autoGranularity),
+          'data-date-range-hint': props.dateRangeHint ? `${props.dateRangeHint.from}/${props.dateRangeHint.to}` : ''
         },
         props.title || 'Portlet Content',
         onExportReady && ReactMock.createElement(
@@ -1173,6 +1177,34 @@ describe('DashboardPortletCard', () => {
       await user.click(screen.getByTitle(DOWNLOAD))
 
       expect(chartExportMock.handler).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('auto granularity (features.autoGranularity)', () => {
+    const hint = { from: '2026-11-28T21:00:00Z', to: '2026-11-28T21:15:00Z' }
+
+    function renderWith(features: FeaturesConfig) {
+      render(
+        <CubeFeaturesProvider features={features}>
+          <DashboardStoreProvider>
+            <DashboardPortletCard {...createDefaultProps()} dateRangeHint={hint} />
+          </DashboardStoreProvider>
+        </CubeFeaturesProvider>
+      )
+      return screen.getByTestId('analytics-portlet')
+    }
+
+    it('is off by default and still hands the chart the hint', () => {
+      const chart = renderWith({})
+
+      expect(chart).toHaveAttribute('data-auto-granularity', 'false')
+      expect(chart).toHaveAttribute('data-date-range-hint', `${hint.from}/${hint.to}`)
+    })
+
+    it('turns it on for the chart when the feature is on', () => {
+      const chart = renderWith({ autoGranularity: true })
+
+      expect(chart).toHaveAttribute('data-auto-granularity', 'true')
     })
   })
 

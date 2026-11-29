@@ -4,7 +4,7 @@
  */
 
 import type { HTMLAttributes, ReactNode, ComponentType, CSSProperties } from 'react'
-import type { AnalyticsPortletRef, ChartType, DashboardFilter, DashboardLayoutMode, DashboardRefreshConfig, PortletConfig, PortletExpandPayload } from '../../types.js'
+import type { AnalyticsPortletRef, ChartType, DashboardFilter, DateRangeHint, DashboardLayoutMode, DashboardRefreshConfig, PortletConfig, PortletExpandPayload } from '../../types.js'
 import type { PortletCardVariant } from './cardStyles.js'
 import type { ColorPalette } from '../../utils/colorPalettes.js'
 import type { MaxAgeOptions } from '../../client/maxAge.js'
@@ -18,6 +18,8 @@ export interface DashboardPortletCardProps {
   /** Set by the rows layout when the card's row keeps a fixed height. */
   inFixedHeightRow?: boolean
   dashboardFilters?: DashboardFilter[]
+  /** Host time window for features.autoGranularity; keep the reference stable */
+  dateRangeHint?: DateRangeHint
   configEagerLoad?: boolean
   /** Dashboard default refresh, overridden by `portlet.refresh` */
   dashboardRefresh?: DashboardRefreshConfig
@@ -72,7 +74,7 @@ export function shallowEqualObjects<T extends object>(
 
 const SCALAR_KEYS = ['editable', 'layoutMode', 'configEagerLoad', 'variant', 'inFixedHeightRow'] as const
 const REF_KEYS = [
-  'portlet', 'dashboardFilters', 'dashboardRefresh', 'colorPalette', 'loadingComponent', 'callbacks', 'icons',
+  'portlet', 'dashboardFilters', 'dateRangeHint', 'dashboardRefresh', 'colorPalette', 'loadingComponent', 'callbacks', 'icons',
   'setPortletRef', 'setPortletComponentRef', 'onPortletExpand'
 ] as const
 

@@ -710,6 +710,16 @@ export interface CubeResultSet {
 }
 
 // Component props
+/**
+ * A time window the host applies outside the query (for example on its
+ * server), as date-time strings `Date.parse` reads. Only used to pick the
+ * granularity when `features.autoGranularity` is on; it does not filter.
+ */
+export interface DateRangeHint {
+  from: string
+  to: string
+}
+
 export interface AnalyticsPortletProps {
   query: string
   chartType: ChartType
@@ -718,6 +728,14 @@ export interface AnalyticsPortletProps {
   dashboardFilters?: DashboardFilter[] // Dashboard-level filters to merge with portlet query
   dashboardFilterMapping?: DashboardFilterMapping // Dashboard filters that apply to this portlet (IDs or entries with member overrides)
   eagerLoad?: boolean // Force immediate loading (default: false, lazy load enabled)
+  /**
+   * Pick each time dimension's granularity from the span of its date range at
+   * query time (features.autoGranularity on dashboards). Only time dimensions
+   * with a granularity change; the saved query does not (default: false)
+   */
+  autoGranularity?: boolean
+  /** Range auto granularity uses when the query has none (the host applies the window itself) */
+  dateRangeHint?: DateRangeHint
   /**
    * The portlet refreshes on an interval: while scrolled away its queries are
    * disabled, so ticks only mark them stale and it fetches once back in view.
@@ -848,6 +866,8 @@ export interface AnalyticsDashboardProps {
    * `features.portletExpand` shows it.
    */
   onPortletExpand?: (payload: PortletExpandPayload) => void
+  /** Time window the host applies itself; features.autoGranularity picks granularities from it when a query has no range */
+  dateRangeHint?: DateRangeHint
 }
 
 /**
@@ -989,6 +1009,7 @@ export interface FeaturesConfig {
   portletExpand?: boolean // Show an Expand button on dashboard cards in view mode. It opens the chart in a built-in modal, or calls AnalyticsDashboard's onPortletExpand when set. Not in the mobile stacked layout (default: false)
   hiddenChartTypes?: ChartType[] // Chart types to leave out of the AnalysisBuilder chart type picker and its automatic chart switch. Built-in or custom; they stay registered, so saved portlets of these types still render (default: [])
   desktopMinWidth?: number // Dashboard container width in px at and above which the grid renders unscaled and Edit is enabled. Below it (down to 768) the 1200px design is scaled down and read-only. Set 1024 to edit on a laptop with a sidebar; values below 768 are raised to 768 (default: 1200)
+  autoGranularity?: boolean // Dashboard portlets pick each time dimension's granularity from the span of its date range at query time: up to 2 hours minute, 2 days hour, 60 days day, a year week, then month. The range is the query's own (including dashboard date filters), else DashboardProvider's dateRangeHint. Only time dimensions with a granularity change; the saved config does not (default: false)
   dateRangeFilter?: boolean // Offer dashboard date-range filters (the universal time filter): the "+ Date Range" button in edit mode, the date controls of the filter bar, and the chips of saved date-range filters. False removes them all, for a host that owns the time range; saved date-range filters still apply to queries (default: true)
   showDebug?: boolean // Show the "Debug chart configuration" button next to a dashboard card's title in edit mode (and in PortletContainer). False hides it; the debug data is still collected for the XLSX export (default: true)
   portletActionOrder?: PortletActionId[] // Order of the view-mode actions of a dashboard card, in the header and in the hover strip of a grouped card. Listed actions come first, in the listed order; the others follow in the default order. It changes the DOM order, so keyboard focus follows it. It does not show or hide an action (default: ['pauseRefresh', 'refresh', 'expand', 'copy', 'download'])

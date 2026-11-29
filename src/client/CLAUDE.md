@@ -215,6 +215,7 @@ src/client/
     ├── pivotUtils.ts              Data pivot transformations
     ├── shareUtils.ts              URL sharing / compression
     ├── timeAxisFormatting.ts      Compact time-axis ticks (21:00, 28 Nov, Nov 2026) by granularity + span
+    ├── autoGranularity.ts         Granularity from the span of the effective date range (features.autoGranularity)
     └── (misc)                     measureIcons, periodUtils, syntaxHighlighting,
                                    targetUtils, thumbnail
 ```
@@ -264,6 +265,7 @@ A host that composes `DashboardProvider`, `DashboardFilterBar`, `DashboardGridSu
 - `features.showDebug` (default `true`): `false` hides the "Debug chart configuration" button on dashboard cards in edit mode and in `PortletContainer`. Debug data is still collected (the XLSX export reads it).
 - `features.dateRangeFilter` (default `true`): `false` takes date-range (universal time) filters out of the filter UI: no "+ Date Range" in edit mode, no date presets/Custom/XTD in the bar, no chips for saved ones (`DashboardFilterPanel` filters them out, `EditModeFilterList` and `CompactFilterBar` take `allowDateRange`). Saved date-range filters still apply to queries and are kept when other filters change; remove them from the config if the host owns the time range.
 - `features.desktopMinWidth` (default `1200`): the dashboard container width (not the viewport) at and above which the grid renders unscaled at its real width and Edit is enabled (`useResponsiveDashboard({ desktopMinWidth })`, `hooks/useResponsiveDashboard.ts`). Between 768 and it, the 1200px design is scaled down read-only; below 768 the mobile stacked layout shows. A laptop with a sidebar leaves the container under 1200, so hosts set `1024`. It is opt-in, not a lower default, so existing dashboards at 1024–1199 keep their scaled look.
+- `features.autoGranularity` (default `false`) with `DashboardProvider` `dateRangeHint?: { from: string; to: string }` (also on `DashboardGrid`/`AnalyticsDashboard`): at query time each time dimension that has a granularity gets one from the span of its range: ≤ 2 h minute, ≤ 2 d hour, ≤ 60 d day, ≤ 366 d week, else month (`utils/autoGranularity.ts`). The range is the time dimension's `dateRange` (which carries a dashboard date filter), its first `compareDateRange`, a top-level `inDateRange` filter on the member, then `dateRangeHint`, for a host that applies the window on its server. `parsePortletQuery` applies it after merging dashboard filters, to single and multi queries (not funnel, flow or retention); `AnalyticsPortlet` takes `autoGranularity` and `dateRangeHint` props. The saved config never changes. The hint does not filter.
 
 ## CSS Isolation
 

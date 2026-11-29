@@ -172,6 +172,40 @@ interface PortletConfig {
 }
 ```
 
+## Embedding a Dashboard
+
+A host that owns the time range in its own top bar can compose the dashboard pieces and tune them with `features`:
+
+```tsx
+import {
+  CubeProvider, DashboardProvider, DashboardFilterBar, DashboardGridSurface, DashboardModals
+} from 'drizzle-cube/client'
+
+<CubeProvider
+  apiOptions={{ apiUrl: '/api/cube' }}
+  features={{
+    showDebug: false,        // no "Debug chart configuration" button in edit mode (default: true)
+    dateRangeFilter: false,  // no "+ Date Range", date presets or date chips (default: true)
+    desktopMinWidth: 1024,   // container width from which the grid is unscaled and editable (default: 1200)
+    autoGranularity: true    // granularity follows the date range at query time (default: false)
+  }}
+>
+  <DashboardProvider
+    config={config}
+    editable
+    onSave={save}
+    // The window the server applies; auto granularity uses it when a query has no dateRange
+    dateRangeHint={{ from: range.from.toISOString(), to: range.to.toISOString() }}
+  >
+    <DashboardFilterBar />
+    <DashboardGridSurface />
+    <DashboardModals />
+  </DashboardProvider>
+</CubeProvider>
+```
+
+With `autoGranularity`, each time dimension that has a granularity gets one from the span of its range: up to 2 hours minute, 2 days hour, 60 days day, a year week, then month. The range is the query's own (including dashboard date filters), else `dateRangeHint`. The saved config is not changed, and `dateRangeHint` does not filter.
+
 ## Styling
 
 Components use Tailwind CSS classes. To customize:

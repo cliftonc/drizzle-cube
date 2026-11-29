@@ -10,6 +10,7 @@
 import type {
   CubeQuery,
   DashboardFilter,
+  DateRangeHint,
   DashboardFilterMapping,
   Filter,
   MultiQueryConfig,
@@ -27,6 +28,7 @@ import {
   applyUniversalTimeFilters,
   getTimeDimensionUniversalFilters
 } from '../../utils/filterUtils.js'
+import { applyAutoGranularity } from '../../utils/autoGranularity.js'
 
 export interface ParsedPortletQuery {
   queryObject: CubeQuery | null
@@ -85,6 +87,10 @@ export interface ParsePortletQueryParams {
   regularFilters?: DashboardFilter[]
   dashboardFilters?: DashboardFilter[]
   dashboardFilterMapping?: DashboardFilterMapping
+  /** Rewrite time-dimension granularities from the effective date range (features.autoGranularity) */
+  autoGranularity?: boolean
+  /** Range auto granularity uses when a query has none */
+  dateRangeHint?: DateRangeHint
 }
 
 /**
@@ -171,7 +177,10 @@ function applyFiltersToFunnel(
  * Returns a discriminated set of possible query shapes (only one non-null).
  */
 export function parsePortletQuery(params: ParsePortletQueryParams): ParsedPortletQuery {
-  const { query, shouldSkipQuery, regularFilters, dashboardFilters, dashboardFilterMapping } = params
+  const { query, shouldSkipQuery, regularFilters, dashboardFilters, dashboardFilterMapping, autoGranularity, dateRangeHint } = params
+  // Runs after the dashboard filters are merged, so their date range counts
+  const withGranularity = (q: CubeQuery): CubeQuery =>
+    autoGranularity ? applyAutoGranularity(q, dateRangeHint) : q
 
   // Skip query parsing for charts that don't need queries
   if (shouldSkipQuery) {
@@ -211,7 +220,7 @@ export function parsePortletQuery(params: ParsePortletQueryParams): ParsedPortle
     if (isMultiQueryConfig(parsed)) {
       const multiConfig: MultiQueryConfig = {
         ...parsed,
-        queries: parsed.queries.map(q => ({
+        queries: parsed.queries.map(q => withGranularity({
           ...q,
           filters: mergeDashboardAndPortletFilters(applicableFilters, q.filters),
           timeDimensions: applyUniversalTimeFilters(dashboardFilters, dashboardFilterMapping, q.timeDimensions)
@@ -230,11 +239,11 @@ export function parsePortletQuery(params: ParsePortletQueryParams): ParsedPortle
 
     return {
       ...EMPTY_RESULT,
-      queryObject: {
+      queryObject: withGranularity({
         ...parsed,
         filters: mergedFilters,
         timeDimensions: mergedTimeDimensions
-      }
+      })
     }
   } catch (e) {
     console.error('AnalyticsPortlet: Invalid query JSON:', e)

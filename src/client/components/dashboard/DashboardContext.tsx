@@ -36,6 +36,7 @@ import type {
   PortletGroup,
   FeaturesConfig,
   DashboardMeta,
+  DateRangeHint,
   PortletExpandPayload
 } from '../../types.js'
 import type { MaxAgeOptions } from '../../client/maxAge.js'
@@ -78,6 +79,12 @@ export interface DashboardProviderProps {
   onDashboardMetaChange?: (meta: { name: string; description?: string }) => Promise<void> | void
   /** Replaces the built-in Expand modal; features.portletExpand shows the button */
   onPortletExpand?: (payload: PortletExpandPayload) => void
+  /**
+   * The time window the host applies itself (e.g. on its server), as date-time
+   * strings. It does not filter: with features.autoGranularity on, portlets
+   * whose query has no date range pick their granularity from it.
+   */
+  dateRangeHint?: DateRangeHint
   children: ReactNode
 }
 
