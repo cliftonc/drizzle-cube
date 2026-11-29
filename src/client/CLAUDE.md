@@ -257,6 +257,12 @@ The AnalysisBuilder supports multiple analysis modes through a mode adapter patt
 
 Each adapter implements `ModeAdapter` from `adapters/modeAdapter.ts` with methods for initialization, persistence (`load`/`save`), validation, and chart defaults. Adapters are registered via `adapterRegistry`.
 
+## Dashboard Embedding Options
+
+A host that composes `DashboardProvider`, `DashboardFilterBar`, `DashboardGridSurface` and `DashboardModals` itself tunes the dashboard through `CubeProvider` `features` (types in `types.ts` `FeaturesConfig`):
+
+- `features.showDebug` (default `true`): `false` hides the "Debug chart configuration" button on dashboard cards in edit mode and in `PortletContainer`. Debug data is still collected (the XLSX export reads it).
+
 ## CSS Isolation
 
 All Tailwind utilities are prefixed with `dc:` to prevent conflicts in embedded contexts. Theme classes use `*-dc-*` pattern (e.g., `bg-dc-surface`, `text-dc-text`). In Tailwind v4, prefix comes first: `dc:hover:opacity-80` (not `hover:dc:opacity-80`). Configuration lives in `theme/variables.css`.

@@ -28,6 +28,8 @@ interface PortletCardHeaderProps {
   isEditMode: boolean
   isInSelectionMode: boolean
   debugData?: PortletDebugDataEntry
+  /** Shows the debug button in edit mode (features.showDebug, default true) */
+  showDebug?: boolean
   copyAvailable: boolean
   copySuccess: boolean
   /** Shows Download: a chart export is registered, or the XLSX export is available and the portlet has debug data */
@@ -106,7 +108,7 @@ function UnreachableDateFilterIndicator({ labels }: { labels: string[] }) {
 export default function PortletCardHeader(props: PortletCardHeaderProps) {
   const {
     portlet, className, headerStyle, restHeaderProps, headerOnClick,
-    editable, isEditMode, isInSelectionMode, debugData,
+    editable, isEditMode, isInSelectionMode, debugData, showDebug = true,
     copyAvailable, copySuccess, xlsExportAvailable, exportInProgress, showCacheBustIndicator,
     unreachableDateFilterLabels, icons, isFetching = false, freshness, refreshPause, onRefresh, onHoverRefreshChange, onCopyToClipboard, onExportXlsx,
     onOpenFilterConfig, onDuplicate, onEdit, onDelete, onExpand, actionOrder
@@ -264,7 +266,7 @@ export default function PortletCardHeader(props: PortletCardHeaderProps) {
         {unreachableDateFilterLabels && unreachableDateFilterLabels.length > 0 && (
           <UnreachableDateFilterIndicator labels={unreachableDateFilterLabels} />
         )}
-        {editable && isEditMode && debugData && (
+        {editable && isEditMode && showDebug && debugData && (
           <div {...STOP_HANDLERS}>
             <DebugModal
               chartConfig={debugData.chartConfig}

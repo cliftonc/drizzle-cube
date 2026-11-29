@@ -368,6 +368,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
           isEditMode={isEditMode}
           isInSelectionMode={isInSelectionMode}
           debugData={debugData}
+          showDebug={features.showDebug !== false}
           copyAvailable={copyAvailable}
           copySuccess={copySuccess}
           xlsExportAvailable={downloadAvailable}

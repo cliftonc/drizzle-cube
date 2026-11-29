@@ -1176,6 +1176,48 @@ describe('DashboardPortletCard', () => {
     })
   })
 
+  describe('debug button (features.showDebug)', () => {
+    const debugData: PortletDebugDataEntry = {
+      chartConfig: {},
+      displayConfig: {},
+      queryObject: { measures: ['Sales.total'] },
+      data: [{ 'Sales.total': 10 }],
+      chartType: 'bar'
+    }
+
+    function SeedDebugData() {
+      const setDebugData = useDashboardStore((state) => state.setDebugData)
+      React.useLayoutEffect(() => {
+        setDebugData('portlet-1', debugData)
+      }, [setDebugData])
+      return null
+    }
+
+    function renderInEditMode(features: FeaturesConfig) {
+      render(
+        <CubeFeaturesProvider features={features}>
+          <DashboardStoreProvider initialEditMode={true}>
+            <SeedDebugData />
+            <DashboardPortletCard {...createDefaultProps()} />
+          </DashboardStoreProvider>
+        </CubeFeaturesProvider>
+      )
+    }
+
+    it('should show the debug button in edit mode by default', async () => {
+      renderInEditMode({})
+
+      expect(await screen.findByTestId('debug-modal')).toBeInTheDocument()
+    })
+
+    it('should hide the debug button when features.showDebug is false', async () => {
+      renderInEditMode({ showDebug: false })
+
+      await screen.findByRole('heading', { name: 'Sales Overview' })
+      expect(screen.queryByTestId('debug-modal')).not.toBeInTheDocument()
+    })
+  })
+
   describe('a chart that loads its own data', () => {
     const staleDebugData: PortletDebugDataEntry = {
       chartConfig: {},

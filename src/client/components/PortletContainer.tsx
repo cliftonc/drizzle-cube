@@ -10,6 +10,7 @@ import type { PortletConfig } from '../types.js'
 import type { FlowChartData } from '../types/flow.js'
 import type { RetentionChartData } from '../types/retention.js'
 import { ensureAnalysisConfig } from '../utils/configMigration.js'
+import { useCubeFeatures } from '../providers/CubeFeaturesProvider.js'
 
 interface PortletContainerProps {
   portlet: PortletConfig
@@ -29,6 +30,8 @@ export default function PortletContainer({
   // Normalize portlet to ensure analysisConfig exists (on-the-fly migration)
   const normalizedPortlet = useMemo(() => ensureAnalysisConfig(portlet), [portlet])
   const { analysisConfig } = normalizedPortlet
+  const { features } = useCubeFeatures()
+  const showDebug = features.showDebug !== false
 
   // Extract rendering props from analysisConfig
   const chartModeConfig = analysisConfig.charts[analysisConfig.analysisType]
@@ -65,7 +68,7 @@ export default function PortletContainer({
         <div className="dc:flex dc:items-center dc:gap-2 dc:flex-1 dc:min-w-0">
           <h3 className="dc:font-semibold dc:text-sm dc:truncate text-dc-text">{portlet.title}</h3>
           {/* Debug button - right next to title */}
-          {debugData && (
+          {showDebug && debugData && (
             <DebugModal
               chartConfig={debugData.chartConfig}
               displayConfig={debugData.displayConfig}
