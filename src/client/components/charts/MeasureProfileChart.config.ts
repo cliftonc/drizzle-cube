@@ -1,3 +1,4 @@
+import { xAxisLabelsDisplayOption } from '../../charts/chartConfigHelpers.js'
 import type { ChartTypeConfig } from '../../charts/chartConfigs.js'
 
 /**
@@ -30,6 +31,7 @@ export const measureProfileChartConfig: ChartTypeConfig = {
     },
   ],
   displayOptionsConfig: [
+    xAxisLabelsDisplayOption,
     {
       key: 'showReferenceLineAtZero',
       label: 'chart.option.showReferenceLineAtZero.label',

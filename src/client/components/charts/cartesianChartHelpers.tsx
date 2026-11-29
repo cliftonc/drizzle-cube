@@ -2,6 +2,7 @@ import React from 'react'
 import { Line, Area } from 'recharts'
 import { formatTimeValue, getFieldGranularity, transformChartDataWithSeries } from '../../utils/chartUtils.js'
 import { CHART_COLORS } from '../../utils/chartConstants.js'
+import { createTimeAxisTickFormatter, type TimeAxisFormatOptions } from '../../utils/timeAxisFormatting.js'
 import {
   isComparisonData,
   getPeriodLabels,
@@ -121,18 +122,52 @@ function formatComparisonDate(
 /**
  * Build the comparison-mode X-axis tick formatter for time-series charts.
  * Returns undefined when not in comparison mode (no custom formatting).
+ *
+ * The axis value is the period day index; the row it names carries the current
+ * period's date. Rows are looked up by that value, not by the tick's position,
+ * which differs once recharts thins the ticks. With `compact` the date is
+ * drawn as a compact time tick.
  */
 export function makeComparisonTickFormatter(
   hasComparisonData: boolean,
   chartData: any[],
   queryObject: any,
-  xAxisField: string
+  xAxisField: string,
+  compact?: TimeAxisFormatOptions
 ): ((value: string | number, index: number) => string) | undefined {
   if (!hasComparisonData) return undefined
+  const rowsByDayIndex = new Map<number, any>()
+  chartData.forEach((row, i) => rowsByDayIndex.set(Number(row?.__periodDayIndex ?? i), row))
+  const timeTick = compact
+    ? createTimeAxisTickFormatter(chartData.map((row) => row?.__displayDate), {
+        granularity: getFieldGranularity(queryObject, xAxisField),
+        ...compact
+      })
+    : undefined
   return (value: string | number, index: number) => {
-    const row = chartData[index]
-    return formatComparisonDate(row?.__displayDate, queryObject, xAxisField, Number(value))
+    const displayDate = rowsByDayIndex.get(Number(value))?.__displayDate
+    if (timeTick && displayDate) return timeTick(displayDate, index)
+    return formatComparisonDate(displayDate, queryObject, xAxisField, Number(value))
   }
+}
+
+/**
+ * Compact tick formatter for a time-dimension X axis (`21:00`, `28 Nov`,
+ * `Nov 2026`...). Undefined when the axis is not a query time dimension or its
+ * values are not times, so category axes keep their labels. The full label
+ * stays on the row, so the tooltip still shows the whole timestamp.
+ */
+export function makeTimeAxisTickFormatter(
+  values: unknown[],
+  queryObject: any,
+  xAxisField: string | undefined,
+  options: Omit<TimeAxisFormatOptions, 'granularity'> = {}
+): ((value: string | number, index: number) => string) | undefined {
+  if (!xAxisField || !isTimeOrderedXAxis(queryObject, xAxisField)) return undefined
+  return createTimeAxisTickFormatter(values, {
+    ...options,
+    granularity: getFieldGranularity(queryObject, xAxisField)
+  })
 }
 
 /**

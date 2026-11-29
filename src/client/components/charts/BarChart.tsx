@@ -3,13 +3,13 @@ import { useTranslation } from '../../hooks/useTranslation.js'
 import { ComposedChart, XAxis, CartesianGrid } from 'recharts'
 import ChartContainer from './ChartContainer.js'
 import ChartTooltip from './ChartTooltip.js'
-import AngledXAxisTick from './AngledXAxisTick.js'
 import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStates.js'
 import { resolveChartAxisFields } from './chartAxisResolution.js'
 import {
   getDualAxisInfo,
   getYAxisChartMargins,
-  resolveAngledAxisHeight,
+  getCartesianXAxisProps,
+  getLegendPaddingTop,
   withTargetData,
   renderDualYAxes,
   renderChartTargetLines,
@@ -18,6 +18,7 @@ import {
 } from './chartScaffolding.js'
 import { resolveStackMode, filterEmptyRows, resolveBarColoringMode } from './BarChart.helpers.js'
 import { BarSeries } from './BarSeries.js'
+import { makeTimeAxisTickFormatter } from './cartesianChartHelpers.js'
 import { transformChartDataWithSeries } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
 import type { ChartProps } from '../../types.js'
@@ -32,7 +33,7 @@ const BarChart = React.memo(function BarChart({
   onDataPointClick,
   drillEnabled
 }: ChartProps) {
-  const { t } = useTranslation()
+  const { t, locale } = useTranslation()
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
@@ -129,6 +130,20 @@ const BarChart = React.memo(function BarChart({
     // Process target values and add to chart data
     const { spreadTargets, enhancedChartData } = withTargetData(chartData, displayConfig?.target)
 
+    // Compact time ticks (`21:00`, `28 Nov`); the tooltip keeps the full label.
+    const xAxisValues = enhancedChartData.map((row: any) => row?.name)
+    const timeTickFormatter = makeTimeAxisTickFormatter(xAxisValues, queryObject, xAxisField, {
+      locale,
+      formatQuarter: (quarter: number, year: string) => t('chart.axis.quarterTick', { quarter, year })
+    })
+    const xAxisProps = getCartesianXAxisProps({
+      values: xAxisValues,
+      tickFormatter: timeTickFormatter,
+      mode: displayConfig?.xAxisLabels,
+      isTimeAxis: timeTickFormatter !== undefined,
+      showAllLabels: showAllXLabels
+    })
+
     // Validate transformed data
     if (!chartData || chartData.length === 0) {
       return (
@@ -150,9 +165,11 @@ const BarChart = React.memo(function BarChart({
           <XAxis
             dataKey="name"
             type="category"
-            tick={<AngledXAxisTick />}
-            height={resolveAngledAxisHeight(enhancedChartData.map((row: any) => row?.name))}
-            interval={showAllXLabels ? 0 : undefined}
+            tick={xAxisProps.tick}
+            tickFormatter={xAxisProps.tickFormatter}
+            height={xAxisProps.height}
+            interval={xAxisProps.interval}
+            minTickGap={xAxisProps.minTickGap}
           />
           {renderDualYAxes(axisInfo, getFieldLabel, leftYAxisFormat, rightYAxisFormat, effectiveIsPercentStack)}
           {safeDisplayConfig.showTooltip && (
@@ -169,7 +186,7 @@ const BarChart = React.memo(function BarChart({
           {renderHoverLegend({
             show: showLegend,
             iconType: 'rect',
-            paddingTop: 25,
+            paddingTop: getLegendPaddingTop(xAxisProps.orientation, 25),
             onHover: setHoveredLegend,
             onLeave: () => setHoveredLegend(null)
           })}

@@ -221,6 +221,13 @@ export interface ThresholdBand {
   color: string
 }
 
+/**
+ * X-axis tick label orientation for Cartesian charts. `auto` draws horizontal
+ * labels when they are short (always for time axes, whose ticks are compact)
+ * and thins them so they never overlap; long category labels are angled.
+ */
+export type XAxisLabelMode = 'auto' | 'horizontal' | 'angled'
+
 export interface ChartDisplayConfig {
   showLegend?: boolean
   showGrid?: boolean
@@ -234,6 +241,7 @@ export interface ChartDisplayConfig {
   showSummary?: boolean // For Area/Line charts: show a per-series summary band above the plot
   showPoints?: boolean // For Area/Line charts: draw a marker at every data point (off is clearer on dense series)
   showAllXLabels?: boolean // Force all X-axis category labels to display (interval=0)
+  xAxisLabels?: XAxisLabelMode // X-axis label orientation: 'auto' (default) horizontal when labels fit, else angled
   hideHeader?: boolean // Hide portlet header in non-edit mode
   
   // Pie chart specific display options

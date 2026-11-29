@@ -4,7 +4,8 @@ import {
   targetDisplayOption,
   leftYAxisFormatDisplayOption,
   rightYAxisFormatDisplayOption,
-  fillMissingDatesDisplayOption
+  fillMissingDatesDisplayOption,
+  xAxisLabelsDisplayOption
 } from '../../charts/chartConfigHelpers.js'
 
 /**
@@ -46,6 +47,7 @@ export const barChartConfig: ChartTypeConfig = {
   ],
   displayOptions: ['showLegend', 'showGrid', 'showTooltip', 'showAllXLabels', 'hideHeader'],
   displayOptionsConfig: [
+    xAxisLabelsDisplayOption,
     stackTypeDisplayOption('chart.configText.how_to_stack_multiple_bar_series'),
     targetDisplayOption,
     fillMissingDatesDisplayOption,

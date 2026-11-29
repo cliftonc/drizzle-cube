@@ -107,6 +107,8 @@ src/client/
 │   │   ├── DataTable.tsx + .config.ts  Sortable data table
 │   │   ├── ChartContainer.tsx, ChartLegend.tsx, ChartTooltip.tsx  Shared wrappers
 │   │   ├── AngledXAxisTick.tsx, AxisFormatControls.tsx
+│   ├── chartScaffolding.tsx    Shared Cartesian setup: dual Y axes, X-axis orientation/height
+│   │                            (getCartesianXAxisProps: horizontal when labels fit, else angled)
 │   │   ├── MissingDependencyFallback.tsx
 │   │   └── index.ts
 │   │
@@ -212,6 +214,7 @@ src/client/
     ├── multiQueryUtils.ts, multiQueryValidation.ts  Multi-query helpers
     ├── pivotUtils.ts              Data pivot transformations
     ├── shareUtils.ts              URL sharing / compression
+    ├── timeAxisFormatting.ts      Compact time-axis ticks (21:00, 28 Nov, Nov 2026) by granularity + span
     └── (misc)                     measureIcons, periodUtils, syntaxHighlighting,
                                    targetUtils, thumbnail
 ```

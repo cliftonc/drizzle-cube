@@ -3,13 +3,13 @@ import { useTranslation } from '../../hooks/useTranslation.js'
 import { ComposedChart, XAxis, CartesianGrid } from 'recharts'
 import ChartContainer from './ChartContainer.js'
 import ChartTooltip from './ChartTooltip.js'
-import AngledXAxisTick from './AngledXAxisTick.js'
 import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStates.js'
 import { resolveChartAxisFields } from './chartAxisResolution.js'
 import {
   getDualAxisInfo,
   getYAxisChartMargins,
-  resolveAngledAxisHeight,
+  getCartesianXAxisProps,
+  getLegendPaddingTop,
   getPlotLeftOffset,
   withTargetData,
   renderDualYAxes,
@@ -22,6 +22,7 @@ import {
   computeSeriesSummaries,
   makeAxisResolver,
   isTimeOrderedXAxis,
+  makeTimeAxisTickFormatter,
   renderAreaGradientDefs,
   renderAreaSeries,
   resolveAreaStacking
@@ -41,7 +42,7 @@ const AreaChart = React.memo(function AreaChart({
   onDataPointClick,
   drillEnabled
 }: ChartProps) {
-  const { t } = useTranslation()
+  const { t, locale } = useTranslation()
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
   // Gradient ids must be unique per chart instance or two area portlets on one
   // dashboard steal each other's fills. useId() emits colons, which are not
@@ -133,6 +134,20 @@ const AreaChart = React.memo(function AreaChart({
     // Process target values and add to chart data
     const { spreadTargets, enhancedChartData } = withTargetData(chartData, displayConfig?.target)
 
+    // Compact time ticks (`21:00`, `28 Nov`); the tooltip keeps the full label.
+    const xAxisValues = enhancedChartData.map((row: any) => row?.name)
+    const timeTickFormatter = makeTimeAxisTickFormatter(xAxisValues, queryObject, xAxisField, {
+      locale,
+      formatQuarter: (quarter: number, year: string) => t('chart.axis.quarterTick', { quarter, year })
+    })
+    const xAxisProps = getCartesianXAxisProps({
+      values: xAxisValues,
+      tickFormatter: timeTickFormatter,
+      mode: displayConfig?.xAxisLabels,
+      isTimeAxis: timeTickFormatter !== undefined,
+      showAllLabels: showAllXLabels
+    })
+
     // Validate transformed data
     if (!chartData || chartData.length === 0) {
       return (
@@ -166,9 +181,11 @@ const AreaChart = React.memo(function AreaChart({
           <XAxis
             dataKey="name"
             type="category"
-            tick={<AngledXAxisTick />}
-            height={resolveAngledAxisHeight(enhancedChartData.map((row: any) => row?.name))}
-            interval={showAllXLabels ? 0 : undefined}
+            tick={xAxisProps.tick}
+            tickFormatter={xAxisProps.tickFormatter}
+            height={xAxisProps.height}
+            interval={xAxisProps.interval}
+            minTickGap={xAxisProps.minTickGap}
           />
           {renderDualYAxes(axisInfo, getFieldLabel, leftYAxisFormat, rightYAxisFormat, effectiveIsPercentStack)}
           {safeDisplayConfig.showTooltip && (
@@ -185,7 +202,7 @@ const AreaChart = React.memo(function AreaChart({
           {renderHoverLegend({
             show: showLegend,
             iconType: 'rect',
-            paddingTop: 10,
+            paddingTop: getLegendPaddingTop(xAxisProps.orientation, 10),
             onHover: setHoveredLegend,
             onLeave: () => setHoveredLegend(null)
           })}

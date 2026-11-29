@@ -3,7 +3,8 @@ import { useTranslation } from '../../hooks/useTranslation.js'
 import { ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Cell, LabelList, Legend } from 'recharts'
 import ChartContainer from './ChartContainer.js'
 import ChartTooltip from './ChartTooltip.js'
-import AngledXAxisTick from './AngledXAxisTick.js'
+import { getCartesianXAxisProps } from './chartScaffolding.js'
+import { makeTimeAxisTickFormatter } from './cartesianChartHelpers.js'
 import { CHART_MARGINS } from '../../utils/chartConstants.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
@@ -100,11 +101,12 @@ const WaterfallChart = React.memo(function WaterfallChart({
   data,
   chartConfig,
   displayConfig = {},
+  queryObject,
   height = '100%',
   onDataPointClick,
   drillEnabled,
 }: ChartProps) {
-  const { t } = useTranslation()
+  const { t, locale } = useTranslation()
   const getFieldLabel = useCubeFieldLabel()
 
   const showTotal = displayConfig?.showTotal ?? true
@@ -174,12 +176,33 @@ const WaterfallChart = React.memo(function WaterfallChart({
         </div>
       )
     }
+    // A time X axis gets compact ticks; the tooltip keeps the full label.
+    const xAxisValues = chartData.map((d) => d.label)
+    const timeTickFormatter = makeTimeAxisTickFormatter(xAxisValues, queryObject, xAxisField, {
+      locale,
+      formatQuarter: (quarter: number, year: string) => t('chart.axis.quarterTick', { quarter, year })
+    })
+    const xAxisProps = getCartesianXAxisProps({
+      values: xAxisValues,
+      tickFormatter: timeTickFormatter,
+      mode: displayConfig?.xAxisLabels,
+      isTimeAxis: timeTickFormatter !== undefined
+    })
+
     return (
       <div className="dc:relative dc:w-full" style={{ height }}>
         <ChartContainer height="100%">
           <ComposedChart data={chartData} margin={{ ...CHART_MARGINS, left: 40 }} accessibilityLayer={false}>
             <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
-            <XAxis dataKey="label" type="category" tick={<AngledXAxisTick />} height={60} />
+            <XAxis
+              dataKey="label"
+              type="category"
+              tick={xAxisProps.tick}
+              tickFormatter={xAxisProps.tickFormatter}
+              height={xAxisProps.height}
+              interval={xAxisProps.interval}
+              minTickGap={xAxisProps.minTickGap}
+            />
             <YAxis
               tick={{ fontSize: 12 }}
               tickFormatter={yAxisFormat ? (v) => formatAxisValue(v, yAxisFormat) : undefined}

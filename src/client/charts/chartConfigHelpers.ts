@@ -163,3 +163,20 @@ export function showPointsDisplayOption(defaultValue = true): DisplayOptionConfi
     description: 'chart.option.showPoints.description'
   }
 }
+
+/**
+ * X-axis label orientation for the Cartesian charts. `auto` keeps labels
+ * horizontal when they fit (always for time axes) and angles long ones.
+ */
+export const xAxisLabelsDisplayOption: DisplayOptionConfig = {
+  key: 'xAxisLabels',
+  label: 'chart.option.xAxisLabels.label',
+  type: 'buttonGroup',
+  defaultValue: 'auto',
+  options: [
+    { value: 'auto', label: 'chart.option.xAxisLabels.auto' },
+    { value: 'horizontal', label: 'chart.option.xAxisLabels.horizontal' },
+    { value: 'angled', label: 'chart.option.xAxisLabels.angled' }
+  ],
+  description: 'chart.option.xAxisLabels.description'
+}
