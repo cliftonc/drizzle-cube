@@ -16,6 +16,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DashboardFilterPanel from '../../../../src/client/components/DashboardFilterPanel'
+import { CubeFeaturesProvider } from '../../../../src/client/providers/CubeFeaturesProvider'
 import type { DashboardFilter, CubeMeta, DashboardConfig } from '../../../../src/client/types'
 
 // Mock the child components to isolate DashboardFilterPanel tests
@@ -739,6 +740,56 @@ describe('DashboardFilterPanel', () => {
   // ==========================================================================
   // Props Update Tests
   // ==========================================================================
+  describe('features.dateRangeFilter', () => {
+    const dateRangeFilter: DashboardFilter = {
+      id: 'date-range',
+      label: 'Date Range Filter',
+      isUniversalTime: true,
+      filter: { member: '__universal_time__', operator: 'inDateRange', values: ['last 30 days'] }
+    }
+
+    function renderWithFeature(dateRange: boolean | undefined, props: Partial<typeof defaultProps>) {
+      return render(
+        <CubeFeaturesProvider features={dateRange === undefined ? {} : { dateRangeFilter: dateRange }}>
+          <DashboardFilterPanel {...defaultProps} {...props} />
+        </CubeFeaturesProvider>
+      )
+    }
+
+    it('should list date-range filters by default', () => {
+      renderWithFeature(undefined, { isEditMode: true, dashboardFilters: [...sampleFilters, dateRangeFilter] })
+
+      expect(screen.getByTestId('filter-item-date-range')).toBeInTheDocument()
+    })
+
+    it('should leave date-range filters out of the edit list when off', () => {
+      renderWithFeature(false, { isEditMode: true, dashboardFilters: [...sampleFilters, dateRangeFilter] })
+
+      expect(screen.queryByTestId('filter-item-date-range')).not.toBeInTheDocument()
+      expect(screen.getByTestId('filter-item-filter-1')).toBeInTheDocument()
+    })
+
+    it('should keep date-range filters when another filter is removed while off', async () => {
+      const user = userEvent.setup()
+      const onFilterDefinitionsChange = vi.fn()
+      renderWithFeature(false, {
+        isEditMode: true,
+        dashboardFilters: [...sampleFilters, dateRangeFilter],
+        onFilterDefinitionsChange
+      })
+
+      await user.click(screen.getByTestId('remove-filter-1'))
+
+      expect(onFilterDefinitionsChange).toHaveBeenCalledWith([sampleFilters[1], dateRangeFilter])
+    })
+
+    it('should render nothing in view mode when the only filter is a date range and it is off', () => {
+      const { container } = renderWithFeature(false, { isEditMode: false, dashboardFilters: [dateRangeFilter] })
+
+      expect(container.firstChild).toBeNull()
+    })
+  })
+
   describe('Props Updates', () => {
     it('should update when dashboardFilters prop changes', () => {
       const { rerender } = render(<DashboardFilterPanel {...defaultProps} isEditMode={true} />)

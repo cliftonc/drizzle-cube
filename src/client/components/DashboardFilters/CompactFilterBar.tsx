@@ -22,6 +22,8 @@ interface CompactFilterBarProps {
   schema: CubeMeta | null
   isEditMode: boolean
   allowDateFilterCreation?: boolean
+  /** Shows the date controls (features.dateRangeFilter, default true) */
+  allowDateRange?: boolean
   onDashboardFiltersChange: (filters: DashboardFilter[], changedFilterId: string) => void
   onAddFilter?: () => void
   onEditFilter?: (filterId: string) => void
@@ -69,6 +71,7 @@ const CompactFilterBar: React.FC<CompactFilterBarProps> = ({
   schema,
   isEditMode,
   allowDateFilterCreation,
+  allowDateRange = true,
   onDashboardFiltersChange,
   onAddFilter,
   onEditFilter,
@@ -78,9 +81,10 @@ const CompactFilterBar: React.FC<CompactFilterBarProps> = ({
   const readOnlyDescriptionId = useId()
   const bar = useCompactFilterBar(dashboardFilters, onDashboardFiltersChange, allowDateFilterCreation)
   const isDesktop = useIsDesktop()
+  const showDateControls = allowDateRange && bar.showDateControls
 
-  // If no filters and not in edit mode, don't show anything
-  if (!isEditMode && dashboardFilters.length === 0) {
+  // Nothing to show outside edit mode: no filters, or only date filters with the date controls off
+  if (!isEditMode && (dashboardFilters.length === 0 || (!showDateControls && bar.nonDateFilters.length === 0))) {
     return null
   }
 
@@ -89,7 +93,7 @@ const CompactFilterBar: React.FC<CompactFilterBarProps> = ({
     readOnlyFilterIds,
     readOnlyDescriptionId,
     dateReadOnly: !!bar.dateControlFilter && readOnlyFilterIds.includes(bar.dateControlFilter.id),
-    showDateControls: bar.showDateControls,
+    showDateControls,
     isEditMode,
     onAddFilter,
     onEditFilter,

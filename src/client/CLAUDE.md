@@ -262,6 +262,7 @@ Each adapter implements `ModeAdapter` from `adapters/modeAdapter.ts` with method
 A host that composes `DashboardProvider`, `DashboardFilterBar`, `DashboardGridSurface` and `DashboardModals` itself tunes the dashboard through `CubeProvider` `features` (types in `types.ts` `FeaturesConfig`):
 
 - `features.showDebug` (default `true`): `false` hides the "Debug chart configuration" button on dashboard cards in edit mode and in `PortletContainer`. Debug data is still collected (the XLSX export reads it).
+- `features.dateRangeFilter` (default `true`): `false` takes date-range (universal time) filters out of the filter UI: no "+ Date Range" in edit mode, no date presets/Custom/XTD in the bar, no chips for saved ones (`DashboardFilterPanel` filters them out, `EditModeFilterList` and `CompactFilterBar` take `allowDateRange`). Saved date-range filters still apply to queries and are kept when other filters change; remove them from the config if the host owns the time range.
 
 ## CSS Isolation
 

@@ -676,6 +676,37 @@ describe('CompactFilterBar', () => {
     })
   })
 
+  describe('date controls off (allowDateRange={false})', () => {
+    it('should not show date controls in edit mode', () => {
+      const props = createDefaultProps()
+      props.isEditMode = true
+
+      render(<CompactFilterBar {...props} allowDateRange={false} />)
+
+      expect(screen.queryByTestId('date-preset-chips')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'XTD' })).not.toBeInTheDocument()
+    })
+
+    it('should render nothing in view mode when the only filter is a date range', () => {
+      const props = createDefaultProps()
+      props.dashboardFilters = [createUniversalTimeFilter('last 7 days')]
+
+      const { container } = render(<CompactFilterBar {...props} allowDateRange={false} />)
+
+      expect(container.firstChild).toBeNull()
+    })
+
+    it('should still show the other filters', () => {
+      const props = createDefaultProps()
+      props.dashboardFilters = [createUniversalTimeFilter('last 7 days'), createRegularFilter('status', 'Status')]
+
+      render(<CompactFilterBar {...props} allowDateRange={false} />)
+
+      expect(screen.getAllByTestId('filter-chip-status').length).toBeGreaterThan(0)
+      expect(screen.queryByTestId('date-preset-chips')).not.toBeInTheDocument()
+    })
+  })
+
   describe('component structure', () => {
     it('should render filter bar container', () => {
       const props = createDefaultProps()

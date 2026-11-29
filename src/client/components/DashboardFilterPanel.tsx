@@ -15,6 +15,7 @@ import React, { useState, useCallback } from 'react'
 import FilterEditModal from './DashboardFilters/FilterEditModal.js'
 import EditModeFilterList from './DashboardFilters/EditModeFilterList.js'
 import CompactFilterBar from './DashboardFilters/CompactFilterBar.js'
+import { useCubeFeatures } from '../providers/CubeFeaturesProvider.js'
 import type { DashboardFilter, CubeMeta, DashboardConfig } from '../types.js'
 import type { MetaResponse } from '../shared/types.js'
 
@@ -48,6 +49,14 @@ const DashboardFilterPanel: React.FC<DashboardFilterPanelProps> = ({
 
   // Filters can only be managed while editing an editable dashboard.
   const showEditMode = editable && isEditMode
+
+  // features.dateRangeFilter: false takes date-range (universal time) filters
+  // out of the UI. Edits still go through the full list, so they keep them.
+  const { features } = useCubeFeatures()
+  const allowDateRange = features.dateRangeFilter !== false
+  const visibleFilters = allowDateRange
+    ? dashboardFilters
+    : dashboardFilters.filter(df => !df.isUniversalTime)
 
   // Leaving edit mode closes the editor, so re-entering does not reopen it.
   if (!showEditMode && editingFilter) {
@@ -184,7 +193,7 @@ const DashboardFilterPanel: React.FC<DashboardFilterPanelProps> = ({
   }, [])
 
   // Hide if no filters exist and not in edit mode (nothing to show)
-  if (!showEditMode && dashboardFilters.length === 0) {
+  if (!showEditMode && visibleFilters.length === 0) {
     return null
   }
 
@@ -201,7 +210,8 @@ const DashboardFilterPanel: React.FC<DashboardFilterPanelProps> = ({
           }}
         >
           <EditModeFilterList
-            dashboardFilters={dashboardFilters}
+            dashboardFilters={visibleFilters}
+            allowDateRange={allowDateRange}
             onAddFilter={handleAddFilter}
             onAddTimeFilter={handleAddTimeFilter}
             onEditFilter={handleEditFilter}
@@ -219,6 +229,7 @@ const DashboardFilterPanel: React.FC<DashboardFilterPanelProps> = ({
           isEditMode={false}
           onDashboardFiltersChange={onDashboardFiltersChange}
           allowDateFilterCreation={false}
+          allowDateRange={allowDateRange}
         />
       )}
 

@@ -277,6 +277,13 @@ describe('EditModeFilterList', () => {
       expect(screen.queryByTitle('Add date range filter (applies to all time dimensions)')).not.toBeInTheDocument()
     })
 
+    it('should not offer a date range when allowDateRange is false', () => {
+      render(<EditModeFilterList {...defaultProps} allowDateRange={false} />)
+
+      expect(screen.queryByTitle('Add date range filter (applies to all time dimensions)')).not.toBeInTheDocument()
+      expect(screen.getAllByText('Filter').length).toBeGreaterThan(0)
+    })
+
     it('should show date range button title tooltip', () => {
       render(<EditModeFilterList {...defaultProps} />)
 
