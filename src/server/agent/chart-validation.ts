@@ -139,8 +139,13 @@ export function validateChartConfig(
     validateBarXAxis(chartConfig, query, errors)
   }
 
-  // series must not duplicate xAxis (causes sparse, broken-looking charts)
-  validateSeriesNotDuplicatingXAxis(chartConfig, errors)
+  // series must not duplicate xAxis (causes sparse, broken-looking charts).
+  // A host chart type defines what its zones mean, for example a pivot table
+  // that pivots a column it also shows, so the check applies only to the
+  // built-in charts.
+  if (!hostConfigs?.[chartType]) {
+    validateSeriesNotDuplicatingXAxis(chartConfig, errors)
+  }
 
   return { isValid: errors.length === 0, errors }
 }
@@ -248,8 +253,10 @@ function inferArrayField(
   // field the agent put in series and then failing its own duplicate check —
   // and stops heatmap getting one dimension on both axes, or scatter one
   // measure on both.
+  // A field that is both a dimension and a time dimension is one result
+  // column, so it is listed one time, in first-seen order.
   const used = collectAssignedFields(result, zone.key)
-  const filtered = candidates.filter(f => !used.has(f))
+  const filtered = [...new Set(candidates)].filter(f => !used.has(f))
   if (filtered.length === 0) return
 
   const max = zone.maxItems ?? Infinity
