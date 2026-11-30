@@ -259,6 +259,19 @@ export interface ChartTypeConfig {
    * keep that chart's config.
    */
   buildChartConfig?: (context: ChartConfigBuildContext) => ChartAxisConfig
+
+  /**
+   * The drop zone that gets each field the user adds to the query while this
+   * chart type is selected, as the built-in tables do with their columns.
+   * The builder adds a field only when it is new in the query, when no drop
+   * zone of the chart holds it, and when this drop zone already holds a
+   * field. An empty drop zone keeps its meaning, for example a table that
+   * shows every selected field when no column is set. A chart config that
+   * changes together with the query, for example when the user cancels a
+   * generated query, stays as it is. Omit it to leave added fields
+   * unassigned.
+   */
+  addedFieldsDropZone?: string
 }
 
 /**

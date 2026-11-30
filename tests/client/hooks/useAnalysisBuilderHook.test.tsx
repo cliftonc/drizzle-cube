@@ -1080,6 +1080,130 @@ describe('useAnalysisBuilder', () => {
   // ==========================================================================
   // Funnel Mode Tests
   // ==========================================================================
+  describe('Added fields with a custom chart (addedFieldsDropZone)', () => {
+    const dropZones = [
+      { key: 'xAxis', label: 'Columns' },
+      { key: 'series', label: 'Pivot' },
+    ]
+
+    async function renderChart(chartConfig: ChartAxisConfig, addedFieldsDropZone?: string) {
+      chartPluginRegistry.register({
+        type: 'columnsChart',
+        label: 'Columns chart',
+        config: { dropZones, addedFieldsDropZone },
+        component: () => null,
+      })
+
+      const hook = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        hook.result.current.actions.addMetric('Employees.count')
+        hook.result.current.actions.addBreakdown('Employees.department', false)
+      })
+      await waitFor(() => {
+        expect(hook.result.current.chartConfig).toEqual({
+          xAxis: ['Employees.department'],
+          yAxis: ['Employees.count'],
+          series: [],
+        })
+      })
+
+      act(() => {
+        hook.result.current.actions.setChartType('columnsChart')
+      })
+      act(() => {
+        hook.result.current.actions.setChartConfig(chartConfig)
+      })
+
+      return hook
+    }
+
+    afterEach(() => {
+      for (const type of chartPluginRegistry.getCustomTypes()) {
+        chartPluginRegistry.unregister(type)
+      }
+    })
+
+    it('appends a field that the user adds to the query to the drop zone', async () => {
+      const { result } = await renderChart({ xAxis: ['Employees.department', 'Employees.count'] }, 'xAxis')
+
+      act(() => {
+        result.current.actions.addBreakdown('Employees.name', false)
+      })
+
+      expect(result.current.chartConfig).toEqual({
+        xAxis: ['Employees.department', 'Employees.count', 'Employees.name'],
+      })
+    })
+
+    it('keeps out of the drop zone a field that the query already held', async () => {
+      const { result } = await renderChart({ xAxis: ['Employees.department'] }, 'xAxis')
+
+      act(() => {
+        result.current.actions.addBreakdown('Employees.name', false)
+      })
+
+      expect(result.current.chartConfig).toEqual({
+        xAxis: ['Employees.department', 'Employees.name'],
+      })
+    })
+
+    it('does not add a field that another drop zone of the chart holds', async () => {
+      const { result } = await renderChart(
+        { xAxis: ['Employees.count'], series: ['Employees.name'] },
+        'xAxis'
+      )
+
+      act(() => {
+        result.current.actions.addBreakdown('Employees.name', false)
+      })
+
+      expect(result.current.chartConfig).toEqual({
+        xAxis: ['Employees.count'],
+        series: ['Employees.name'],
+      })
+    })
+
+    it('leaves an empty drop zone empty', async () => {
+      const { result } = await renderChart(
+        { series: ['Employees.department'], yAxis: ['Employees.count'] },
+        'xAxis'
+      )
+
+      act(() => {
+        result.current.actions.addBreakdown('Employees.name', false)
+      })
+
+      expect(result.current.chartConfig).toEqual({
+        series: ['Employees.department'],
+        yAxis: ['Employees.count'],
+      })
+    })
+
+    it('keeps a chart config that changes together with the query', async () => {
+      const { result } = await renderChart({ xAxis: ['Employees.department'] }, 'xAxis')
+
+      act(() => {
+        result.current.actions.addBreakdown('Employees.name', false)
+        result.current.actions.setChartConfig({ xAxis: ['Employees.count'] })
+      })
+
+      expect(result.current.chartConfig).toEqual({ xAxis: ['Employees.count'] })
+    })
+
+    it('leaves an added field unassigned for a chart without addedFieldsDropZone', async () => {
+      const { result } = await renderChart({ xAxis: ['Employees.department'] })
+
+      act(() => {
+        result.current.actions.addBreakdown('Employees.name', false)
+      })
+
+      expect(result.current.chartConfig).toEqual({ xAxis: ['Employees.department'] })
+    })
+  })
+
   describe('Funnel Mode', () => {
     it('analysisType should default to query', () => {
       const { result } = renderHook(() => useAnalysisBuilder(), {
