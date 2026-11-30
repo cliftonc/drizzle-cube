@@ -145,6 +145,7 @@ export function PortletChartView(props: PortletChartViewProps) {
               onViewStateChange={onViewStateChange}
               onExportReady={onExportReady}
               refreshId={refreshId}
+              title={title}
             />
           </div>
         </div>

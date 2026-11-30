@@ -925,6 +925,13 @@ export interface ChartProps {
    * whose config sets `fetchesOwnData`.
    */
   refreshId?: string | null
+  /**
+   * The title of the portlet that shows the chart. The dashboard portlet sends
+   * it. A chart with its own export control can name its file with
+   * `portletXlsxFilename(title)`, as the Download action of the card does.
+   * Absent in the AnalysisBuilder preview.
+   */
+  title?: string
 }
 
 /**

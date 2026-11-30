@@ -44,6 +44,8 @@ export interface PortletChartProps {
   onExportReady?: (handler: ChartExportHandler | null) => void
   /** The id of the latest portlet Refresh (`ChartProps.refreshId`) */
   refreshId?: string | null
+  /** The title of the portlet (`ChartProps.title`) */
+  title?: string
 }
 
 /**
@@ -99,7 +101,8 @@ export function PortletChart(props: PortletChartProps) {
     initialViewState,
     onViewStateChange,
     onExportReady,
-    refreshId
+    refreshId,
+    title
   } = props
 
   try {
@@ -147,6 +150,7 @@ export function PortletChart(props: PortletChartProps) {
         onViewStateChange={onViewStateChange}
         onExportReady={onExportReady}
         refreshId={refreshId}
+        title={title}
         fallback={
           <div
             className="dc:flex dc:items-center dc:justify-center dc:w-full"
