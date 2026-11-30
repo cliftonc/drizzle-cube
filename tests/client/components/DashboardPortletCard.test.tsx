@@ -1003,7 +1003,15 @@ describe('DashboardPortletCard', () => {
       xlsExport?: boolean
       withDebugData?: boolean
       variant?: 'standalone' | 'groupChild'
+      hideHeader?: boolean
+      editMode?: boolean
     } = {}) {
+      const props = createDefaultProps()
+      if (options.hideHeader) {
+        const analysisConfig = createMockAnalysisConfig()
+        analysisConfig.charts.query!.displayConfig = { hideHeader: true }
+        props.portlet = createMockPortlet({ analysisConfig })
+      }
       let updateFeatures: (features: Partial<FeaturesConfig>) => void = () => {}
       function ReadUpdateFeatures() {
         updateFeatures = useCubeFeatures().updateFeatures
@@ -1012,9 +1020,9 @@ describe('DashboardPortletCard', () => {
       render(
         <CubeFeaturesProvider features={{ xlsExport: { enabled: options.xlsExport ?? true } }}>
           <ReadUpdateFeatures />
-          <DashboardStoreProvider>
+          <DashboardStoreProvider initialEditMode={options.editMode ?? false}>
             {options.withDebugData && <SeedDebugData />}
-            <DashboardPortletCard {...createDefaultProps()} variant={options.variant} />
+            <DashboardPortletCard {...props} variant={options.variant} />
           </DashboardStoreProvider>
         </CubeFeaturesProvider>
       )
@@ -1172,6 +1180,32 @@ describe('DashboardPortletCard', () => {
     it('should show Download in the hover strip of a grouped card when the chart registers an export', async () => {
       const user = userEvent.setup()
       renderCard({ variant: 'groupChild' })
+
+      await user.click(screen.getByRole('button', { name: 'Register chart export' }))
+      await user.click(screen.getByTitle(DOWNLOAD))
+
+      expect(chartExportMock.handler).toHaveBeenCalledTimes(1)
+    })
+
+    it('should not pass onExportReady to the chart of a card that hides its header in view mode', () => {
+      renderCard({ hideHeader: true })
+
+      expect(screen.getByTestId('analytics-portlet')).toHaveAttribute('data-export-ready', 'unset')
+    })
+
+    it('should call the chart export from the header Download of a card that hides its header, in edit mode', async () => {
+      const user = userEvent.setup()
+      renderCard({ hideHeader: true, editMode: true })
+
+      await user.click(screen.getByRole('button', { name: 'Register chart export' }))
+      await user.click(screen.getByTitle(DOWNLOAD))
+
+      expect(chartExportMock.handler).toHaveBeenCalledTimes(1)
+    })
+
+    it('should call the chart export from the hover strip of a grouped card that hides its header', async () => {
+      const user = userEvent.setup()
+      renderCard({ hideHeader: true, variant: 'groupChild' })
 
       await user.click(screen.getByRole('button', { name: 'Register chart export' }))
       await user.click(screen.getByTitle(DOWNLOAD))
