@@ -1080,6 +1080,120 @@ describe('useAnalysisBuilder', () => {
   // ==========================================================================
   // Funnel Mode Tests
   // ==========================================================================
+  describe('Funnel Mode', () => {
+    it('analysisType should default to query', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      expect(result.current.analysisType).toBe('query')
+    })
+
+    it('actions.setAnalysisType(funnel) should switch to funnel', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.setAnalysisType('funnel')
+      })
+
+      expect(result.current.analysisType).toBe('funnel')
+    })
+
+    it('funnelSteps should be empty array by default', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      expect(result.current.funnelSteps).toEqual([])
+    })
+
+    it('actions.addFunnelStep() should add step', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.setAnalysisType('funnel')
+        result.current.actions.addFunnelStep()
+      })
+
+      expect(result.current.funnelSteps.length).toBe(1)
+    })
+
+    it('actions.removeFunnelStep() should remove by index', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.setAnalysisType('funnel')
+        result.current.actions.addFunnelStep()
+        result.current.actions.addFunnelStep()
+      })
+
+      expect(result.current.funnelSteps.length).toBe(2)
+
+      act(() => {
+        result.current.actions.removeFunnelStep(0)
+      })
+
+      expect(result.current.funnelSteps.length).toBe(1)
+    })
+
+    it('actions.updateFunnelStep() should update step', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.setAnalysisType('funnel')
+        result.current.actions.addFunnelStep()
+      })
+
+      act(() => {
+        result.current.actions.updateFunnelStep(0, { name: 'Step 1' })
+      })
+
+      expect(result.current.funnelSteps[0].name).toBe('Step 1')
+    })
+
+    it('actions.setFunnelCube() should set cube', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.setAnalysisType('funnel')
+        result.current.actions.setFunnelCube('Events')
+      })
+
+      expect(result.current.funnelCube).toBe('Events')
+    })
+
+    it('actions.setFunnelTimeDimension() should set time dimension', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.setAnalysisType('funnel')
+        result.current.actions.setFunnelTimeDimension('Events.timestamp')
+      })
+
+      expect(result.current.funnelTimeDimension).toBe('Events.timestamp')
+    })
+
+    it('isFunnelModeEnabled should be false when not configured', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      expect(result.current.isFunnelModeEnabled).toBe(false)
+    })
+  })
+
   describe('Added fields with a custom chart (addedFieldsDropZone)', () => {
     const dropZones = [
       { key: 'xAxis', label: 'Columns' },
@@ -1201,120 +1315,6 @@ describe('useAnalysisBuilder', () => {
       })
 
       expect(result.current.chartConfig).toEqual({ xAxis: ['Employees.department'] })
-    })
-  })
-
-  describe('Funnel Mode', () => {
-    it('analysisType should default to query', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      expect(result.current.analysisType).toBe('query')
-    })
-
-    it('actions.setAnalysisType(funnel) should switch to funnel', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      act(() => {
-        result.current.actions.setAnalysisType('funnel')
-      })
-
-      expect(result.current.analysisType).toBe('funnel')
-    })
-
-    it('funnelSteps should be empty array by default', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      expect(result.current.funnelSteps).toEqual([])
-    })
-
-    it('actions.addFunnelStep() should add step', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      act(() => {
-        result.current.actions.setAnalysisType('funnel')
-        result.current.actions.addFunnelStep()
-      })
-
-      expect(result.current.funnelSteps.length).toBe(1)
-    })
-
-    it('actions.removeFunnelStep() should remove by index', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      act(() => {
-        result.current.actions.setAnalysisType('funnel')
-        result.current.actions.addFunnelStep()
-        result.current.actions.addFunnelStep()
-      })
-
-      expect(result.current.funnelSteps.length).toBe(2)
-
-      act(() => {
-        result.current.actions.removeFunnelStep(0)
-      })
-
-      expect(result.current.funnelSteps.length).toBe(1)
-    })
-
-    it('actions.updateFunnelStep() should update step', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      act(() => {
-        result.current.actions.setAnalysisType('funnel')
-        result.current.actions.addFunnelStep()
-      })
-
-      act(() => {
-        result.current.actions.updateFunnelStep(0, { name: 'Step 1' })
-      })
-
-      expect(result.current.funnelSteps[0].name).toBe('Step 1')
-    })
-
-    it('actions.setFunnelCube() should set cube', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      act(() => {
-        result.current.actions.setAnalysisType('funnel')
-        result.current.actions.setFunnelCube('Events')
-      })
-
-      expect(result.current.funnelCube).toBe('Events')
-    })
-
-    it('actions.setFunnelTimeDimension() should set time dimension', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      act(() => {
-        result.current.actions.setAnalysisType('funnel')
-        result.current.actions.setFunnelTimeDimension('Events.timestamp')
-      })
-
-      expect(result.current.funnelTimeDimension).toBe('Events.timestamp')
-    })
-
-    it('isFunnelModeEnabled should be false when not configured', () => {
-      const { result } = renderHook(() => useAnalysisBuilder(), {
-        wrapper: createWrapper(),
-      })
-
-      expect(result.current.isFunnelModeEnabled).toBe(false)
     })
   })
 
