@@ -121,7 +121,7 @@ export function validateQueryAgainstCubes(
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
     validateSpecialMode(activeModes[0], query, cubes, errors)
-    for (const member of analysisConfigMembers(query)) {
+    for (const member of analysisConfigMembers(query[activeModes[0]])) {
       if (member.split('.').length > 2) errors.push('server.validation.query.memberPathTooLong', { member })
     }
     if (Array.isArray(query.filters) && query.filters.length > 0) {
@@ -239,8 +239,7 @@ function singleCubeOf(query: SemanticQuery): string | null {
  * The members an analysis configuration names outside its filters: binding
  * keys, time and event dimensions and breakdowns, as members or mappings.
  */
-function analysisConfigMembers(query: SemanticQuery): string[] {
-  const config = query.funnel ?? query.flow ?? query.retention
+function analysisConfigMembers(config: SemanticQuery['funnel' | 'flow' | 'retention']): string[] {
   if (!config) return []
   const members = (value: unknown): string[] => {
     if (typeof value === 'string') return [value]
