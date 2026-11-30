@@ -32,7 +32,8 @@ describe('Filters on a number dimension defined by an SQL expression, with strin
       dimensions: {
         ...base.dimensions,
         idPlusZero: { name: 'idPlusZero', type: 'number', sql: sql`${employees.id} + 0` },
-        idPlusTwoToThe60: { name: 'idPlusTwoToThe60', type: 'number', sql: sql`${employees.id} + 1152921504606846976` }
+        idPlusTwoToThe60: { name: 'idPlusTwoToThe60', type: 'number', sql: sql`${employees.id} + 1152921504606846976` },
+        exactDecimal: { name: 'exactDecimal', type: 'number', sql: sql`CAST(0.100000000000000001 AS DECIMAL(30, 18))` }
       }
     })
     all = await ids([])
@@ -63,6 +64,10 @@ describe('Filters on a number dimension defined by an SQL expression, with strin
   it.each(cases)('should compare %s exactly on an expression beyond 2^53', async (operator, values, expected) => {
     const filter: Filter = { member: 'Employees.idPlusTwoToThe60', operator, values: values(low, high).map(n => (OFFSET + BigInt(n)).toString()) }
     expect(await ids([filter])).toEqual(expected(all, low, high))
+  })
+
+  it('should keep the digits of a decimal string beyond a double', async () => {
+    expect(await ids([{ member: 'Employees.exactDecimal', operator: 'equals', values: ['0.100000000000000001'] }])).toEqual(all)
   })
 
   it('should compare a string threshold on a count measure by number', async () => {
