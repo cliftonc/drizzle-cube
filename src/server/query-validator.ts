@@ -833,6 +833,8 @@ function validateFilterOperatorAndValues(filter: FilterCondition, errors: Valida
   if (expectedCount === 0 || expectedCount === 'dateRange') return
 
   const values: unknown[] = Array.isArray(filter.values) ? Array.from(filter.values) : []
+  // An explicit empty equals list matches no row, as the SQL builder builds it.
+  if (values.length === 0 && operator === 'equals' && Array.isArray(filter.values)) return
   if (values.length === 0) {
     errors.push('server.validation.query.filterValuesRequired', { member, operator })
     return

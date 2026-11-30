@@ -492,13 +492,16 @@ describe('Comprehensive Filter Operations', () => {
   })
 
   describe('Edge Cases and Error Handling', () => {
-    it('should reject empty filter values', async () => {
+    it('should match no row with an empty equals list', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filter('Employees.name', 'equals', [])
         .build()
 
-      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.name')
+      const result = await testExecutor.executeQuery(query)
+
+      expect(result.data).toHaveLength(1)
+      expect(Number(result.data[0]['Employees.count'])).toBe(0)
     })
 
     it('should handle non-existent filter values', async () => {

@@ -633,8 +633,9 @@ describe('Silent query drops', () => {
       expect(covered.sort()).toEqual([...SUPPORTED_FILTER_OPERATORS].sort())
     })
 
-    it('rejects every value operator given an empty or missing values list', () => {
-      for (const filter of [...valueFilters([]), ...valueFilters(undefined)]) {
+    it('rejects every value operator given an empty or missing values list, but an empty equals list', () => {
+      const empty = valueFilters([]).filter(filter => filter.operator !== 'equals')
+      for (const filter of [...empty, ...valueFilters(undefined)]) {
         const label = JSON.stringify(filter)
         const { isValid, message } = rejection(filter)
         expect(isValid, label).toBe(false)

@@ -39,8 +39,8 @@ type Refused = [label: string, query: SemanticQuery, reasons: QueryValidationRea
 
 const REFUSED: Refused[] = [
   ['a filter with no values',
-    filtered({ member: 'Employees.name', operator: 'equals', values: [] }),
-    [{ code: query('filterValuesRequired'), members: ['Employees.name'], operator: 'equals' }]],
+    filtered({ member: 'Employees.name', operator: 'in', values: [] }),
+    [{ code: query('filterValuesRequired'), members: ['Employees.name'], operator: 'in' }]],
   ['a value the SQL layer does not compare against',
     filtered({ member: 'Employees.name', operator: 'in', values: [SENT_VALUE, ''] }),
     [{ code: query('filterValueNotComparable'), members: ['Employees.name'], operator: 'in' }]],
@@ -209,7 +209,7 @@ describe('Query validation reasons', () => {
 
   it('should report several errors in the order of their messages', () => {
     const { errors, reasons } = validateQueryAgainstCubes(cubes, filtered(
-      { member: 'Employees.name', operator: 'equals', values: [] },
+      { member: 'Employees.name', operator: 'in', values: [] },
       { member: 'Employees.salary', operator: 'gt', values: [1, 2] }
     ))
 
@@ -230,7 +230,7 @@ describe('Query validation reasons', () => {
   it('should leave issues to unknown members', () => {
     const { issues } = validateQueryAgainstCubes(cubes, {
       measures: ['Employees.nope'],
-      filters: [{ member: 'Employees.name', operator: 'equals', values: [] }]
+      filters: [{ member: 'Employees.name', operator: 'in', values: [] }]
     })
 
     expect(issues.map(issue => [issue.source, issue.member])).toEqual([['measure', 'Employees.nope']])
@@ -264,11 +264,11 @@ describe('Query validation reasons', () => {
     ['generateSQL', refused => executor.generateSQL(cubes.get('Employees')!, refused, testSecurityContexts.org1)],
     ['generateMultiCubeSQL', refused => executor.generateMultiCubeSQL(cubes, refused, testSecurityContexts.org1)]
   ])('should carry the reasons on the error %s throws', async (_label, run) => {
-    const refused = filtered({ member: 'Employees.name', operator: 'equals', values: [] })
+    const refused = filtered({ member: 'Employees.name', operator: 'in', values: [] })
 
     await expect(run(refused)).rejects.toMatchObject({
       name: 'QueryValidationError',
-      reasons: [{ code: query('filterValuesRequired'), members: ['Employees.name'], operator: 'equals' }]
+      reasons: [{ code: query('filterValuesRequired'), members: ['Employees.name'], operator: 'in' }]
     })
   })
 })
