@@ -387,7 +387,7 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
    * @param wrap - builds the LIKE pattern from the escaped value
    */
   private literalMatch(fieldExpr: AnyColumn | SQL, value: string, wrap: (escaped: string) => string, negated: boolean): SQL {
-    const escaped = value.replace(/[!%_]/g, char => `!${char}`)
+    const escaped = String(value).replace(/[!%_]/g, char => `!${char}`)
     return sql`${this.caseInsensitiveLike(fieldExpr, wrap(escaped), negated)} ESCAPE '!'`
   }
 

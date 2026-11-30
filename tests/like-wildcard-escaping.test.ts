@@ -11,7 +11,7 @@ describe('String filters match % _ and ! literally', () => {
   let close: () => void
   let allDepartments: number
 
-  const departmentCount = async (operator?: FilterOperator, value?: string): Promise<number> => {
+  const departmentCount = async (operator?: FilterOperator, value?: string | number): Promise<number> => {
     const builder = TestQueryBuilder.create().measures(['Departments.count'])
     const query = operator && value !== undefined
       ? builder.filters([{ member: 'Departments.name', operator, values: [value] }]).build()
@@ -60,4 +60,10 @@ describe('String filters match % _ and ! literally', () => {
   it('should keep ilike patterns as wildcards', async () => {
     expect(await departmentCount('ilike', 'r_d')).toBe(1)
   })
+
+  it.each<FilterOperator>(['contains', 'notContains', 'startsWith', 'notStartsWith', 'endsWith', 'notEndsWith'])(
+    'should match a number value as its text with %s', async (operator) => {
+      expect(await departmentCount(operator, 1)).toBe(await departmentCount(operator, '1'))
+    }
+  )
 })
