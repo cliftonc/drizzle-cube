@@ -1,0 +1,226 @@
+import { describe, expect, it } from 'vitest'
+import Database from 'better-sqlite3'
+import { eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { SemanticLayerCompiler } from '../src/server/compiler'
+import { defineCube } from '../src/server/cube-utils'
+import type { Cube, Filter } from '../src/server/types'
+
+const customers = sqliteTable('customers', { id: integer('id').primaryKey(), name: text('name').notNull() })
+const invoices = sqliteTable('invoices', { id: integer('id').primaryKey(), customerId: integer('customer_id').notNull() })
+const orders = sqliteTable('orders', { id: integer('id').primaryKey(), customerId: integer('customer_id').notNull(), status: text('status').notNull() })
+const checks = sqliteTable('checks', { id: integer('id').primaryKey(), orderId: integer('order_id').notNull(), result: text('result').notNull() })
+const allocations = sqliteTable('allocations', {
+  id: integer('id').primaryKey(),
+  invoiceId: integer('invoice_id').notNull(),
+  orderId: integer('order_id').notNull(),
+  customerId: integer('customer_id').notNull(),
+  kind: text('kind').notNull()
+})
+
+/**
+ * One customer with two invoices and three orders, two of them shipped. Invoice 1 is
+ * assigned to a shipped order and invoice 2 to the open one. Invoices names its route to Orders through
+ * Allocations; Orders also belongs to the customer. With `customerKeyJoin`, Invoices also joins
+ * Allocations on the customer key, and Orders reaches the customer only through Allocations.
+ */
+function layerFor(options: { comparator?: boolean; customerAllocations?: boolean; customerKeyJoin?: boolean } = {}) {
+  const client = new Database(':memory:')
+  client.exec(`
+    CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE invoices (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL);
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, status TEXT NOT NULL);
+    CREATE TABLE allocations (id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL, order_id INTEGER NOT NULL, customer_id INTEGER NOT NULL, kind TEXT NOT NULL);
+    CREATE TABLE checks (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, result TEXT NOT NULL);
+    INSERT INTO customers VALUES (1, 'North');
+    INSERT INTO invoices VALUES (1, 1), (2, 1);
+    INSERT INTO orders VALUES (10, 1, 'shipped'), (11, 1, 'shipped'), (12, 1, 'open');
+    INSERT INTO allocations VALUES (100, 1, 10, 1, 'main'), (101, 2, 12, 1, 'other');
+    INSERT INTO checks VALUES (1000, 10, 'failed'), (1001, 11, 'passed');
+  `)
+  const customer: Cube = defineCube('Customers', {
+    sql: () => ({ from: customers }),
+    joins: {
+      Invoices: { targetCube: () => invoice, relationship: 'hasMany', on: [{ source: customers.id, target: invoices.customerId }] },
+      ...(options.customerAllocations && {
+        Allocations: { targetCube: () => allocation, relationship: 'hasMany' as const, on: [{ source: customers.id, target: allocations.customerId }] }
+      })
+    },
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: customers.id, primaryKey: true },
+      name: { name: 'name', type: 'string', sql: customers.name }
+    },
+    measures: {}
+  })
+  const invoice: Cube = defineCube('Invoices', {
+    sql: () => ({ from: invoices }),
+    joins: {
+      Customers: { targetCube: () => customer, relationship: 'belongsTo', preferredFor: ['Customers'], on: [{ source: invoices.customerId, target: customers.id }] },
+      ...(options.customerKeyJoin && {
+        CustomerAllocations: { targetCube: () => allocation, relationship: 'hasMany' as const, on: [{ source: invoices.customerId, target: allocations.customerId }] }
+      }),
+      Allocations: {
+        targetCube: () => allocation,
+        relationship: 'hasMany',
+        preferredFor: ['Orders'],
+        on: [{ source: invoices.id, target: allocations.invoiceId, ...(options.comparator && { as: eq }) }]
+      }
+    },
+    dimensions: { id: { name: 'id', type: 'number', sql: invoices.id, primaryKey: true } },
+    measures: { count: { name: 'count', type: 'count', sql: invoices.id } }
+  })
+  const allocation: Cube = defineCube('Allocations', {
+    sql: () => ({ from: allocations }),
+    joins: {
+      Invoices: { targetCube: () => invoice, relationship: 'belongsTo', on: [{ source: allocations.invoiceId, target: invoices.id }] },
+      Orders: { targetCube: () => order, relationship: 'belongsTo', on: [{ source: allocations.orderId, target: orders.id }] }
+    },
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: allocations.id, primaryKey: true },
+      kind: { name: 'kind', type: 'string', sql: allocations.kind }
+    },
+    measures: {}
+  })
+  const order: Cube = defineCube('Orders', {
+    sql: () => ({ from: orders }),
+    joins: {
+      ...(!options.customerKeyJoin && {
+        Customers: { targetCube: () => customer, relationship: 'belongsTo' as const, preferredFor: ['Customers'], on: [{ source: orders.customerId, target: customers.id }] }
+      }),
+      Checks: { targetCube: () => check, relationship: 'hasMany', on: [{ source: orders.id, target: checks.orderId }] }
+    },
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: orders.id, primaryKey: true },
+      status: { name: 'status', type: 'string', sql: orders.status }
+    },
+    measures: { count: { name: 'count', type: 'count', sql: orders.id } }
+  })
+  const check: Cube = defineCube('Checks', {
+    sql: () => ({ from: checks }),
+    joins: {
+      Orders: { targetCube: () => order, relationship: 'belongsTo', on: [{ source: checks.orderId, target: orders.id }] }
+    },
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: checks.id, primaryKey: true },
+      result: { name: 'result', type: 'string', sql: checks.result }
+    },
+    measures: {}
+  })
+  const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite' })
+  for (const cube of [customer, invoice, allocation, order, check]) layer.registerCube(cube)
+  return layer
+}
+
+const shipped: Filter = { member: 'Orders.status', operator: 'equals', values: ['shipped'] }
+
+describe('a measured cube that names its own route to a filtered cube', () => {
+  it('should filter each invoice by its own orders when grouped by customer', async () => {
+    const { data } = await layerFor().execute({
+      measures: ['Invoices.count'],
+      dimensions: ['Customers.name'],
+      filters: [shipped]
+    }, {})
+    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 1 }])
+  })
+
+  it('should keep the direct customer route for a measured order cube', async () => {
+    const { data } = await layerFor().execute({
+      measures: ['Invoices.count', 'Orders.count'],
+      dimensions: ['Customers.name']
+    }, {})
+    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 2, 'Orders.count': 3 }])
+  })
+
+  it('should keep the customer route and count each invoice once when the preferred join cannot be an existence check', async () => {
+    const { data } = await layerFor({ comparator: true }).execute({
+      measures: ['Invoices.count'],
+      dimensions: ['Customers.name'],
+      filters: [shipped]
+    }, {})
+    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 2 }])
+  })
+
+  it('should keep the customer route when the route would move another filtered cube off its own join', async () => {
+    const { data } = await layerFor({ customerAllocations: true }).execute({
+      measures: ['Invoices.count'],
+      dimensions: ['Customers.name'],
+      filters: [shipped, { member: 'Allocations.kind', operator: 'equals', values: ['other'] }]
+    }, {})
+    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 2 }])
+  })
+
+  it('should keep the customer route when the route would move a filtered cube joined beyond the target', async () => {
+    const { data } = await layerFor().execute({
+      measures: ['Invoices.count'],
+      dimensions: ['Customers.name'],
+      filters: [shipped, { member: 'Checks.result', operator: 'equals', values: ['passed'] }]
+    }, {})
+    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 2 }])
+  })
+
+  it('should follow the preferred join when another join connects the same cubes on a different key', async () => {
+    const { data } = await layerFor({ customerKeyJoin: true }).execute({
+      measures: ['Invoices.count'],
+      dimensions: ['Customers.name'],
+      filters: [shipped]
+    }, {})
+    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 1 }])
+  })
+
+  it('should keep the route to a cube that a calculated measure reads', async () => {
+    const db = new Database(':memory:')
+    const table = (name: string) => sqliteTable(name, { id: integer('id').primaryKey(), link: integer('link_id'), status: integer('status') })
+    const parent = table('parent')
+    const measured = table('measured')
+    const related = table('related')
+    const dependency = table('dependency')
+    const other = table('other')
+    for (const name of ['parent', 'measured', 'related', 'dependency', 'other']) {
+      db.exec(`CREATE TABLE ${name} (id INTEGER PRIMARY KEY, link_id INTEGER, status INTEGER)`)
+    }
+    db.exec(`
+      INSERT INTO parent (id) VALUES (1);
+      INSERT INTO measured (id, link_id) VALUES (2, 1);
+      INSERT INTO related (id, status) VALUES (1, 1), (2, 1);
+      INSERT INTO dependency (id, link_id) VALUES (10, 1), (20, 2);
+      INSERT INTO other (id, status) VALUES (10, 1), (20, 0);
+    `)
+    const cube = (name: string, source: ReturnType<typeof table>, joins: Cube['joins'] = {}, measures: Cube['measures'] = {}): Cube =>
+      defineCube(name, {
+        sql: () => ({ from: source }),
+        dimensions: {
+          id: { name: 'id', type: 'number', sql: source.id, primaryKey: true },
+          status: { name: 'status', type: 'number', sql: source.status }
+        },
+        joins,
+        measures
+      })
+    const parentCube: Cube = cube('Parent', parent, {
+      Measured: { targetCube: () => measuredCube, relationship: 'hasOne', preferredFor: ['Measured'], on: [{ source: parent.id, target: measured.link }] }
+    })
+    const measuredCube: Cube = cube('Measured', measured, {
+      Related: { targetCube: () => relatedCube, relationship: 'hasOne', preferredFor: ['Related', 'Other'], on: [{ source: measured.id, target: related.id }] }
+    }, { calc: { name: 'calc', type: 'calculated', calculatedSql: '{Dependency.count}' } })
+    const relatedCube: Cube = cube('Related', related, {
+      Parent: { targetCube: () => parentCube, relationship: 'hasOne', preferredFor: ['Parent'], on: [{ source: related.id, target: parent.id }] },
+      Dependency: { targetCube: () => dependencyCube, relationship: 'hasOne', on: [{ source: related.id, target: dependency.link }] }
+    })
+    const dependencyCube: Cube = cube('Dependency', dependency, {
+      Other: { targetCube: () => otherCube, relationship: 'hasOne', on: [{ source: dependency.id, target: other.id }] }
+    }, { count: { name: 'count', type: 'count', sql: dependency.id } })
+    const otherCube: Cube = cube('Other', other)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(db), engineType: 'sqlite' })
+    for (const item of [parentCube, dependencyCube, otherCube, relatedCube, measuredCube]) layer.registerCube(item)
+
+    const { data } = await layer.execute({
+      measures: ['Measured.calc'],
+      dimensions: ['Parent.id'],
+      filters: [
+        { member: 'Related.status', operator: 'equals', values: [1] },
+        { member: 'Other.status', operator: 'equals', values: [1] }
+      ]
+    }, {})
+    expect(data).toEqual([{ 'Parent.id': 1, 'Measured.calc': 1 }])
+  })
+})

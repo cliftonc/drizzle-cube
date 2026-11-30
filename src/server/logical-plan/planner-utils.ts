@@ -28,6 +28,11 @@ export class ResolverCache {
   }
 }
 
+/** Cubes whose measures the query selects. */
+export function measuredCubes(query: SemanticQuery): Set<string> {
+  return new Set((query.measures ?? []).map(measure => measure.split('.')[0]))
+}
+
 /**
  * Analyze a semantic query to determine which cubes are involved.
  * Scans measures, dimensions, time dimensions, filters and ORDER BY members.
