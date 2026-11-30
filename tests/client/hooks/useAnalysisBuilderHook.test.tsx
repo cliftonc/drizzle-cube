@@ -1080,6 +1080,74 @@ describe('useAnalysisBuilder', () => {
   // ==========================================================================
   // Funnel Mode Tests
   // ==========================================================================
+  describe('Chart availability with custom charts', () => {
+    const unavailable = { available: false, reason: 'Needs two measures' }
+
+    afterEach(() => {
+      for (const type of chartPluginRegistry.getCustomTypes()) {
+        chartPluginRegistry.unregister(type)
+      }
+    })
+
+    it('includes a custom chart that registers after the builder renders', () => {
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        chartPluginRegistry.register({
+          type: 'lateChart',
+          label: 'Late chart',
+          config: { dropZones: [], isAvailable: () => unavailable },
+          component: () => null,
+        })
+      })
+
+      expect(result.current.chartAvailability.lateChart).toEqual(unavailable)
+    })
+
+    it('uses the isAvailable of a custom chart that registers again with another config', () => {
+      chartPluginRegistry.register({
+        type: 'lateChart',
+        label: 'Late chart',
+        config: { dropZones: [] },
+        component: () => null,
+      })
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        chartPluginRegistry.register({
+          type: 'lateChart',
+          label: 'Late chart',
+          config: { dropZones: [], isAvailable: () => unavailable },
+          component: () => null,
+        })
+      })
+
+      expect(result.current.chartAvailability.lateChart).toEqual(unavailable)
+    })
+
+    it('drops a custom chart that unregisters after the builder renders', () => {
+      chartPluginRegistry.register({
+        type: 'lateChart',
+        label: 'Late chart',
+        config: { dropZones: [], isAvailable: () => unavailable },
+        component: () => null,
+      })
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        chartPluginRegistry.unregister('lateChart')
+      })
+
+      expect(result.current.chartAvailability).not.toHaveProperty('lateChart')
+    })
+  })
+
   describe('Funnel Mode', () => {
     it('analysisType should default to query', () => {
       const { result } = renderHook(() => useAnalysisBuilder(), {
