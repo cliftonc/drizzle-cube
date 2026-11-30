@@ -33,7 +33,8 @@ describe('Filters on a number dimension defined by an SQL expression, with strin
         ...base.dimensions,
         idPlusZero: { name: 'idPlusZero', type: 'number', sql: sql`${employees.id} + 0` },
         idPlusTwoToThe60: { name: 'idPlusTwoToThe60', type: 'number', sql: sql`${employees.id} + 1152921504606846976` },
-        exactDecimal: { name: 'exactDecimal', type: 'number', sql: sql`CAST(0.100000000000000001 AS DECIMAL(30, 18))` }
+        exactDecimal: { name: 'exactDecimal', type: 'number', sql: sql`CAST(0.100000000000000001 AS DECIMAL(30, 18))` },
+        exactWideInteger: { name: 'exactWideInteger', type: 'number', sql: sql`CAST(18446744073709551614 AS DECIMAL(30, 0))` }
       }
     })
     all = await ids([])
@@ -66,8 +67,11 @@ describe('Filters on a number dimension defined by an SQL expression, with strin
     expect(await ids([filter])).toEqual(expected(all, low, high))
   })
 
-  it('should keep the digits of a decimal string beyond a double', async () => {
-    expect(await ids([{ member: 'Employees.exactDecimal', operator: 'equals', values: ['0.100000000000000001'] }])).toEqual(all)
+  it.each([
+    ['Employees.exactDecimal', '0.100000000000000001'],
+    ['Employees.exactWideInteger', '18446744073709551614']
+  ])('should keep the digits of a number string beyond a double on %s', async (member, value) => {
+    expect(await ids([{ member, operator: 'equals', values: [value] }])).toEqual(all)
   })
 
   it('should compare a string threshold on a count measure by number', async () => {
