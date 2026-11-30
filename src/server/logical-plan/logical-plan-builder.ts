@@ -162,14 +162,16 @@ export class LogicalPlanBuilder {
     if (this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes).selectedCube !== primaryCubeName) {
       return null
     }
+    // A measured cube's own route to a filter-only cube applies only where that cube becomes an existence check.
+    const existenceCubes = new Set(split.filtersByCube.keys())
     const joinPaths = cubeNames
       .filter(name => name !== primaryCubeName)
-      .map(targetCube => this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, requestedQuery))
+      .map(targetCube => this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, requestedQuery, existenceCubes))
     if (joinPaths.some(path => !path.pathFound)) {
       return null
     }
 
-    const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
+    const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery, existenceCubes)
     const detached = detachExistenceJoins(primaryCubeName, plannedJoins, split.usedCubes, split.filtersByCube)
     const rowLevelPreAggregations = this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, plannedJoins, requestedQuery, ctx) ?? []
     const existenceJoins = detached && followPreAggregations(cubes, plannedJoins, detached.existenceJoins, rowLevelPreAggregations)

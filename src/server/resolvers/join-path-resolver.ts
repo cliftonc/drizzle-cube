@@ -224,24 +224,31 @@ export class JoinPathResolver {
    * through cubes that have measures (like junction tables).
    *
    * Path scoring priority (highest to lowest):
-   * 1. Paths using joins with `preferredFor` that includes the target cube (score +10)
-   * 2. Paths going through cubes with measures in the query (score +1 per cube)
-   * 3. Paths reusing already-processed cubes
-   * 4. Shorter paths
+   * 1. Paths that leave a measured cube through its join with `preferredFor` that includes a
+   *    target the plan tests with an existence check (score +20): the measured rows are
+   *    filtered by their own route
+   * 2. Paths using joins with `preferredFor` that includes the target cube (score +10)
+   * 3. Paths going through cubes with measures in the query (score +1 per cube)
+   * 4. Paths reusing already-processed cubes
+   * 5. Shorter paths
    *
    * @param fromCube Source cube name
    * @param toCube Target cube name
    * @param preferredCubes Set of cube names to prefer in the path (usually cubes with measures)
    * @param alreadyProcessed Set of cubes already in the join plan (can be used as intermediates)
+   * @param measuredCubes Set of cubes whose measures the query selects
+   * @param existenceCubes Set of filter-only cubes the plan tests with existence checks
    * @returns Array of join steps or null if no path exists
    */
   findPathPreferring(
     fromCube: string,
     toCube: string,
     preferredCubes: Set<string>,
-    alreadyProcessed: Set<string> = new Set()
+    alreadyProcessed: Set<string> = new Set(),
+    measuredCubes: Set<string> = new Set(),
+    existenceCubes: Set<string> = new Set()
   ): InternalJoinPathStep[] | null {
-    return this.findPathPreferringDetailed(fromCube, toCube, preferredCubes, alreadyProcessed).selectedPath
+    return this.findPathPreferringDetailed(fromCube, toCube, preferredCubes, alreadyProcessed, measuredCubes, existenceCubes).selectedPath
   }
 
   /**
@@ -252,7 +259,9 @@ export class JoinPathResolver {
     fromCube: string,
     toCube: string,
     preferredCubes: Set<string>,
-    alreadyProcessed: Set<string> = new Set()
+    alreadyProcessed: Set<string> = new Set(),
+    measuredCubes: Set<string> = new Set(),
+    existenceCubes: Set<string> = new Set()
   ): PreferredPathSelection {
     // Find ALL paths WITHOUT excluding already-processed cubes from intermediate steps
     // This allows us to find paths through cubes that are already in the join plan
@@ -313,6 +322,18 @@ export class JoinPathResolver {
 
       if (usesPreferredJoin) {
         preferredJoinBonus = 10
+      }
+
+      // A measured cube's own preferred route to an existence-checked target outranks other
+      // preferences. Example: Documents.count grouped by a party and filtered by a request
+      // that Documents reaches through its assignments (preferredFor: ['Requests']) must
+      // test each document's own requests, not every request of the party.
+      const usesMeasuredCubeRoute = existenceCubes.has(toCube) && path.some((step, index) =>
+        index > 0 && !step.reversed && measuredCubes.has(step.fromCube) &&
+        (step.joinDef.preferredFor?.includes(toCube) ?? false)
+      )
+      if (usesMeasuredCubeRoute) {
+        preferredJoinBonus = 20
       }
 
       // +1 for each preferred cube (cubes with measures) in the path

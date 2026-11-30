@@ -66,9 +66,10 @@ export class LogicalPlanner {
     cubes: Map<string, Cube>,
     fromCube: string,
     toCube: string,
-    query?: SemanticQuery
+    query?: SemanticQuery,
+    existenceCubes?: Set<string>
   ): JoinPathAnalysis {
-    return this.reporter.analyzeJoinPath(cubes, fromCube, toCube, query)
+    return this.reporter.analyzeJoinPath(cubes, fromCube, toCube, query, existenceCubes)
   }
 
   /**
@@ -81,9 +82,10 @@ export class LogicalPlanner {
     primaryCube: Cube,
     cubeNames: string[],
     ctx: QueryContext,
-    query: SemanticQuery
+    query: SemanticQuery,
+    existenceCubes?: Set<string>
   ): PlannedJoin[] {
-    return this.joinPlanner.buildJoinPlan(cubes, primaryCube, cubeNames, ctx, query)
+    return this.joinPlanner.buildJoinPlan(cubes, primaryCube, cubeNames, ctx, query, existenceCubes)
   }
 
   /**
