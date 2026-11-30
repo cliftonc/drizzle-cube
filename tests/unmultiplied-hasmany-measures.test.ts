@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { aliasedTable, and, eq, gte, sql } from 'drizzle-orm'
+import { MeasureBuilder } from '../src/server/builders/measure-builder'
 import { defineCube } from '../src/server/cube-utils'
-import type { BaseQueryDefinition, Cube, CubeJoin, QueryContext, SemanticQuery } from '../src/server/types'
+import type { BaseQueryDefinition, Cube, CubeJoin, DatabaseExecutor, QueryContext, SemanticQuery } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
+import { testCastHelpers } from './helpers/query-context'
 import { TestExecutor } from './helpers/test-utilities'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
@@ -97,6 +99,9 @@ async function createCubes(): Promise<Map<string, Cube>> {
       withOrganisations: { name: 'withOrganisations', type: 'calculated', calculatedSql: '{count} + {organisations}' },
       withSalary: { name: 'withSalary', type: 'calculated', calculatedSql: '{count} + {totalSalary}' },
       organisationsPerEmployee: { name: 'organisationsPerEmployee', type: 'calculated', calculatedSql: '{organisations} / NULLIF({count}, 0)' },
+      scaledBeforeDivision: { name: 'scaledBeforeDivision', type: 'calculated', calculatedSql: '100 * {organisations} / NULLIF({count}, 0)' },
+      scaledAfterDivision: { name: 'scaledAfterDivision', type: 'calculated', calculatedSql: '{organisations} * 100 / NULLIF({count}, 0)' },
+      compoundNumerator: { name: 'compoundNumerator', type: 'calculated', calculatedSql: '({organisations} + {organisations}) / NULLIF({count}, 0)' },
       organisationsPerHundred: { name: 'organisationsPerHundred', type: 'calculated', calculatedSql: '{organisationsPerEmployee} * 100' },
       unguardedRatio: { name: 'unguardedRatio', type: 'calculated', calculatedSql: '{distinctCount} / {count}' },
       unguardedPercent: { name: 'unguardedPercent', type: 'calculated', calculatedSql: '{unguardedRatio} * 100' },
@@ -143,6 +148,7 @@ async function createCubes(): Promise<Map<string, Cube>> {
 
 describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE', () => {
   let executor: QueryExecutor
+  let database: DatabaseExecutor
   let testExecutor: TestExecutor
   let close: () => void
   let departments: Array<{ id: number; name: string; size: string }>
@@ -151,7 +157,8 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
   beforeAll(async () => {
     const created = await createTestDatabaseExecutor()
     close = created.close
-    executor = new QueryExecutor(created.executor)
+    database = created.executor
+    executor = new QueryExecutor(database)
     testExecutor = new TestExecutor(executor, await createCubes(), testSecurityContexts.org1)
     departments = (await testExecutor.executeQuery({ dimensions: ['Departments.id', 'Departments.name', 'Departments.size'] })).data
       .map(row => ({ id: Number(row['Departments.id']), name: String(row['Departments.name']), size: String(row['Departments.size']) }))
@@ -218,6 +225,90 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
     for (const measure of ['Employees.count', 'Employees.distinctCount']) {
       expect(await rows({ measures: [measure], dimensions: ['Departments.id'] }, 'Departments.id')).toEqual(counts)
     }
+  })
+
+  it('should give empty departments the same counts and safe calculations with either plan', async () => {
+    const query: SemanticQuery = {
+      dimensions: ['Departments.id'],
+      measures: [
+        'Employees.count', 'Employees.distinctCount', 'Employees.withOrganisations',
+        'Employees.quadrupled', 'Employees.organisationsPerEmployee'
+      ],
+      order: { 'Departments.id': 'asc' }
+    }
+    const onName = { member: 'Departments.name', operator: 'set' as const, values: [] }
+    const plain = await testExecutor.executeQuery(query)
+    const preAggregated = await testExecutor.executeQuery({ ...query, filters: [onName] })
+    expect(preAggregated.data).toEqual(plain.data)
+
+    const emptyIds = departments.filter(department => !employeeDepartments.includes(department.id))
+      .map(department => department.id).sort((a, b) => a - b)
+    expect(emptyIds.length).toBeGreaterThan(0)
+    for (const member of ['Employees.distinctCount', 'Employees.withOrganisations', 'Employees.quadrupled']) {
+      const filtered = await testExecutor.executeQuery({
+        ...query, filters: [onName, { member, operator: 'equals', values: [0] }]
+      })
+      expect(filtered.data.map(row => Number(row['Departments.id']))).toEqual(emptyIds)
+    }
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('should preserve fractional ratios with scaled and compound numerators', async () => {
+    const counts = expected(department => String(department.id), count => count)
+    expect(Object.values(counts).some(count => count > 2 && 100 % count !== 0)).toBe(true)
+    const result = await testExecutor.executeQuery({
+      dimensions: ['Departments.id'],
+      measures: ['Employees.scaledBeforeDivision', 'Employees.scaledAfterDivision', 'Employees.compoundNumerator']
+    })
+    for (const row of result.data) {
+      const count = counts[String(row['Departments.id'])]
+      if (count === 0) {
+        expect(row['Employees.scaledAfterDivision']).toBeNull()
+        expect(row['Employees.compoundNumerator']).toBeNull()
+      } else {
+        expect(Number(row['Employees.scaledBeforeDivision'])).toBeCloseTo(100 / count, 8)
+        expect(Number(row['Employees.scaledAfterDivision'])).toBeCloseTo(100 / count, 8)
+        expect(Number(row['Employees.compoundNumerator'])).toBeCloseTo(2 / count, 8)
+      }
+    }
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('should keep the rollup for preserved CTE rows with a null join key', async () => {
+    const cubes = await createCubes()
+    const cube = cubes.get('Employees')!
+    const builder = new MeasureBuilder(database.databaseAdapter)
+    const cte = {
+      cube, cteAlias: 'employees_agg',
+      joinKeys: [{ sourceColumn: 'id', targetColumn: 'department_id' }],
+      measures: ['Employees.count', 'Employees.organisations', 'Employees.organisationsPerEmployee']
+    }
+    const expression = builder.buildCTECalculatedMeasure(
+      cube.measures.organisationsPerHundred, cube, cte, cubes,
+      { db: database.db, securityContext: testSecurityContexts.org1, ...testCastHelpers() }
+    )
+    const [row] = await database.execute<Array<{ value: number }>>(sql`
+      WITH employees_agg(department_id, count, organisations, "organisationsPerEmployee") AS (
+        VALUES (NULL::integer, 2, 1, 1.0 / 2), (NULL::integer, 3, 1, 1.0 / 3)
+      )
+      SELECT ${expression} AS value FROM employees_agg
+    `, ['value'])
+    expect(Number(row.value)).toBeCloseTo(100 * (1 / 2 + 1 / 3), 8)
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres').each([
+    ['25000000 * 100', 2500000000],
+    ['25000000 * 100 * (3)', 7500000000],
+    ['((25000000 * 100))', 2500000000]
+  ])('should promote the integer numerator %s before multiplication can overflow', async (numerator, expected) => {
+    const formula = database.databaseAdapter.preprocessCalculatedTemplate(`${numerator} / NULLIF(3, 0)`)
+    const [row] = await database.execute<Array<{ value: number }>>(sql`SELECT ${sql.raw(formula)} AS value`, ['value'])
+    expect(Number(row.value)).toBeCloseTo(expected / 3, 5)
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('should preserve the precision of the NULLIF comparison before dividing its result', async () => {
+    const formula = database.databaseAdapter.preprocessCalculatedTemplate('NULLIF({value}, {value} + {increment}) / 2')
+      .replaceAll('{value}', '16777216::real').replaceAll('{increment}', '1::real')
+    const [row] = await database.execute<Array<{ value: number | null }>>(sql`SELECT ${sql.raw(formula)} AS value`, ['value'])
+    expect(row.value).toBeNull()
   })
 
   it('should retain departments with zero pre-aggregated counts when filtering for zero', async () => {

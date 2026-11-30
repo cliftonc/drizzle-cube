@@ -8,8 +8,7 @@
  * expansion. Extracted from LogicalPlanner.
  */
 
-import { Column, SQL, StringChunk, Table, getTableName, is } from 'drizzle-orm'
-import { SQLiteColumn } from 'drizzle-orm/sqlite-core'
+import { Table, getTableName, is } from 'drizzle-orm'
 import type {
   Cube,
   QueryContext,
@@ -23,6 +22,8 @@ import {
   reverseRelationship
 } from '../cube-utils.js'
 import { categorizeForPostAggregation } from '../measure-classification.js'
+import { getCountColumn } from '../count-measure.js'
+import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { flattenFilters } from '../filter-cache.js'
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
 import { ResolverCache, analyzeCubeUsage } from './planner-utils.js'
@@ -469,16 +470,8 @@ export class CTEPlanner {
     if (key.as || primaryKeys.length !== 1) return false
     const primaryKeyColumn = primaryKeys[0][1].sql
     if (key.source !== primaryKeyColumn && key.target !== primaryKeyColumn) return false
-    if (is(primaryKeyColumn, SQLiteColumn)) {
-      // SQLite can match more than one unique parent key after affinity
-      // coercion, or when a reversed comparison uses the child's collation.
-      const [sourceType, targetType] = [key.source, key.target].map(column =>
-        column.getSQLType().toLowerCase().replace(/^text\(\d+\)$/, 'text')
-      )
-      if (sourceType !== targetType) return false
-      if (join.joinDef.relationship === 'belongsTo' &&
-          (key.source.dataType !== 'number' || key.target.dataType !== 'number')) return false
-    }
+    // A reversed comparison uses the child's collation.
+    if (sqliteKeyCanMatchSeveralRows(key.source, key.target, join.joinDef.relationship === 'belongsTo')) return false
     const primaryKeyMember = `${primaryCube.name}.${primaryKeys[0][0]}`
 
     const cube = join.target.cube
@@ -499,8 +492,8 @@ export class CTEPlanner {
         if (!measure.calculatedSql || !CalculatedMeasureResolver.dividesOnlyBySafeDivisors(measure.calculatedSql)) return false
         continue
       }
-      if (!measure || (measure.type === 'number' && measure.filters?.length)) return false
-      const column = getCountColumn(measure.type, measure.sql)
+      if (!measure) return false
+      const column = getCountColumn(measure)
       if (!column || column.table === primaryDefinition.from || !tables.includes(column.table)) return false
       countMembers.add(member)
     }
@@ -681,15 +674,4 @@ export class CTEPlanner {
       }
     }
   }
-}
-
-/** A column on the nullable side stays NULL for an unmatched left-join row. */
-function getCountColumn(type: string, expression: unknown): Column | undefined {
-  if (type === 'count' || type === 'countDistinct') {
-    return is(expression, Column) ? expression : undefined
-  }
-  if (type !== 'number' || !is(expression, SQL) || expression.queryChunks.length !== 3) return undefined
-  const [start, column, end] = expression.queryChunks
-  if (is(start, StringChunk) && /^\s*count\s*\(\s*(?:distinct\s+)?$/i.test(start.value.join('')) &&
-      is(column, Column) && is(end, StringChunk) && /^\s*\)\s*$/.test(end.value.join(''))) return column
 }

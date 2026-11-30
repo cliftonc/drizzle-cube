@@ -158,9 +158,9 @@ export class DrizzleSqlBuilder {
    * Delegates to MeasureBuilder
    */
   public buildCTECalculatedMeasure(
-    measure: any,
+    measure: Parameters<MeasureBuilder['buildCTECalculatedMeasure']>[0],
     cube: Cube,
-    cteInfo: { cteAlias: string; measures: string[]; cube: Cube },
+    cteInfo: Parameters<MeasureBuilder['buildCTECalculatedMeasure']>[2],
     allCubes: Map<string, Cube>,
     context: QueryContext
   ): SQL {
