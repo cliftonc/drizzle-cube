@@ -11,6 +11,7 @@
  * @see https://github.com/cliftonc/drizzle-cube/blob/main/src/server/prompts/step2-complete-prompt.ts
  */
 
+import { RECORD_LIST_GUIDANCE } from './record-list-guidance.js'
 import type { DimensionValues } from './types.js'
 
 /**
@@ -31,7 +32,7 @@ CUBE SCHEMA:
 AVAILABLE DIMENSION VALUES (from the actual database):
 {DIMENSION_VALUES}
 
-Complete the query using ONLY the values listed above for any dimension filters.
+Complete the query using ONLY the values listed above for filters on the listed dimensions.
 Do NOT invent or guess filter values - use exactly what's available.
 Match user intent to the closest available values (e.g., if user says "opened" but only "created" exists, use "created").
 
@@ -47,6 +48,8 @@ RESPONSE FORMAT (same as single-step):
     "colorField": string
   }
 }
+
+${RECORD_LIST_GUIDANCE}
 
 FUNNEL QUERY STRUCTURE (if queryType was "funnel"):
 {
@@ -75,7 +78,7 @@ CRITICAL FILTER FORMAT RULES:
 - filter MUST NOT be nested arrays: NOT [[{ member, operator, values }]]
 - For a single filter, use object format: { "member": "...", "operator": "...", "values": [...] }
 - For multiple filters on step 0, use flat array: [{ filter1 }, { filter2 }] (NOT [[filter1, filter2]])
-- The time filter (inDateRange) goes ONLY on step 0's filter, not on other steps.
+- In a funnel, the time filter (inDateRange) goes ONLY on step 0's filter, not on other steps.
 
 Return ONLY valid JSON - no explanations or markdown:`
 
