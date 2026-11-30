@@ -165,6 +165,17 @@ export interface ChartAvailabilityContext {
    * a time dimension (e.g. activityGrid).
    */
   timeDimensionCount: number
+  /**
+   * The chart type of the card. Set only for the chart picker, so a chart can
+   * refuse a switch from a chart whose config it cannot take over. The same
+   * chart reaches `buildChartConfig` as `previousChartType`.
+   */
+  chartType?: ChartType
+  /**
+   * The chart config of the card. Set only for the chart picker, with
+   * `chartType`.
+   */
+  chartConfig?: ChartAxisConfig
 }
 
 /**

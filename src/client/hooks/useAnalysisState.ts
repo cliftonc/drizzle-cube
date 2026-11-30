@@ -391,8 +391,8 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
 
   // Chart availability
   const chartAvailability: ChartAvailabilityMap = useMemo(
-    () => getAllChartAvailability(combinedMetrics, combinedBreakdowns),
-    [combinedMetrics, combinedBreakdowns]
+    () => getAllChartAvailability(combinedMetrics, combinedBreakdowns, { chartType, chartConfig }),
+    [combinedMetrics, combinedBreakdowns, chartType, chartConfig]
   )
 
   // Effective color palette

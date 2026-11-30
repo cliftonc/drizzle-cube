@@ -85,5 +85,6 @@ export {
 export type {
   SmartChartDefaults,
   ChartAvailability,
-  ChartAvailabilityMap
+  ChartAvailabilityMap,
+  CurrentChart
 } from './chartDefaults.js'

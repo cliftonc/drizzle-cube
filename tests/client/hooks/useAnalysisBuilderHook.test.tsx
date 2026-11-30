@@ -1260,6 +1260,37 @@ describe('useAnalysisBuilder', () => {
     })
   })
 
+  describe('Chart availability with the current chart', () => {
+    afterEach(() => {
+      for (const type of chartPluginRegistry.getCustomTypes()) {
+        chartPluginRegistry.unregister(type)
+      }
+    })
+
+    it('computes the availability again when the chart config changes', () => {
+      const refused = { available: false, reason: 'Too many pivot fields' }
+      chartPluginRegistry.register({
+        type: 'pivotChart',
+        label: 'Pivot chart',
+        config: {
+          dropZones: [],
+          isAvailable: ({ chartConfig }) =>
+            (chartConfig?.series?.length ?? 0) > 1 ? refused : { available: true },
+        },
+        component: () => null,
+      })
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.setChartConfig({ series: ['Employees.department', 'Employees.name'] })
+      })
+
+      expect(result.current.chartAvailability.pivotChart).toEqual(refused)
+    })
+  })
+
   // ==========================================================================
   // Share Functionality Tests
   // ==========================================================================

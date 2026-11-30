@@ -3,6 +3,8 @@ import {
   selectBestChartType,
   shouldAutoSwitchChartType,
   getSmartChartDefaults,
+  getChartAvailability,
+  getAllChartAvailability,
 } from '../../../src/client/shared/chartDefaults'
 import { chartPluginRegistry } from '../../../src/client/charts/chartPlugin'
 import type { ChartConfigBuildContext, ChartTypeConfig } from '../../../src/client/charts/chartConfigs'
@@ -164,5 +166,71 @@ describe('getSmartChartDefaults with a chart that defines buildChartConfig', () 
         chartConfig: pivotConfig,
       }).chartConfig
     ).toEqual({ xAxis: ['Employees.departmentName', 'Employees.count'] })
+  })
+})
+
+describe('chart availability with the current chart', () => {
+  const pivotConfig: ChartAxisConfig = {
+    xAxis: ['Employees.departmentName'],
+    series: ['Employees.createdAt'],
+    yAxis: ['Employees.count'],
+  }
+  const refused = { available: false, reason: 'Too many pivot fields' }
+
+  function registerChart(isAvailable: NonNullable<ChartTypeConfig['isAvailable']>) {
+    chartPluginRegistry.register({
+      type: 'pivotChart',
+      label: 'Pivot chart',
+      config: { dropZones: [], isAvailable },
+      component: () => null,
+    })
+  }
+
+  afterEach(() => {
+    for (const type of chartPluginRegistry.getCustomTypes()) {
+      chartPluginRegistry.unregister(type)
+    }
+  })
+
+  it('passes the current chart type and config to isAvailable', () => {
+    const isAvailable = vi.fn(() => ({ available: true }))
+    registerChart(isAvailable)
+
+    getChartAvailability('pivotChart', [count], [department, createdAt], {
+      chartType: 'table',
+      chartConfig: pivotConfig,
+    })
+
+    expect(isAvailable).toHaveBeenCalledExactlyOnceWith({
+      measureCount: 1,
+      dimensionCount: 2,
+      timeDimensionCount: 1,
+      chartType: 'table',
+      chartConfig: pivotConfig,
+    })
+  })
+
+  it('passes only the field counts to isAvailable without a current chart', () => {
+    const isAvailable = vi.fn(() => ({ available: true }))
+    registerChart(isAvailable)
+
+    getChartAvailability('pivotChart', [count], [department, createdAt])
+
+    expect(isAvailable).toHaveBeenCalledExactlyOnceWith({
+      measureCount: 1,
+      dimensionCount: 2,
+      timeDimensionCount: 1,
+    })
+  })
+
+  it('returns the refusal of a chart that cannot take over the current chart', () => {
+    registerChart(({ chartType }) => (chartType === 'table' ? refused : { available: true }))
+
+    const availability = getAllChartAvailability([count], [department, createdAt], {
+      chartType: 'table',
+      chartConfig: pivotConfig,
+    })
+
+    expect(availability.pivotChart).toEqual(refused)
   })
 })

@@ -76,6 +76,12 @@ function getTimeDimensions(breakdowns: BreakdownItem[]): BreakdownItem[] {
 // Chart Availability
 // ============================================================================
 
+/** The chart of the card, which the chart picker would replace. */
+export interface CurrentChart {
+  chartType: ChartType
+  chartConfig: ChartAxisConfig
+}
+
 /**
  * Build a ChartAvailabilityContext from the current metrics/breakdowns.
  * `dimensionCount` intentionally includes time dimensions — a time dimension
@@ -83,12 +89,14 @@ function getTimeDimensions(breakdowns: BreakdownItem[]): BreakdownItem[] {
  */
 function buildAvailabilityContext(
   metrics: MetricItem[],
-  breakdowns: BreakdownItem[]
+  breakdowns: BreakdownItem[],
+  currentChart?: CurrentChart
 ): ChartAvailabilityContext {
   return {
     measureCount: metrics.length,
     dimensionCount: breakdowns.length,
     timeDimensionCount: getTimeDimensions(breakdowns).length,
+    ...(currentChart && { chartType: currentChart.chartType, chartConfig: currentChart.chartConfig }),
   }
 }
 
@@ -100,7 +108,8 @@ function buildAvailabilityContext(
 export function getChartAvailability(
   chartType: ChartType,
   metrics: MetricItem[],
-  breakdowns: BreakdownItem[]
+  breakdowns: BreakdownItem[],
+  currentChart?: CurrentChart
 ): ChartAvailability {
   const config = chartConfigRegistry[chartType]
   if (!config || !config.isAvailable) {
@@ -108,22 +117,24 @@ export function getChartAvailability(
     // are always available.
     return { available: true }
   }
-  return config.isAvailable(buildAvailabilityContext(metrics, breakdowns))
+  return config.isAvailable(buildAvailabilityContext(metrics, breakdowns, currentChart))
 }
 
 /**
- * Get availability for all chart types
+ * Get availability for all chart types. Pass the chart of the card for the
+ * chart picker, so that each chart can check the switch from it.
  */
 export function getAllChartAvailability(
   metrics: MetricItem[],
-  breakdowns: BreakdownItem[]
+  breakdowns: BreakdownItem[],
+  currentChart?: CurrentChart
 ): ChartAvailabilityMap {
   // Derive chart types dynamically from the registry (includes custom plugins)
   const chartTypes = Object.keys(chartConfigRegistry) as ChartType[]
 
   const availability: Partial<ChartAvailabilityMap> = {}
   for (const chartType of chartTypes) {
-    availability[chartType] = getChartAvailability(chartType, metrics, breakdowns)
+    availability[chartType] = getChartAvailability(chartType, metrics, breakdowns, currentChart)
   }
 
   return availability as ChartAvailabilityMap
