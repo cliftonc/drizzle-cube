@@ -121,6 +121,9 @@ export function validateQueryAgainstCubes(
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
     validateSpecialMode(activeModes[0], query, cubes, errors)
+    for (const member of analysisConfigMembers(query)) {
+      if (member.split('.').length > 2) errors.push('server.validation.query.memberPathTooLong', { member })
+    }
     if (Array.isArray(query.filters) && query.filters.length > 0) {
       errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode: activeModes[0] },
         flattenFilters(query.filters).map(filter => filter.member))
@@ -232,6 +235,27 @@ function singleCubeOf(query: SemanticQuery): string | null {
 }
 
 /** Dispatch to the basic per-mode validator for funnel/flow/retention queries. */
+/**
+ * The members an analysis configuration names outside its filters: binding
+ * keys, time and event dimensions and breakdowns, as members or mappings.
+ */
+function analysisConfigMembers(query: SemanticQuery): string[] {
+  const config = query.funnel ?? query.flow ?? query.retention
+  if (!config) return []
+  const members = (value: unknown): string[] => {
+    if (typeof value === 'string') return [value]
+    if (Array.isArray(value)) return value.flatMap(members)
+    const dimension = (value as { dimension?: unknown } | null)?.dimension
+    return typeof dimension === 'string' ? [dimension] : []
+  }
+  return [
+    config.bindingKey,
+    config.timeDimension,
+    'eventDimension' in config ? config.eventDimension : undefined,
+    'breakdownDimensions' in config ? config.breakdownDimensions : undefined
+  ].flatMap(members)
+}
+
 function validateSpecialMode(
   mode: Exclude<ValidationMode, 'regular'>,
   query: SemanticQuery,

@@ -119,6 +119,20 @@ const REFUSED: Refused[] = [
       { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
     ] }, filters: [named] } as unknown as SemanticQuery,
     [{ code: query('topLevelFiltersInAnalysisMode'), members: ['Employees.name'] }]],
+  ['analysis members named with more than two parts',
+    { funnel: { bindingKey: [{ cube: 'Employees', dimension: 'Employees.id.extra' }], timeDimension: 'Employees.createdAt.month', steps: [
+      { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },
+      { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
+    ] } } as unknown as SemanticQuery,
+    [{ code: query('memberPathTooLong'), members: ['Employees.id.extra'] },
+      { code: query('memberPathTooLong'), members: ['Employees.createdAt.month'] }]],
+  ['a flow event dimension named with more than two parts',
+    { flow: { ...flow({ member: 'Productivity.happinessLevel', operator: 'set', values: [] }).flow!, eventDimension: 'Productivity.happinessLevel.x' } },
+    [{ code: query('memberPathTooLong'), members: ['Productivity.happinessLevel.x'] }]],
+  ['a retention breakdown named with more than two parts',
+    { retention: { timeDimension: 'Employees.createdAt', bindingKey: 'Employees.id', dateRange: { start: '2024-01-01', end: '2024-12-31' },
+      granularity: 'week', periods: 2, retentionType: 'classic', breakdownDimensions: ['Employees.name.first'] } } as unknown as SemanticQuery,
+    [{ code: query('memberPathTooLong'), members: ['Employees.name.first'] }]],
   ['a filter on a cube outside a multi-fact merge',
     merged({ member: 'Departments.name', operator: 'equals', values: [SENT_VALUE] }),
     [{ code: 'server.errors.multiFactFilterOutsideMerge', members: ['Departments.name'] }]],
@@ -156,7 +170,7 @@ describe('Query validation reasons', () => {
     expect(validateQueryAgainstCubes(cubes, refused).reasons).toEqual(reasons)
   })
 
-  it.each(REFUSED.filter(([, refused]) => !refused.flow))('should build no SQL for %s', async (_label, refused, reasons) => {
+  it.each(REFUSED.filter(([, refused]) => !refused.flow && !refused.retention))('should build no SQL for %s', async (_label, refused, reasons) => {
     await expect(executor.generateMultiCubeSQL(cubes, refused, testSecurityContexts.org1)).rejects.toMatchObject({
       name: 'QueryValidationError',
       reasons
