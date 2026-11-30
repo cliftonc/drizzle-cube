@@ -110,7 +110,7 @@ export function parseRelativeDateRangeValue(dateRange: string): { start: Date; e
  * the same test `normalizeDateValue` applies before building SQL.
  */
 export function isValidDateValue(value: unknown): boolean {
-  return Boolean(value) && toValidDate(value) !== null
+  return toValidDate(value) !== null
 }
 
 /**

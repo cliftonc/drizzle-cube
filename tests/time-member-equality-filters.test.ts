@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createTestDatabaseExecutor } from './helpers/test-database'
+import { sql } from 'drizzle-orm'
+import { createTestDatabaseExecutor, getTestDatabaseType } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { QueryExecutor } from '../src/server/executor'
 import type { Cube, Filter } from '../src/server/types'
@@ -25,6 +26,12 @@ describe('Equality filters on a time member with ISO date values', () => {
     const { executor: dbExecutor, close: cleanup } = await createTestDatabaseExecutor()
     close = cleanup
     const cubes: Map<string, Cube> = await getTestCubes(['Employees'])
+    const employees = cubes.get('Employees')!
+    // SQLite stores a timestamp as seconds, so 0 is the Unix epoch on every row.
+    cubes.set('Employees', {
+      ...employees,
+      dimensions: { ...employees.dimensions, epoch: { name: 'epoch', type: 'time', sql: sql`0` } }
+    })
     testExecutor = new TestExecutor(new QueryExecutor(dbExecutor), cubes, testSecurityContexts.org1)
     all = await employeeCount()
   })
@@ -47,5 +54,16 @@ describe('Equality filters on a time member with ISO date values', () => {
 
   it('should drop the same employees with notIn as with notEquals', async () => {
     expect(await employeeCount(createdAt('notIn', severalDays))).toBe(all - await employeeCount(createdAt('equals', severalDays)))
+  })
+
+  it('should accept the Unix epoch as a number in beforeDate and afterDate', async () => {
+    expect(await employeeCount([{ member: 'Employees.createdAt', operator: 'afterDate', values: [0] }])).toBe(all)
+    expect(await employeeCount([{ member: 'Employees.createdAt', operator: 'beforeDate', values: [0] }])).toBe(0)
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'sqlite')('should match a timestamp stored as 0 with the ISO Unix epoch', async () => {
+    const epoch = '1970-01-01T00:00:00.000Z'
+    expect(await employeeCount([{ member: 'Employees.epoch', operator: 'equals', values: [epoch] }])).toBe(all)
+    expect(await employeeCount([{ member: 'Employees.epoch', operator: 'in', values: [epoch, oneDay[0]] }])).toBe(all)
   })
 })

@@ -55,7 +55,7 @@ type FilterOperatorHandler = (ctx: FilterOperatorContext) => SQL | null
  * value goes through the adapter's `numberFilterValue`.
  */
 const equalityValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
-  if (field?.type === 'time') return dateTimeBuilder.normalizeDate(value) || value
+  if (field?.type === 'time') return dateTimeBuilder.normalizeDate(value) ?? value
   return field?.type === 'number' ? databaseAdapter.numberFilterValue(value) : value
 }
 
