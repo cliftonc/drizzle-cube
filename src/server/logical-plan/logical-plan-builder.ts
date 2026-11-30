@@ -43,6 +43,21 @@ import type {
   PlannedJoin
 } from './types.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, type ExistenceSplit } from './existence-joins.js'
+import { measuredCubes } from './planner-utils.js'
+
+/** The joins that lead from the primary cube to a cube in a join plan, in order. */
+function routeTo(joins: PlannedJoin[], cubeName: string): PlannedJoin[] {
+  const join = joins.find(candidate => candidate.target.name === cubeName)
+  return join ? [...routeTo(joins, join.sourceCubeName), join] : []
+}
+
+/** True when two routes use the same join definitions in the same direction. */
+function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
+  return route.length === other.length && route.every((join, index) =>
+    join.joinDef === other[index].joinDef && join.reversed === other[index].reversed &&
+    join.sourceCubeName === other[index].sourceCubeName && join.target.name === other[index].target.name
+  )
+}
 
 export interface LogicalPlanWithAnalysis {
   plan: QueryNode
@@ -87,12 +102,18 @@ export class LogicalPlanBuilder {
     ctx: QueryContext
   ): LogicalPlanWithAnalysis {
     const split = splitExistenceFilters(cubes, query, ctx)
+    if (!split) {
+      return this.planRowLevel(cubes, query, ctx)
+    }
     // A measured cube's own route to a filter-only cube applies only where that cube becomes an
     // existence check; otherwise the plan uses the routes it would use without that preference.
-    return (split && (
-      this.planWithExistenceJoins(cubes, query, ctx, split, new Set(split.filtersByCube.keys())) ??
-      this.planWithExistenceJoins(cubes, query, ctx, split, new Set())
-    )) ?? this.planRowLevel(cubes, query, ctx)
+    const measured = Array.from(measuredCubes(query))
+    const routeTargets = new Set(Array.from(split.filtersByCube.keys()).filter(target => measured.some(name =>
+      Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
+    )))
+    return (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets) : null) ??
+      this.planWithExistenceJoins(cubes, query, ctx, split, new Set()) ??
+      this.planRowLevel(cubes, query, ctx)
   }
 
   /**
@@ -178,37 +199,27 @@ export class LogicalPlanBuilder {
       return null
     }
 
-    // A measured cube's own route to a filter-only cube applies only when the planned joins follow
-    // it, every other cube keeps the join it has without that route, and the target becomes an
-    // existence check.
-    const route = (path: JoinPathAnalysis) => path.path?.map(step => `${step.fromCube}>${step.toCube}`).join(',')
-    const legacyPaths = existenceCubes.size > 0 ? analyzeJoinPaths(new Set()) : joinPaths
-    const measuredRoutes = joinPaths.filter((path, index) => route(path) !== route(legacyPaths[index]))
-    if (existenceCubes.size > 0 && measuredRoutes.length === 0) {
-      return null
-    }
-
     const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery, existenceCubes)
-    const legacyJoins = measuredRoutes.length > 0
+    const legacyJoins = existenceCubes.size > 0
       ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
       : plannedJoins
-    if (measuredRoutes.length > 0) {
-      const sourceOf = (joins: PlannedJoin[], cubeName: string) => joins.find(join => join.target.name === cubeName)?.sourceCubeName
-      const targets = new Set(measuredRoutes.map(path => path.targetCube))
-      const followsRoute = measuredRoutes.every(path => path.path?.every(step => sourceOf(plannedJoins, step.toCube) === step.fromCube))
-      const keepsOtherJoins = legacyJoins.every(join => targets.has(join.target.name) || sourceOf(plannedJoins, join.target.name) === join.sourceCubeName)
-      if (!followsRoute || !keepsOtherJoins) {
+    // A measured cube's own route to a filter-only cube applies only when every cube whose route
+    // changes is such a target. Every other cube keeps its route, so nothing row-level hangs below a
+    // moved target and it becomes an existence check.
+    if (existenceCubes.size > 0) {
+      const moved = cubeNames.filter(name => !sameRoute(routeTo(plannedJoins, name), routeTo(legacyJoins, name)))
+      const measured = measuredCubes(requestedQuery)
+      const followsMeasuredRoute = (name: string) => existenceCubes.has(name) && routeTo(plannedJoins, name).some(join =>
+        !join.reversed && measured.has(join.sourceCubeName) && (join.joinDef.preferredFor?.includes(name) ?? false)
+      )
+      if (moved.length === 0 || !moved.every(followsMeasuredRoute)) {
         return null
       }
     }
     const detached = detachExistenceJoins(primaryCubeName, plannedJoins, split.usedCubes, split.filtersByCube)
-    if (detached && measuredRoutes.some(path => detached.joins.some(join => join.target.name === path.targetCube))) {
-      return null
-    }
     // Pre-aggregation restrictions to keep are those of the plan without measured routes.
-    const preAggregationJoins = legacyJoins
-    const rowLevelPreAggregations = this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, preAggregationJoins, requestedQuery, ctx) ?? []
-    const existenceJoins = detached && followPreAggregations(cubes, preAggregationJoins, detached.existenceJoins, rowLevelPreAggregations)
+    const rowLevelPreAggregations = this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, legacyJoins, requestedQuery, ctx) ?? []
+    const existenceJoins = detached && followPreAggregations(cubes, legacyJoins, detached.existenceJoins, rowLevelPreAggregations)
     if (!detached || !existenceJoins) {
       return null
     }
