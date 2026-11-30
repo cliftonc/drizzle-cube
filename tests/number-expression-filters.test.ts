@@ -64,4 +64,16 @@ describe('Filters on a number dimension defined by an SQL expression, with strin
     const filter: Filter = { member: 'Employees.idPlusTwoToThe60', operator, values: values(low, high).map(n => (OFFSET + BigInt(n)).toString()) }
     expect(await ids([filter])).toEqual(expected(all, low, high))
   })
+
+  it('should compare a string threshold on a count measure by number', async () => {
+    const counts = async (values: Array<string | number>) => (await executor.execute(cubes, {
+      measures: ['Employees.count'],
+      dimensions: ['Employees.departmentId'],
+      filters: [{ member: 'Employees.count', operator: 'gt', values }],
+      order: { 'Employees.departmentId': 'asc' }
+    }, testSecurityContexts.org1)).data
+    const expected = await counts([1])
+    expect(expected.length).toBeGreaterThan(0)
+    expect(await counts(['1'])).toEqual(expected)
+  })
 })

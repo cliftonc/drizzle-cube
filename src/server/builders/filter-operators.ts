@@ -48,6 +48,9 @@ export interface FilterOperatorContext {
 
 type FilterOperatorHandler = (ctx: FilterOperatorContext) => SQL | null
 
+/** Member types whose value is always a number: number dimensions and these measures. */
+const NUMBER_TYPES = new Set(['number', 'count', 'countDistinct', 'countDistinctApprox', 'sum', 'avg', 'calculated'])
+
 /**
  * The value an equality operator compares the member with: a time member's
  * date is normalised as the date operators normalise it, so an ISO string
@@ -56,7 +59,7 @@ type FilterOperatorHandler = (ctx: FilterOperatorContext) => SQL | null
  */
 const equalityValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
   if (field?.type === 'time') return dateTimeBuilder.normalizeDate(value) ?? value
-  return field?.type === 'number' ? databaseAdapter.numberFilterValue(value) : value
+  return NUMBER_TYPES.has(field?.type) ? databaseAdapter.numberFilterValue(value) : value
 }
 
 const handleEquals: FilterOperatorHandler = (ctx) => {
@@ -103,7 +106,7 @@ const stringCondition = (kind: StringConditionOperator): FilterOperatorHandler =
  */
 const orderedValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
   if (field?.type === 'time' && databaseAdapter.isTimestampInteger()) return dateTimeBuilder.normalizeDate(value) ?? value
-  return field?.type === 'number' ? databaseAdapter.numberFilterValue(value) : value
+  return NUMBER_TYPES.has(field?.type) ? databaseAdapter.numberFilterValue(value) : value
 }
 
 const handleGt: FilterOperatorHandler = (ctx) => gt(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
