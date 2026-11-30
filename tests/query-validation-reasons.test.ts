@@ -113,6 +113,12 @@ const REFUSED: Refused[] = [
   ['a flow starting step filter on another cube',
     flow(named),
     [{ code: query('stepFilterOnOtherCube'), members: ['Employees.name'] }]],
+  ['a top-level filter beside a funnel, which reads only its steps\' filters',
+    { funnel: { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [
+      { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },
+      { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
+    ] }, filters: [named] } as unknown as SemanticQuery,
+    [{ code: query('topLevelFiltersInAnalysisMode'), members: ['Employees.name'] }]],
   ['a filter on a cube outside a multi-fact merge',
     merged({ member: 'Departments.name', operator: 'equals', values: [SENT_VALUE] }),
     [{ code: 'server.errors.multiFactFilterOutsideMerge', members: ['Departments.name'] }]],

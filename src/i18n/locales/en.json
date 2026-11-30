@@ -951,6 +951,7 @@
   "server.validation.query.dateOperatorNeedsTimeDimension": "Filter on '{member}' uses '{operator}', but '{member}' is a {type} dimension. Date operators and dateRange can only be used on time dimensions. Use 'gt', 'lt' or 'between' to compare its values, or filter on a time dimension.",
   "server.validation.query.stepFilterIsMeasure": "Filter '{member}' is a measure. Funnel, flow and retention filters can only be on dimensions.",
   "server.validation.query.stepFilterOnOtherCube": "Filter '{member}' is not on '{cube}', the one cube this query reads. Flow and retention filters can only be on dimensions of that cube.",
+  "server.validation.query.topLevelFiltersInAnalysisMode": "A {mode} query does not apply top-level filters. Put each filter in the {mode} configuration instead.",
   "server.validation.query.dateRangeNeedsInDateRange": "Filter on '{member}': dateRange can only be used with 'inDateRange' operator, but got '{operator}'. Use explicit date values in the 'values' array for other date operators.",
   "server.validation.query.invalidInDateRangeValues": "Invalid inDateRange values for '{member}': {reason}",
   "server.validation.query.invalidInDateRangeDateRange": "Invalid inDateRange dateRange for '{member}': {reason}",

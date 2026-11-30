@@ -121,6 +121,10 @@ export function validateQueryAgainstCubes(
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
     validateSpecialMode(activeModes[0], query, cubes, errors)
+    if (Array.isArray(query.filters) && query.filters.length > 0) {
+      errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode: activeModes[0] },
+        flattenFilters(query.filters).map(filter => filter.member))
+    }
     const stepFilters = stepFiltersOf(query).map(withServerGroups)
     validateFilters(stepFilters, cubes, engineType, errors, new Set())
     if (errors.isEmpty) {
