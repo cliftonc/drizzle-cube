@@ -579,9 +579,11 @@ export class FunnelQueryBuilder {
     // The FilterBuilder handles dateRange properly
     const hasDateRange = simpleFilter.dateRange !== undefined
     const needsValues = !NO_VALUE_FILTER_OPERATORS.has(simpleFilter.operator) && !hasDateRange
+    // An explicit empty equals list matches no row, as the FilterBuilder builds it
+    const emptyEquals = simpleFilter.operator === 'equals' && Array.isArray(simpleFilter.values) && simpleFilter.values.length === 0
 
     // Skip filters with empty or undefined values (except for no-value operators and dateRange filters)
-    if (needsValues && (!simpleFilter.values || simpleFilter.values.length === 0 || simpleFilter.values[0] === undefined || simpleFilter.values[0] === '')) {
+    if (needsValues && !emptyEquals &&(!simpleFilter.values || simpleFilter.values.length === 0 || simpleFilter.values[0] === undefined || simpleFilter.values[0] === '')) {
       return null
     }
 

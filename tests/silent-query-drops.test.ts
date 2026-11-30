@@ -980,6 +980,13 @@ describe('Silent query drops', () => {
       await expect(run(funnel({ member: 'Productivity.linesOfCode', operator: 'in', values: [] })))
         .rejects.toThrow('Productivity.linesOfCode')
     })
+
+    it('counts no one at a funnel step whose equals list is empty', async () => {
+      const [, funnel] = modes[0]
+      const { data } = await run(funnel({ member: 'Productivity.linesOfCode', operator: 'equals', values: [] }))
+      expect(Number(data[0].count)).toBeGreaterThan(0)
+      expect(Number(data[1].count)).toBe(0)
+    })
   })
 
   describe('bug 19: a filter on a third cube in a query that merges two fact cubes', () => {
