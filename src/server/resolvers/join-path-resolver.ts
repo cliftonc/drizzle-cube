@@ -325,9 +325,9 @@ export class JoinPathResolver {
       }
 
       // A measured cube's own preferred route to an existence-checked target outranks other
-      // preferences. Example: Documents.count grouped by a party and filtered by a request
-      // that Documents reaches through its assignments (preferredFor: ['Requests']) must
-      // test each document's own requests, not every request of the party.
+      // preferences. Example: Invoices.count grouped by a customer and filtered by an order
+      // that Invoices reaches through its allocations (preferredFor: ['Orders']) must
+      // test each invoice's own orders, not every order of the customer.
       const usesMeasuredCubeRoute = existenceCubes.has(toCube) && path.some((step, index) =>
         index > 0 && !step.reversed && measuredCubes.has(step.fromCube) &&
         (step.joinDef.preferredFor?.includes(toCube) ?? false)
