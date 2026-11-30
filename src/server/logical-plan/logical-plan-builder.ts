@@ -204,10 +204,11 @@ export class LogicalPlanBuilder {
       ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
       : plannedJoins
     // A measured cube's own route to a filter-only cube applies only when every cube whose route
-    // changes is such a target. Every other cube keeps its route, so nothing row-level hangs below a
-    // moved target and it becomes an existence check.
+    // changes is such a target. Every other cube, including cubes that measures read, keeps its
+    // route, so nothing row-level hangs below a moved target and it becomes an existence check.
     if (existenceCubes.size > 0) {
-      const moved = cubeNames.filter(name => !sameRoute(routeTo(plannedJoins, name), routeTo(legacyJoins, name)))
+      const routedCubes = new Set([...cubeNames, ...split.usedCubes])
+      const moved = Array.from(routedCubes).filter(name => !sameRoute(routeTo(plannedJoins, name), routeTo(legacyJoins, name)))
       const measured = measuredCubes(requestedQuery)
       const followsMeasuredRoute = (name: string) => existenceCubes.has(name) && routeTo(plannedJoins, name).some(join =>
         !join.reversed && measured.has(join.sourceCubeName) && (join.joinDef.preferredFor?.includes(name) ?? false)

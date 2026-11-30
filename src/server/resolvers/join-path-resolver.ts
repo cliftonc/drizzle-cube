@@ -351,7 +351,7 @@ export class JoinPathResolver {
       return {
         path,
         score,
-        usesPreferredJoin,
+        usesPreferredJoin: usesPreferredJoin || usesMeasuredCubeRoute,
         preferredCubesInPath,
         usesProcessed: path.some(step => alreadyProcessed.has(step.toCube)),
         scoreBreakdown: {
