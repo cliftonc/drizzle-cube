@@ -182,7 +182,8 @@ export function detachExistenceJoins(
   usedCubes: Set<string>,
   filtersByCube: Map<string, Filter[]>,
   preAggregations: PreAggregations,
-  context: QueryContext
+  context: QueryContext,
+  movedTargets: readonly string[]
 ): { joins: JoinRef[]; existenceJoins: ExistenceJoin[]; rowLevelFilters: Filter[] } | null {
   const joinsFrom = new Map<string, PlannedJoin[]>()
   for (const join of joins) {
@@ -195,7 +196,7 @@ export function detachExistenceJoins(
   ))
   const isolatedCubes = cubesNeedingRelationScope(primaryCube, joins, context)
   const needsExistence = (join: PlannedJoin): boolean =>
-    multipliesRows(join) || isolatedCubes.has(join.target.name) || measureRowTargets.has(join.target.name) ||
+    movedTargets.includes(join.target.name) || multipliesRows(join) || isolatedCubes.has(join.target.name) || measureRowTargets.has(join.target.name) ||
     (!needsRowLevelJoin(join) && join.joinDef.on.some(key => sqliteKeyCanMatchSeveralRows(key.source, key.target, true))) ||
     (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({

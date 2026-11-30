@@ -224,7 +224,7 @@ export class LogicalPlanBuilder {
     ) ?? []
     const multiplying = plannedJoins.some(multipliesRows)
     const rowLevelPreAggregations = multiplying ? preAggregate(plannedJoins) : []
-    const detached = detachExistenceJoins(primaryCube, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations, ctx)
+    const detached = detachExistenceJoins(primaryCube, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations, ctx, moved)
     if (!detached) {
       if (existenceCubes.size > 0) return null
       return this.assemblePlan(cubes, requestedQuery, ctx, {

@@ -25,7 +25,7 @@ const allocations = sqliteTable('allocations', {
  * Allocations; Orders also belongs to the customer. With `customerKeyJoin`, Invoices also joins
  * Allocations on the customer key, and Orders reaches the customer only through Allocations.
  */
-function layerFor(options: { comparator?: boolean; customerAllocations?: boolean; customerKeyJoin?: boolean } = {}) {
+function layerFor(options: { oneAllocation?: boolean; comparator?: boolean; customerAllocations?: boolean; customerKeyJoin?: boolean } = {}) {
   const client = new Database(':memory:')
   client.exec(`
     CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -62,7 +62,7 @@ function layerFor(options: { comparator?: boolean; customerAllocations?: boolean
       }),
       Allocations: {
         targetCube: () => allocation,
-        relationship: 'hasMany',
+        relationship: options.oneAllocation ? 'hasOne' : 'hasMany',
         preferredFor: ['Orders'],
         on: [{ source: invoices.id, target: allocations.invoiceId, ...(options.comparator && { as: eq }) }]
       }
@@ -115,6 +115,15 @@ function layerFor(options: { comparator?: boolean; customerAllocations?: boolean
 const shipped: Filter = { member: 'Orders.status', operator: 'equals', values: ['shipped'] }
 
 describe('a measured cube that names its own route to a filtered cube', () => {
+  it('should follow the measured route when an invoice has one allocation', async () => {
+    const { data } = await layerFor({ oneAllocation: true }).execute({
+      measures: ['Invoices.count'],
+      dimensions: ['Customers.name'],
+      filters: [shipped]
+    }, {})
+    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 1 }])
+  })
+
   it('should filter each invoice by its own orders when grouped by customer', async () => {
     const { data } = await layerFor().execute({
       measures: ['Invoices.count'],
