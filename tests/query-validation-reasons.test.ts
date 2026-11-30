@@ -231,6 +231,20 @@ describe('Query validation reasons', () => {
     expect(validateQueryAgainstCubes(cubes, filtered(named))).toMatchObject({ isValid: true, errors: [], reasons: [] })
   })
 
+  it('should check only the step filters of the analysis the query runs', () => {
+    const funnel = {
+      funnel: { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [
+        { name: 'a', filter: named },
+        { name: 'b', filter: named }
+      ] },
+      // Without an event dimension, this flow is not the analysis the query runs.
+      flow: { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date',
+        startingStep: { name: 'Start', filter: counted }, stepsBefore: 0, stepsAfter: 1 }
+    } as unknown as SemanticQuery
+
+    expect(validateQueryAgainstCubes(cubes, funnel)).toMatchObject({ isValid: true, reasons: [] })
+  })
+
   it('should leave issues to unknown members', () => {
     const { issues } = validateQueryAgainstCubes(cubes, {
       measures: ['Employees.nope'],

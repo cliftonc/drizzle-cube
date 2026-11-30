@@ -120,18 +120,19 @@ export function validateQueryAgainstCubes(
   }
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
-    validateSpecialMode(activeModes[0], query, cubes, errors)
-    for (const member of analysisConfigMembers(query[activeModes[0]])) {
+    const mode = activeModes[0]
+    validateSpecialMode(mode, query, cubes, errors)
+    for (const member of analysisConfigMembers(query[mode])) {
       if (member.split('.').length > 2) errors.push('server.validation.query.memberPathTooLong', { member })
     }
     if (Array.isArray(query.filters) && query.filters.length > 0) {
-      errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode: activeModes[0] },
+      errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode },
         flattenFilters(query.filters).map(filter => filter.member))
     }
-    const stepFilters = stepFiltersOf(query).map(withServerGroups)
+    const stepFilters = stepFiltersOf(query, mode).map(withServerGroups)
     validateFilters(stepFilters, cubes, engineType, errors, new Set())
     if (errors.isEmpty) {
-      validateStepFilterMembers(query, stepFilters, cubes, errors)
+      validateStepFilterMembers(query, mode, stepFilters, cubes, errors)
     }
     return errors.result()
   }
@@ -184,18 +185,17 @@ function validateFilters(
   }
 }
 
+type AnalysisMode = 'funnel' | 'flow' | 'retention'
+
 /**
- * The filters a funnel, flow or retention query carries: on funnel steps, on
- * the flow starting step, and as retention cohort and activity filters.
+ * The filters the configuration of the query's mode carries: on funnel steps,
+ * on the flow starting step, and as retention cohort and activity filters.
  */
-function stepFiltersOf(query: SemanticQuery): Filter[] {
+function stepFiltersOf(query: SemanticQuery, mode: AnalysisMode): Filter[] {
   const steps = query.funnel?.steps
-  const held = [
-    ...(Array.isArray(steps) ? steps.map(step => step?.filter) : []),
-    query.flow?.startingStep?.filter,
-    query.retention?.cohortFilters,
-    query.retention?.activityFilters
-  ]
+  const held = mode === 'funnel' ? (Array.isArray(steps) ? steps.map(step => step?.filter) : [])
+    : mode === 'flow' ? [query.flow?.startingStep?.filter]
+      : [query.retention?.cohortFilters, query.retention?.activityFilters]
   return held.flatMap(filters => filters || [])
 }
 
@@ -206,11 +206,12 @@ function stepFiltersOf(query: SemanticQuery): Filter[] {
  */
 function validateStepFilterMembers(
   query: SemanticQuery,
+  mode: AnalysisMode,
   stepFilters: Filter[],
   cubes: Map<string, Cube>,
   errors: ValidationErrors
 ): void {
-  const readCube = singleCubeOf(query)
+  const readCube = singleCubeOf(query, mode)
   for (const member of new Set(flattenFilters(stepFilters).map(filter => filter.member))) {
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
@@ -226,12 +227,12 @@ function validateStepFilterMembers(
  * The cube a flow or retention query reads. Both build their SQL from that
  * cube alone; a funnel joins the other cubes its step filters name.
  */
-function singleCubeOf(query: SemanticQuery): string | null {
-  if (query.flow) {
-    const { bindingKey } = query.flow
+function singleCubeOf(query: SemanticQuery, mode: AnalysisMode): string | null {
+  if (mode === 'flow') {
+    const { bindingKey } = query.flow!
     return (typeof bindingKey === 'string' ? bindingKey.split('.')[0] : bindingKey?.[0]?.cube) ?? null
   }
-  return query.retention ? extractCubeFromRetentionTimeDimension(query.retention.timeDimension) : null
+  return mode === 'retention' ? extractCubeFromRetentionTimeDimension(query.retention!.timeDimension) : null
 }
 
 /** Dispatch to the basic per-mode validator for funnel/flow/retention queries. */
