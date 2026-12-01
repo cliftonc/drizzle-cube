@@ -228,6 +228,15 @@ export interface ChartTypeConfig {
    */
   fetchesOwnData?: boolean
 
+  /**
+   * The chart reads one query only. A portlet or a preview with more than one
+   * query (a multi-query, funnel, flow or retention analysis) shows a message
+   * in place of the chart. A chart that sets `fetchesOwnData` reads one query
+   * only also without this key. Set it on a chart that uses the portlet data
+   * but must stay valid for a chart that loads its own data.
+   */
+  oneQueryOnly?: boolean
+
   /** Configuration for which elements support clicking (for drill-down) */
   clickableElements?: ClickableElementsConfig
 

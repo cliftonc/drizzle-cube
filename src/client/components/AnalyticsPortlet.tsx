@@ -252,6 +252,7 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
     shouldSkipQuery,
     rendersWithoutData: chartTypeConfig.skipQuery === true,
     fetchesOwnData,
+    oneQueryOnly: chartTypeConfig.oneQueryOnly === true,
     eagerLoad,
     isVisible,
     isLoading,
