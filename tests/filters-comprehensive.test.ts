@@ -501,7 +501,7 @@ describe('Comprehensive Filter Operations', () => {
       const result = await testExecutor.executeQuery(query)
 
       expect(result.data).toHaveLength(1)
-      expect(Number(result.data[0]['Employees.count'])).toBe(0)
+      expect(result.data[0]['Employees.count']).toBe(0)
     })
 
     it('should handle non-existent filter values', async () => {
