@@ -324,10 +324,10 @@ export function isFinishedFilter(filter: SimpleFilter): boolean {
  */
 export function removeUnfinishedFilters(
   filters: Filter[],
-  source: 'draft' | 'portlet' | Filter[] = 'draft'
+  source: 'draft' | 'portlet' | 'savedFunnel' | { loaded: Filter[]; funnelStep?: boolean } = 'draft'
 ): Filter[] {
   // A saved selection can account for only one leaf in the same query, step and group.
-  const loaded = Array.isArray(source) ? [...source] : undefined
+  const loaded = typeof source === 'object' ? [...source.loaded] : undefined
   const currentGroups = loaded && filters.map(filter => isSimpleFilter(filter) ? undefined : JSON.stringify(transformFilterFromServer(filter)))
   function takeLoaded(matches: (filter: Filter) => boolean): Filter | undefined {
     if (!loaded) return undefined
@@ -335,22 +335,29 @@ export function removeUnfinishedFilters(
     return index < 0 ? undefined : loaded.splice(index, 1)[0]
   }
   function groupSource(type: GroupFilter['type'], index: number) {
-    if (!currentGroups) return source
+    if (typeof source === 'string' || !currentGroups) return source
     // An inserted sibling must not take a stored selection from a group which is still present.
     const group = takeLoaded(filter => isGroupFilter(filter) && JSON.stringify(filter) === currentGroups[index]) ??
       takeLoaded(filter => isGroupFilter(filter) && filter.type === type && !currentGroups.includes(JSON.stringify(filter)))
-    return group && isGroupFilter(group) ? group.filters : []
+    return { ...source, loaded: group && isGroupFilter(group) ? group.filters : [] }
   }
 
   return filters.flatMap((filter, index): Filter[] => {
     if (isSimpleFilter(filter)) {
       if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return [filter]
-      if (!isFinishedFilter(filter)) {
+      // Saved funnels skipped a missing first operand or an empty string before building the predicate.
+      // A null first operand went through the equality builder along with the rest of the list.
+      const skippedByFunnel = filter.operator === 'equals' &&
+        (filter.values?.[0] === undefined || filter.values[0] === '')
+      if (source === 'savedFunnel' && skippedByFunnel) return []
+      const finished = isFinishedFilter(filter)
+      if (!finished || (typeof source === 'object' && source.funnelStep && skippedByFunnel)) {
         if (filter.operator !== 'equals') return []
-        if (source === 'portlet') return [{ ...filter, values: [] }]
+        if (source === 'portlet' || source === 'savedFunnel') return [{ ...filter, values: [] }]
         const unchanged = takeLoaded(previous => isSimpleFilter(previous) && previous.operator === 'equals' &&
           previous.member === filter.member && JSON.stringify(previous.values) === JSON.stringify(filter.values))
-        return unchanged ? [filter] : []
+        if (unchanged) return [filter]
+        if (!finished) return []
       }
       const values = filter.values?.filter(hasOperand)
       return values && values.length !== filter.values.length ? [{ ...filter, values }] : [filter]

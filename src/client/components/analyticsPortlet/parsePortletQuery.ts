@@ -151,9 +151,9 @@ function storedFilters(filters: Filter[] | undefined) {
   return filters && removeUnfinishedFilters(filters, 'portlet')
 }
 
-function storedStepFilter(filter: Filter | Filter[] | undefined) {
+function storedStepFilter(filter: Filter | Filter[] | undefined, source: 'portlet' | 'savedFunnel' = 'portlet') {
   if (!filter) return undefined
-  const finished = storedFilters(Array.isArray(filter) ? filter : [filter])!
+  const finished = removeUnfinishedFilters(Array.isArray(filter) ? filter : [filter], source)
   if (!finished.length) return undefined
   return Array.isArray(filter) ? finished : finished[0]
 }
@@ -169,7 +169,7 @@ function applyFiltersToFunnel(
 ): ServerFunnelQuery {
   // Clone the funnel query to avoid mutating the original
   const modifiedFunnel = { ...funnelQuery, funnel: { ...funnelQuery.funnel, steps: funnelQuery.funnel.steps.map(step => ({
-    ...step, filter: storedStepFilter(step.filter as Filter | Filter[] | undefined)
+    ...step, filter: storedStepFilter(step.filter as Filter | Filter[] | undefined, 'savedFunnel')
   })) } }
 
   // Regular filters → merge into step 0's filter

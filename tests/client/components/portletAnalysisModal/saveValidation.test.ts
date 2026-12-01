@@ -60,6 +60,15 @@ describe('withoutUnfinishedFilters', () => {
     expect(withoutUnfinishedFilters(edited, loaded).query).toEqual({ filters: [group(other), group(empty, finished)] })
   })
 
+  it('preserves the leading blank of a stored funnel equality when another filter changes', () => {
+    const legacy = createSimpleFilter('Events.name', 'equals', ['', 'A'])
+    const added = createSimpleFilter('Events.id', 'gt', [1])
+    const config = (filters: Filter[]) => modeConfig('funnel', { funnel: { steps: [{ name: 'First', filter: filters }] } })
+    expect(withoutUnfinishedFilters(config([legacy, added]), config([legacy])).query).toEqual(config([legacy, added]).query)
+    const fresh = createSimpleFilter('Events.name', 'equals', ['A'])
+    expect(withoutUnfinishedFilters(config([legacy, added])).query).toEqual(config([fresh, added]).query)
+  })
+
   it('leaves out the filters the user has not finished, inside groups too', () => {
     const query: CubeQuery = {
       measures: ['Employees.count'],

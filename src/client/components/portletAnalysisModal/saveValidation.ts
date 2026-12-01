@@ -67,7 +67,7 @@ export function withoutUnfinishedFilters(config: AnalysisConfig, loaded?: Analys
     const loadedSteps = loaded?.analysisType === 'funnel' ? loaded.query.funnel.steps : []
     const steps = funnel.steps.map((step, index) => ({
       ...step,
-      filter: finishedStepFilters(step.filter as Filter | Filter[] | undefined, loadedSteps[index]?.filter)
+      filter: finishedStepFilters(step.filter as Filter | Filter[] | undefined, loadedSteps[index]?.filter, true)
     }))
     return { ...config, query: { ...config.query, funnel: { ...funnel, steps } } }
   }
@@ -112,7 +112,7 @@ function hasSameFilters(query: CubeQuery, loaded: CubeQuery | undefined): boolea
 
 function withFinishedFiltersOnly(query: CubeQuery, loaded?: Filter[]): CubeQuery {
   const { filters, ...rest } = query
-  const finished = removeUnfinishedFilters(filters ?? [], transformFiltersFromServer(loaded ?? []))
+  const finished = removeUnfinishedFilters(filters ?? [], { loaded: transformFiltersFromServer(loaded ?? []) })
   return finished.length > 0 ? { ...rest, filters: finished } : rest
 }
 
@@ -122,11 +122,11 @@ function withFinishedFiltersOnly(query: CubeQuery, loaded?: Filter[]): CubeQuery
  * undefined when none is. Filters with nothing to leave out, or still as the
  * portlet was loaded with them, come back as they are.
  */
-function finishedStepFilters(held: Filter | Filter[] | undefined, loaded: unknown): Filter | Filter[] | undefined {
+function finishedStepFilters(held: Filter | Filter[] | undefined, loaded: unknown, funnelStep = false): Filter | Filter[] | undefined {
   if (held === undefined || JSON.stringify(held) === JSON.stringify(loaded)) return held
   const filters = stepFilterList(held)
   const previous = loaded ? stepFilterList(loaded as Filter | Filter[]) : []
-  const finished = removeUnfinishedFilters(filters, transformFiltersFromServer(previous))
+  const finished = removeUnfinishedFilters(filters, { loaded: transformFiltersFromServer(previous), funnelStep })
   if (JSON.stringify(finished) === JSON.stringify(filters)) return held
   return finished.length > 1 ? finished : finished[0]
 }

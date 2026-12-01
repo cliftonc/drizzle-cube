@@ -245,18 +245,28 @@ describe('stored portlet filter drafts', () => {
   const emptyMatch = { member: 'Sessions.id', operator: 'equals', values: [] }
   const nested = { or: [{ and: [draft, emptyMatch] }, draft] }
   const kept = { or: [{ and: [emptyMatch] }] }
-  it.each([{}, { values: [''] }, { values: [null] }])('keeps a saved empty selection in all query modes (%j)', values => {
+  it.each([
+    [{}, undefined], [{ values: [] }, undefined], [{ values: [''] }, undefined], [{ values: [null] }, emptyMatch]
+  ] as const)('restores the saved equality result for each query mode (%j)', (values, funnelCondition) => {
     const filter = { member: 'Sessions.id', operator: 'equals', ...values }
     const query = { ...kpi, filters: [filter] }
     expect(parse(query, [], []).queryObject?.filters).toEqual([emptyMatch])
     expect(parse({ queries: [query, query] }, [], []).multiQueryConfig?.queries.map(q => q.filters))
       .toEqual([[emptyMatch], [emptyMatch]])
     expect(parse({ funnel: { steps: [{ filter }, { filter: [filter] }] } }, [], [])
-      .serverFunnelQuery?.funnel.steps.map(step => step.filter)).toEqual([emptyMatch, [emptyMatch]])
+      .serverFunnelQuery?.funnel.steps.map(step => step.filter)).toEqual([funnelCondition, funnelCondition && [funnelCondition]])
     expect(parse({ flow: { startingStep: { filter } } }, [], []).serverFlowQuery?.flow.startingStep.filter).toEqual(emptyMatch)
     const retention = parse({ retention: { cohortFilters: filter, activityFilters: [filter] } }, [], []).serverRetentionQuery
     expect(retention?.retention.cohortFilters).toEqual(emptyMatch)
     expect(retention?.retention.activityFilters).toEqual([emptyMatch])
+  })
+
+  it('keeps the original funnel result when a later equality operand is usable', () => {
+    const step = (values: (string | null)[]) => ({ filter: { member: 'Sessions.id', operator: 'equals', values } })
+    const steps = [step(['', 'first']), step([null, 'second']), step(['third', ''])]
+    expect(parse({ funnel: { steps } }, [], []).serverFunnelQuery?.funnel.steps.map(s => s.filter)).toEqual([
+      undefined, step(['second']).filter, step(['third']).filter
+    ])
   })
 
   it('loads the usable values of a stored membership filter inside a group', () => {
@@ -272,7 +282,7 @@ describe('stored portlet filter drafts', () => {
   })
   it('cleans stored filters in every analysis step', () => {
     const funnel = parse({ funnel: { steps: [{ filter: nested }, { filter: [draft, nested] }] } }, [], [])
-    expect(funnel.serverFunnelQuery?.funnel.steps.map(step => step.filter)).toEqual([kept, [kept]])
+    expect(funnel.serverFunnelQuery?.funnel.steps.map(step => step.filter)).toEqual([undefined, undefined])
     expect(parse({ flow: { startingStep: { filter: nested } } }, [], []).serverFlowQuery?.flow.startingStep.filter).toEqual(kept)
     const retention = parse({ retention: { cohortFilters: nested, activityFilters: [draft] } }, [], []).serverRetentionQuery
     expect(retention?.retention.cohortFilters).toEqual(kept)
