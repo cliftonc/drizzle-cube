@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { aliasedTable, eq } from 'drizzle-orm'
+import { defineCube } from '../src/server/cube-utils'
 import { createTestDatabaseExecutor, createTestSemanticLayer, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { getTestCubes } from './helpers/test-cubes'
@@ -307,6 +309,32 @@ describe('validateQuery of the semantic layer', () => {
   afterAll(() => close())
 
   const validate = (checked: SemanticQuery) => semanticLayer.validateQuery(checked, testSecurityContexts.org1)
+
+  it('returns a validation result for a negative limit', () => {
+    expect(validate({ measures: ['Employees.count'], limit: -1 })).toMatchObject({ isValid: false,
+      reasons: [{ code: 'server.validation.ai.dryRunFailed' }] })
+  })
+
+  it('validates a filter-only time dimension on the same fact join as execution', async () => {
+    const { employees } = await getTestSchema()
+    const people = (await getTestCubes(['Employees'])).get('Employees')!
+    for (const name of ['Profiles', 'Salaries']) {
+      const source = aliasedTable(employees, name.toLowerCase())
+      semanticLayer.registerCube(defineCube(name, {
+        sql: ctx => ({ from: source, where: eq(source.organisationId, Number(ctx.securityContext.organisationId)) }),
+        joins: { Employees: { relationship: 'belongsTo', targetCube: people,
+          on: [{ source: source.id, target: employees.id }] } },
+        dimensions: { id: { name: 'id', type: 'number', sql: source.id, primaryKey: true } },
+        measures: { count: { name: 'count', type: 'countDistinct', sql: source.id } }
+      }))
+    }
+    const q: SemanticQuery = { measures: ['Profiles.count', 'Salaries.count'],
+      timeDimensions: [{ dimension: 'Employees.createdAt', dateRange: ['2020-01-01', '2025-12-31'] }],
+      filters: [{ or: [{ member: 'Employees.name', operator: 'set', values: [] },
+        { member: 'Profiles.id', operator: 'gt', values: [0] }] }] }
+    expect(validate(q).isValid).toBe(true)
+    expect((await semanticLayer.execute(q, testSecurityContexts.org1)).data).toHaveLength(1)
+  })
 
   it.each<[string, SemanticQuery, QueryValidationReason]>([
     ['an or group across cubes the SQL cannot place',

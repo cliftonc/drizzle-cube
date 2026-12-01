@@ -7,6 +7,7 @@
  * circular dependency).
  */
 
+import { normalizeTimeDimensions } from './execution/query-normalizer.js'
 import type { SemanticQuery, Cube, Filter, FilterCondition, MeasureType, TimeDimension, TimeGranularity } from './types/index.js'
 import { getActiveQueryModes } from './query-modes.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
@@ -46,7 +47,7 @@ export interface QueryValidationResult {
   /** Unknown members, when any — see {@link QueryValidationIssue}. */
   issues: QueryValidationIssue[]
   /** One per entry of `errors`, in the same order — see {@link QueryValidationReason}. */
-  reasons: QueryValidationReason[]
+  reasons?: QueryValidationReason[]
 }
 
 /**
@@ -87,7 +88,7 @@ class ValidationErrors {
     this.issues.push({ source, member, message: this.push(key, params, [member]) })
   }
 
-  result(): QueryValidationResult {
+  result(): Required<QueryValidationResult> {
     return {
       isValid: this.isEmpty,
       errors: this.entries.map(entry => entry.message),
@@ -111,7 +112,7 @@ export function validateQueryAgainstCubes(
   cubes: Map<string, Cube>,
   query: SemanticQuery,
   engineType?: EngineType
-): QueryValidationResult {
+): Required<QueryValidationResult> {
   const errors = new ValidationErrors()
   const activeModes = getActiveValidationModes(query)
   if (activeModes.length > 1) {
@@ -146,7 +147,7 @@ export function validateQueryAgainstCubes(
 
   if (query.filters) {
     validateFilters(query.filters, cubes, engineType, errors, referencedCubes)
-    const unappliedFilter = multiFactFilterDiagnostic(query, cubes)
+    const unappliedFilter = multiFactFilterDiagnostic(normalizeTimeDimensions(query), cubes)
     if (unappliedFilter) {
       errors.pushDiagnostic(unappliedFilter)
     }

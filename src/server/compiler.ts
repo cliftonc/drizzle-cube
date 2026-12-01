@@ -884,19 +884,19 @@ export class SemanticLayerCompiler {
    * would before it reaches the database: with a database configured, the
    * query's SQL is built as `dryRun` builds it, and a refusal raised while it
    * is planned or built makes the query invalid.
-   *
-   * @throws Any error other than a refusal that building the SQL raises, as
-   *   `execute` would throw it
    */
-  validateQuery(query: SemanticQuery, securityContext: SecurityContext): QueryValidationResult {
+  validateQuery(query: SemanticQuery, securityContext: SecurityContext): Required<QueryValidationResult> {
     const cubes = this.resolveCubes(securityContext)
     const validation = validateQueryAgainstCubes(cubes, query, this.resolveEngineType())
     if (!validation.isValid || !this.db) return validation
     try {
       this.createQueryExecutor().buildSQL(cubes, query, securityContext)
     } catch (error) {
-      if (!(error instanceof QueryValidationError)) throw error
-      return { isValid: false, errors: [error.message], issues: error.issues, reasons: error.reasons }
+      if (error instanceof QueryValidationError) {
+        return { isValid: false, errors: [error.message], issues: error.issues, reasons: error.reasons }
+      }
+      const code = 'server.validation.ai.dryRunFailed'
+      return { isValid: false, errors: [t(code, { error: String(error) })], issues: [], reasons: [{ code, members: [] }] }
     }
     return validation
   }
