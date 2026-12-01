@@ -7,9 +7,9 @@
  * circular dependency).
  */
 
-import { normalizeTimeDimensions } from './execution/query-normalizer.js'
+import { normalizeTimeDimensions, queryForComparisonPeriod } from './execution/query-normalizer.js'
 import type { SemanticQuery, Cube, Filter, FilterCondition, MeasureType, TimeDimension, TimeGranularity } from './types/index.js'
-import { getActiveQueryModes } from './query-modes.js'
+import { comparisonTimeDimension, getActiveQueryModes } from './query-modes.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
 import {
   validateInDateRange,
@@ -147,7 +147,10 @@ export function validateQueryAgainstCubes(
 
   if (query.filters) {
     validateFilters(query.filters, cubes, engineType, errors, referencedCubes)
-    const unappliedFilter = multiFactFilterDiagnostic(normalizeTimeDimensions(query), cubes)
+    // Every period uses the same dimensions and filter members. Only its bounds differ.
+    const firstRange = comparisonTimeDimension(query)?.compareDateRange?.[0]
+    const periodQuery = firstRange === undefined ? query : queryForComparisonPeriod(query, firstRange)
+    const unappliedFilter = multiFactFilterDiagnostic(normalizeTimeDimensions(periodQuery), cubes)
     if (unappliedFilter) {
       errors.pushDiagnostic(unappliedFilter)
     }

@@ -20,10 +20,14 @@ export interface QueryModeFlags {
 }
 
 /** A query is a comparison when a time dimension carries a compareDateRange with ≥2 ranges. */
-export function hasComparisonMode(query: SemanticQuery): boolean {
-  return query.timeDimensions?.some(td =>
+export function comparisonTimeDimension(query: SemanticQuery) {
+  return query.timeDimensions?.find(td =>
     td.compareDateRange && td.compareDateRange.length >= 2
-  ) ?? false
+  )
+}
+
+export function hasComparisonMode(query: SemanticQuery): boolean {
+  return comparisonTimeDimension(query) !== undefined
 }
 
 /**

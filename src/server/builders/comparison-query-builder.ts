@@ -17,7 +17,8 @@ import type {
   PeriodComparisonMetadata
 } from '../types/index.js'
 import { DateTimeBuilder } from './date-time-builder.js'
-import { hasComparisonMode } from '../query-modes.js'
+import { queryForComparisonPeriod } from '../execution/query-normalizer.js'
+import { comparisonTimeDimension, hasComparisonMode } from '../query-modes.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 
 /**
@@ -64,9 +65,7 @@ export class ComparisonQueryBuilder {
    * Get the time dimension with compareDateRange
    */
   getComparisonTimeDimension(query: SemanticQuery): TimeDimension | undefined {
-    return query.timeDimensions?.find(td =>
-      td.compareDateRange && td.compareDateRange.length >= 2
-    )
+    return comparisonTimeDimension(query)
   }
 
   /**
@@ -142,24 +141,7 @@ export class ComparisonQueryBuilder {
     query: SemanticQuery,
     period: NormalizedPeriod
   ): SemanticQuery {
-    return {
-      ...query,
-      timeDimensions: query.timeDimensions?.map(td => {
-        if (td.compareDateRange) {
-          // Replace compareDateRange with concrete dateRange for this period
-          return {
-            ...td,
-            dateRange: [
-              period.start.toISOString(),
-              period.end.toISOString()
-            ],
-            // Remove compareDateRange to prevent recursion
-            compareDateRange: undefined
-          }
-        }
-        return td
-      })
-    }
+    return queryForComparisonPeriod(query, [period.start.toISOString(), period.end.toISOString()])
   }
 
   /**

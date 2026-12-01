@@ -310,6 +310,48 @@ describe('validateQuery of the semantic layer', () => {
 
   const validate = (checked: SemanticQuery) => semanticLayer.validateQuery(checked, testSecurityContexts.org1)
 
+  it('checks a shared date dimension after splitting the comparison into periods', async () => {
+    const { employees } = await getTestSchema()
+    const joins: NonNullable<Cube['joins']> = {}
+    const people = defineCube('People', {
+      sql: ctx => ({ from: employees, where: eq(employees.organisationId, Number(ctx.securityContext.organisationId)) }),
+      joins,
+      dimensions: {
+        id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true },
+        createdAt: { name: 'createdAt', type: 'time', sql: employees.createdAt }
+      },
+      measures: {}
+    })
+    // Each role has one row per person, so filtering by name selects the same person in both facts.
+    for (const name of ['Contacts', 'Accounts', 'Assignments']) {
+      const role = aliasedTable(employees, name.toLowerCase())
+      const cube = defineCube(name, {
+        sql: ctx => ({ from: role, where: eq(role.organisationId, Number(ctx.securityContext.organisationId)) }),
+        joins: { People: { relationship: 'hasOne', targetCube: people, on: [{ source: role.id, target: employees.id }] } },
+        dimensions: {
+          id: { name: 'id', type: 'number', sql: role.id, primaryKey: true },
+          name: { name: 'name', type: 'string', sql: role.name }
+        },
+        measures: { count: { name: 'count', type: 'countDistinct', sql: role.id } }
+      })
+      joins[name] = { relationship: 'hasOne', targetCube: cube, on: [{ source: employees.id, target: role.id }] }
+      semanticLayer.registerCube(cube)
+    }
+    semanticLayer.registerCube(people)
+    const measures = ['Contacts.count', 'Accounts.count']
+    const filters: Filter[] = [{ member: 'Assignments.name', operator: 'equals', values: ['Sarah Johnson'] }]
+    const dimension = 'People.createdAt'
+    const ranges: [string, string][] = [['2022-01-01', '2022-12-31'], ['2023-01-01', '2023-12-31']]
+    const compared = { measures, filters, timeDimensions: [{ dimension, compareDateRange: ranges }] }
+    expect(validate(compared)).toMatchObject({ isValid: true, reasons: [] })
+    const context = testSecurityContexts.org1
+    const actual = await semanticLayer.execute(compared, context)
+    expect(actual.data.map(row => [row.__periodIndex, row['Contacts.count'], row['Accounts.count']]))
+      .toEqual([[0, 1, 1], [1, 0, 0]])
+    expect(validate({ measures, filters, dimensions: [dimension] }).reasons)
+      .toEqual([{ code: 'server.errors.multiFactFilterOutsideMerge', members: ['Assignments.name'] }])
+  })
+
   it('returns a validation result for a negative limit', () => {
     expect(validate({ measures: ['Employees.count'], limit: -1 })).toMatchObject({ isValid: false,
       reasons: [{ code: 'server.validation.ai.dryRunFailed' }] })
