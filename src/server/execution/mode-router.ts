@@ -10,13 +10,14 @@ import type { Cube, SemanticQuery } from '../types/index.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { validateQueryAgainstCubes, QueryValidationError } from '../query-validator.js'
 import { refusal } from '../validation-diagnostic.js'
+import { getActiveQueryModes, multipleQueryModesDiagnostic, type QueryMode } from '../query-modes.js'
 import type { ComparisonQueryBuilder } from '../builders/comparison-query-builder.js'
 import type { FunnelQueryBuilder } from '../builders/funnel-query-builder.js'
 import type { FlowQueryBuilder } from '../builders/flow-query-builder.js'
 import type { RetentionQueryBuilder } from '../builders/retention-query-builder.js'
 import { t } from '../../i18n/runtime.js'
 
-export type QueryExecutionMode = 'regular' | 'comparison' | 'funnel' | 'flow' | 'retention'
+export type QueryExecutionMode = QueryMode
 
 export interface ModeRouterBuilders {
   comparison: ComparisonQueryBuilder
@@ -36,30 +37,11 @@ export class ModeRouter {
    * Throws if more than one analysis mode is present.
    */
   resolveMode(query: SemanticQuery): QueryExecutionMode {
-    const activeModes: QueryExecutionMode[] = []
-
-    if (this.builders.comparison.hasComparison(query)) {
-      activeModes.push('comparison')
-    }
-    if (this.builders.funnel.hasFunnel(query)) {
-      activeModes.push('funnel')
-    }
-    if (this.builders.flow.hasFlow(query)) {
-      activeModes.push('flow')
-    }
-    if (this.builders.retention.hasRetention(query)) {
-      activeModes.push('retention')
-    }
-
-    if (activeModes.length === 0) {
-      return 'regular'
-    }
-
+    const activeModes = getActiveQueryModes(query)
     if (activeModes.length > 1) {
-      throw new Error(t('server.errors.queryContainsMultipleModes', { modes: activeModes.join(', ') }))
+      throw refusal(multipleQueryModesDiagnostic(activeModes))
     }
-
-    return activeModes[0]
+    return activeModes[0] ?? 'regular'
   }
 
   /**

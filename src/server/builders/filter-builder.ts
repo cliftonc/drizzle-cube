@@ -105,7 +105,9 @@ export class FilterBuilder {
 
     // Filter out empty/null values and values containing null bytes for security
     // For date operators, don't convert values yet - we'll normalize to Date first
-    const filteredValues = values.filter(v => !isDiscardedFilterValue(v)).map(this.databaseAdapter.convertFilterValue)
+    const filteredValues = values.filter(v => !isDiscardedFilterValue(v)).map(value =>
+      field?.type === 'time' && value instanceof Date ? value : this.databaseAdapter.convertFilterValue(value)
+    )
 
     // Every remaining operator needs at least one non-empty value
     if (filteredValues.length === 0) {

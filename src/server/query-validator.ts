@@ -9,7 +9,7 @@
 
 import { normalizeTimeDimensions, queryForComparisonPeriod } from './execution/query-normalizer.js'
 import type { SemanticQuery, Cube, Filter, FilterCondition, MeasureType, TimeDimension, TimeGranularity } from './types/index.js'
-import { comparisonTimeDimension, getActiveQueryModes } from './query-modes.js'
+import { comparisonTimeDimension, getActiveQueryModes, multipleQueryModesDiagnostic } from './query-modes.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
 import {
   validateInDateRange,
@@ -98,10 +98,6 @@ class ValidationErrors {
   }
 }
 
-function getActiveValidationModes(query: SemanticQuery): Exclude<ValidationMode, 'regular'>[] {
-  return getActiveQueryModes(query)
-}
-
 /**
  * Validate a query against a cubes map
  * Standalone function that can be used by both compiler and executor
@@ -114,9 +110,9 @@ export function validateQueryAgainstCubes(
   engineType?: EngineType
 ): Required<QueryValidationResult> {
   const errors = new ValidationErrors()
-  const activeModes = getActiveValidationModes(query)
+  const activeModes = getActiveQueryModes(query)
   if (activeModes.length > 1) {
-    errors.push('server.validation.query.multipleQueryModes', { modes: activeModes.join(', ') })
+    errors.pushDiagnostic(multipleQueryModesDiagnostic(activeModes))
     return errors.result()
   }
 
@@ -182,7 +178,7 @@ function validateFilters(
   referencedCubes: Set<string>
 ): void {
   for (const filter of filters) {
-    validateFilter(filter, cubes, errors, referencedCubes)
+    validateFilter(filter, cubes, errors, referencedCubes, engineType)
   }
   if (errors.isEmpty) {
     validateFilterEngineSupport(filters, engineType, errors)
@@ -726,7 +722,8 @@ function validateFilter(
   filter: any,
   cubes: Map<string, Cube>,
   errors: ValidationErrors,
-  referencedCubes: Set<string>
+  referencedCubes: Set<string>,
+  engineType: EngineType | undefined
 ): void {
   const shapeKeys = FILTER_SHAPE_KEYS.filter(key => key in filter)
   if (shapeKeys.length > 1) {
@@ -744,7 +741,7 @@ function validateFilter(
       return
     }
     for (const subFilter of logicalFilters) {
-      validateFilter(subFilter, cubes, errors, referencedCubes)
+      validateFilter(subFilter, cubes, errors, referencedCubes, engineType)
     }
     if (filter.or) {
       validateOrGroupMemberKinds(filter.or, cubes, errors)
@@ -791,7 +788,9 @@ function validateFilter(
   }
 
   const dimensionType = cube.dimensions[fieldName]?.type
-  if (dimensionType && dimensionType !== 'time' && DATE_FILTER_OPERATORS.has(filter.operator)) {
+  const usesNumericEpoch = dimensionType === 'number' && filter.operator === 'inDateRange' && filter.dateRange == null &&
+    (engineType === 'sqlite' || engineType === undefined)
+  if (dimensionType && dimensionType !== 'time' && !usesNumericEpoch && DATE_FILTER_OPERATORS.has(filter.operator)) {
     errors.push('server.validation.query.dateOperatorNeedsTimeDimension', {
       member: filter.member, operator: filter.operator, type: dimensionType
     })

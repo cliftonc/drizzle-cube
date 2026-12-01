@@ -884,11 +884,16 @@ export class SemanticLayerCompiler {
    * would before it reaches the database: with a database configured, the
    * query's SQL is built as `dryRun` builds it, and a refusal raised while it
    * is planned or built makes the query invalid.
+   * Callers that will plan or execute the query can skip the duplicate build.
    */
-  validateQuery(query: SemanticQuery, securityContext: SecurityContext): Required<QueryValidationResult> {
+  validateQuery(
+    query: SemanticQuery,
+    securityContext: SecurityContext,
+    options: { buildSQL?: boolean } = {}
+  ): Required<QueryValidationResult> {
     const cubes = this.resolveCubes(securityContext)
     const validation = validateQueryAgainstCubes(cubes, query, this.resolveEngineType())
-    if (!validation.isValid || !this.db) return validation
+    if (!validation.isValid || !this.db || options.buildSQL === false) return validation
     try {
       this.createQueryExecutor().buildSQL(cubes, query, securityContext)
     } catch (error) {

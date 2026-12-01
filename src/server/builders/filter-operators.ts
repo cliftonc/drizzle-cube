@@ -79,7 +79,10 @@ const handleEquals: FilterOperatorHandler = (ctx) => {
  * number member's value goes through the adapter's `numberFilterValue`.
  */
 const comparisonValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
-  if (field?.type === 'time' && databaseAdapter.isTimestampInteger()) return dateTimeBuilder.normalizeDate(value) ?? value
+  if (field?.type === 'time' && databaseAdapter.isTimestampInteger()) {
+    // Numeric comparison operands are already in the column's storage units.
+    return typeof value === 'number' ? value : dateTimeBuilder.normalizeDate(value) ?? value
+  }
   return NUMBER_TYPES.has(field?.type) ? databaseAdapter.numberFilterValue(value) : value
 }
 

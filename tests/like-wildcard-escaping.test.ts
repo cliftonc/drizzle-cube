@@ -8,6 +8,8 @@ import { getTestCubes } from './helpers/test-cubes'
 
 describe('String filters match % _ and ! literally', () => {
   let testExecutor: TestExecutor
+  let executor: QueryExecutor
+  let cubes: Map<string, Cube>
   let close: () => void
   let allDepartments: number
 
@@ -23,8 +25,9 @@ describe('String filters match % _ and ! literally', () => {
   beforeAll(async () => {
     const { executor: dbExecutor, close: cleanup } = await createTestDatabaseExecutor()
     close = cleanup
-    const cubes: Map<string, Cube> = await getTestCubes(['Departments'])
-    testExecutor = new TestExecutor(new QueryExecutor(dbExecutor), cubes, testSecurityContexts.org1)
+    cubes = await getTestCubes(['Departments'])
+    executor = new QueryExecutor(dbExecutor)
+    testExecutor = new TestExecutor(executor, cubes, testSecurityContexts.org1)
     allDepartments = await departmentCount()
   })
 
@@ -55,6 +58,15 @@ describe('String filters match % _ and ! literally', () => {
 
   it('should still match a value that contains no wildcard', async () => {
     expect(await departmentCount('contains', 'r&d')).toBe(1)
+  })
+
+  it('declares the escape character used by literal operands', async () => {
+    const preview = await executor.dryRunSQL(cubes, {
+      measures: ['Departments.count'],
+      filters: [{ member: 'Departments.name', operator: 'contains', values: ['_%!'] }]
+    }, testSecurityContexts.org1)
+    expect(preview.sql).toMatch(/\bESCAPE '!'/i)
+    expect(preview.params).toContain('%!_!%!!%')
   })
 
   it('should keep ilike patterns as wildcards', async () => {

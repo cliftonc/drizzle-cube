@@ -1111,6 +1111,22 @@ describe('Silent query drops', () => {
       expect(hours((await executor.execute(allCubes, { ...merged, filters: accepted[0] }, org1)).data))
         .toBe(hours(everyone))
     })
+
+    it('keeps an OR with an empty fact selection and a shared predicate', async () => {
+      const empty: Filter = { member: 'Productivity.linesOfCode', operator: 'equals', values: [] }
+      const order: SemanticQuery['order'] = { 'Employees.name': 'asc' }
+      const expected = await executor.execute(allCubes, { ...merged, filters: [active], order }, org1)
+      const result = await executor.execute(allCubes, { ...merged, filters: [{ or: [empty, active] }], order }, org1)
+      expect(expected.data.length).toBeGreaterThan(0)
+      expect(result.data).toEqual(expected.data)
+
+      const otherEmpty: Filter = { member: 'TimeEntries.allocationType', operator: 'equals', values: [] }
+      const allFalse = { ...merged, filters: [{ or: [empty, otherEmpty] }] }
+      expect(validateQueryAgainstCubes(allCubes, allFalse).reasons).toContainEqual({
+        code: 'server.errors.multiFactOrGroupAcrossCubes',
+        members: ['Productivity.linesOfCode', 'TimeEntries.allocationType']
+      })
+    })
   })
 
   describe('bug 21: a measure filter in a query that counts a joined cube once per row', () => {

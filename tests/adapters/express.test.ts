@@ -64,6 +64,37 @@ describe('Express Adapter', () => {
     expect(app).toBeDefined()
   })
 
+  it.skipIf(getTestDatabaseType() !== 'sqlite')('preserves exact integer parameters in SQL previews', async () => {
+    const id = '9007199254740993'
+    const query = {
+      measures: ['Employees.count'],
+      filters: [{ member: 'Employees.id', operator: 'equals', values: [id] }]
+    }
+    const sql = await request(app).post('/cubejs-api/v1/sql').send(query).expect(200)
+    expect(sql.body.params).toContain(id)
+    const dryRun = await request(app).post('/cubejs-api/v1/dry-run').send(query).expect(200)
+    expect(dryRun.body.sql.params).toContain(id)
+  })
+
+  it('returns the same mixed-mode reason for execution and SQL previews', async () => {
+    const query = {
+      measures: ['Employees.count'],
+      funnel: { steps: [{ name: 'Start' }, { name: 'Finish' }] },
+      timeDimensions: [{
+        dimension: 'Employees.createdAt',
+        granularity: 'day',
+        compareDateRange: [['2024-01-01', '2024-01-07'], ['2024-01-08', '2024-01-14']]
+      }]
+    }
+    const reasons = [{ code: 'server.validation.query.multipleQueryModes', members: [] }]
+    for (const endpoint of ['load', 'sql', 'dry-run']) {
+      const response = await request(app).post(`/cubejs-api/v1/${endpoint}`).send(query).expect(400)
+      expect(response.body.reasons).toEqual(reasons)
+    }
+    const batch = await request(app).post('/cubejs-api/v1/batch').send({ queries: [query] }).expect(200)
+    expect(batch.body.results[0].reasons).toEqual(reasons)
+  })
+
   it('should handle POST /cubejs-api/v1/load', async () => {
     const response = await request(app)
       .post('/cubejs-api/v1/load')

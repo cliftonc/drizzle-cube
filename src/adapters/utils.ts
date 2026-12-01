@@ -27,6 +27,8 @@ export { handleDiscover, handleLoad } from '../server/query-handlers.js'
 export type { DiscoverRequest, LoadRequest, DiscoverResponse } from '../server/query-handlers.js'
 export { formatSqlString } from '../server/sql-format.js'
 import { normalizeQueryFields } from '../server/query-handlers.js'
+import { multipleQueryModesDiagnostic } from '../server/query-modes.js'
+import { refusal } from '../server/validation-diagnostic.js'
 import { t } from '../i18n/runtime.js'
 export { normalizeQueryFields }
 import type {
@@ -148,7 +150,7 @@ function resolveDryRunMode(query: SemanticQuery): DryRunMode {
   }
 
   if (activeModes.length > 1) {
-    throw new Error(`Query contains multiple query modes: ${activeModes.join(', ')}`)
+    throw refusal(multipleQueryModesDiagnostic(activeModes))
   }
 
   return activeModes[0]
@@ -306,7 +308,7 @@ function buildDryRunResponse(options: DryRunResponseOptions) {
     },
     sql: {
       sql: [options.sqlResult.sql],
-      params: options.sqlResult.params || []
+      params: sqlParamsForJson(options.sqlResult.params)
     },
     complexity: options.complexity,
     valid: true,
@@ -473,9 +475,13 @@ export function formatSqlResponse(
 ) {
   return {
     sql: sqlResult.sql,
-    params: sqlResult.params || [],
+    params: sqlParamsForJson(sqlResult.params),
     query
   }
+}
+
+function sqlParamsForJson(params: unknown[] = []): unknown[] {
+  return params.map(value => typeof value === 'bigint' ? value.toString() : value)
 }
 
 /**

@@ -43,7 +43,8 @@ function dryRunFailure(error: unknown) {
   return {
     error: error instanceof Error ? error.message : 'Dry-run validation failed',
     valid: false,
-    ...(error instanceof QueryValidationError && error.reasons.length > 0 && { reasons: error.reasons })
+    ...(error instanceof QueryValidationError && error.reasons.length > 0 && { reasons: error.reasons }),
+    ...(error instanceof QueryValidationError && error.issues.length > 0 && { issues: error.issues })
   }
 }
 
@@ -54,12 +55,12 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
     securityContext: SecurityContext,
     port: HttpPort<TRes>
   ): Promise<TRes> {
-    const validation = semanticLayer.validateQuery(query, securityContext)
+    const validation = semanticLayer.validateQuery(query, securityContext, { buildSQL: false })
     if (!validation.isValid) {
       return port.send(400, formatErrorResponse(
         `Query validation failed: ${validation.errors.join(', ')}`,
         400,
-        undefined,
+        validation.issues,
         validation.reasons
       ))
     }

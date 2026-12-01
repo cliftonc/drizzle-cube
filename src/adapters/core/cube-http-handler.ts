@@ -94,7 +94,7 @@ export function createCubeHttpHandler(options: CubeHttpHandlerOptions): CubeHttp
     // Merge the request locale into the (pre-locale) security context here in the core.
     const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
 
-    const validation = semanticLayer.validateQuery(query, securityContext)
+    const validation = semanticLayer.validateQuery(query, securityContext, { buildSQL: false })
     if (!validation.isValid) {
       return port.send(400, formatErrorResponse(
         `Query validation failed: ${validation.errors.join(', ')}`,

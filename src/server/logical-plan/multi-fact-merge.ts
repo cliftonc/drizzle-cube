@@ -113,7 +113,8 @@ export function multiFactFilterDiagnostic(
     return naming('server.errors.multiFactFilterOutsideMerge', outsideMerge)
   }
 
-  const acrossCubes = new Set(query.filters.flatMap(membersOfOrGroupsAcrossCubes))
+  const acrossCubes = new Set(query.filters.flatMap(filter =>
+    membersOfOrGroupsAcrossCubes(filter, merge.sharedDimensionCubeName)))
   return acrossCubes.size > 0 ? naming('server.errors.multiFactOrGroupAcrossCubes', acrossCubes) : null
 }
 
@@ -121,13 +122,25 @@ export function multiFactFilterDiagnostic(
  * The members of the `or` groups, at any depth, whose filters are on more
  * than one cube.
  */
-function membersOfOrGroupsAcrossCubes(filter: Filter): string[] {
+function membersOfOrGroupsAcrossCubes(filter: Filter, sharedCube: string): string[] {
   if ('member' in filter) return []
   const orFilters = Array.isArray(filter.or) ? filter.or : []
   const members = flattenFilters(orFilters).map(condition => condition.member)
-  if (new Set(members.map(member => member.split('.')[0])).size > 1) return members
+  if (new Set(members.map(member => member.split('.')[0])).size > 1) {
+    // A direct false branch can be absent from a group when every group
+    // still applies the remaining shared branches. An all-false OR cannot
+    // be dropped, and an AND containing false can lose only part of itself.
+    const otherBranches = orFilters.filter(branch => !(
+      'member' in branch && branch.operator === 'equals' &&
+      Array.isArray(branch.values) && branch.values.length === 0
+    ))
+    const otherMembers = flattenFilters(otherBranches)
+    if (otherMembers.length === 0 || otherMembers.some(({ member }) => member.split('.')[0] !== sharedCube)) {
+      return members
+    }
+  }
   const andFilters = Array.isArray(filter.and) ? filter.and : []
-  return [...andFilters, ...orFilters].flatMap(membersOfOrGroupsAcrossCubes)
+  return [...andFilters, ...orFilters].flatMap(branch => membersOfOrGroupsAcrossCubes(branch, sharedCube))
 }
 
 function hasDirectJoinToSharedDimension(
