@@ -316,15 +316,24 @@ export function isFinishedFilter(filter: SimpleFilter): boolean {
 /**
  * Remove the filters a user has not finished filling in, inside groups too,
  * along with the groups this leaves empty. The server rejects an unfinished
- * filter, so a draft must not reach it. A filter in any other shape, such as
- * a group in the server's `{ and: [...] }` format, is left as it is.
+ * filter, so a draft must not reach it.
  */
-export function removeUnfinishedFilters(filters: Filter[]): Filter[] {
+export function removeUnfinishedFilters(filters: Filter[], keep = isFinishedFilter): Filter[] {
   return filters.flatMap((filter): Filter[] => {
-    if (isSimpleFilter(filter)) return isFinishedFilter(filter) ? [filter] : []
-    if (!isGroupFilter(filter)) return [filter]
-    const finished = removeUnfinishedFilters(filter.filters)
-    return finished.length > 0 ? [{ ...filter, filters: finished }] : []
+    if (isSimpleFilter(filter)) return keep(filter) ? [filter] : []
+    if (isGroupFilter(filter)) {
+      const finished = removeUnfinishedFilters(filter.filters, keep)
+      return finished.length ? [{ ...filter, filters: finished }] : []
+    }
+    // Portlets can store the server representation directly.
+    for (const key of ['and', 'or'] as const) {
+      const group = filter as Partial<Record<typeof key, Filter[]>>
+      if (Array.isArray(group[key])) {
+        const finished = removeUnfinishedFilters(group[key], keep)
+        return finished.length ? [{ ...group, [key]: finished } as unknown as Filter] : []
+      }
+    }
+    return [filter]
   })
 }
 

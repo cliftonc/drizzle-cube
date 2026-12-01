@@ -239,3 +239,23 @@ describe('parsePortletQuery universal time placeholder', () => {
     }
   })
 })
+
+describe('stored portlet filter drafts', () => {
+  const draft = { member: 'Sessions.name', operator: 'contains', values: [] }
+  const emptyMatch = { member: 'Sessions.id', operator: 'equals', values: [] }
+  const nested = { or: [{ and: [draft, emptyMatch] }, draft] }
+  const kept = { or: [{ and: [emptyMatch] }] }
+  it('cleans stored single and multi-query filters and preserves an empty equals', () => {
+    const query = { ...kpi, filters: [draft, nested] }
+    expect(parse(query, [], []).queryObject?.filters).toEqual([kept])
+    expect(parse({ queries: [query, query] }, [], []).multiQueryConfig?.queries.map(q => q.filters)).toEqual([[kept], [kept]])
+  })
+  it('cleans stored filters in every analysis step', () => {
+    const funnel = parse({ funnel: { steps: [{ filter: nested }, { filter: [draft, nested] }] } }, [], [])
+    expect(funnel.serverFunnelQuery?.funnel.steps.map(step => step.filter)).toEqual([kept, [kept]])
+    expect(parse({ flow: { startingStep: { filter: nested } } }, [], []).serverFlowQuery?.flow.startingStep.filter).toEqual(kept)
+    const retention = parse({ retention: { cohortFilters: nested, activityFilters: [draft] } }, [], []).serverRetentionQuery
+    expect(retention?.retention.cohortFilters).toEqual(kept)
+    expect(retention?.retention.activityFilters).toBeUndefined()
+  })
+})
