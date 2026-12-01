@@ -45,7 +45,7 @@ export class GroupByBuilder {
    * These measures still require GROUP BY when used with time dimensions.
    */
   isAggregateFunctionType(measureType: string): boolean {
-    const aggTypes = ['count', 'countDistinct', 'sum', 'avg', 'min', 'max',
+    const aggTypes = ['count', 'countDistinct', 'countDistinctApprox', 'sum', 'avg', 'min', 'max',
                       'stddev', 'stddevSamp', 'variance', 'varianceSamp',
                       'median', 'p95', 'p99', 'percentile',
                       'number']

@@ -60,6 +60,13 @@ describe('countDistinctApprox counts distinct values', () => {
     }
   })
 
+  it('should group by the query dimensions when it is the only measure', async () => {
+    const approx = await run({ measures: ['Employees.approxDepartments'], dimensions: ['Employees.isActive'] })
+    const exact = await run({ measures: ['Employees.exactDepartments'], dimensions: ['Employees.isActive'] })
+    expect(approx.map(row => [row['Employees.isActive'], Number(row['Employees.approxDepartments'])]).sort())
+      .toEqual(exact.map(row => [row['Employees.isActive'], Number(row['Employees.exactDepartments'])]).sort())
+  })
+
   it.each(['Productivity.approxDays', 'Productivity.approxDaysTwice'])(
     'counts distinct values inside the existing hasMany subtotal for %s', async measure => {
       const statement = (await executor.generateMultiCubeSQL(cubes, {
