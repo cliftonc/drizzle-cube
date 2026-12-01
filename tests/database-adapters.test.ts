@@ -573,6 +573,12 @@ describe('Database Adapters', () => {
       })
     })
 
+    it('parses long decimal fractions and signed exponents in numeric filters', () => {
+      expect(adapter.numberFilterValue('0.' + '0'.repeat(40000) + '1')).toBe(0)
+      expect(adapter.numberFilterValue('+.125e2')).toBe(12.5)
+      expect(adapter.numberFilterValue('12.x')).toBe('12.x')
+    })
+
     describe('convertFilterValue', () => {
       it('should convert boolean true to 1', () => {
         expect(adapter.convertFilterValue(true)).toBe(1)

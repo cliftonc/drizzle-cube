@@ -518,7 +518,7 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
       const fitsInt64 = integer >= -(2n ** 63n) && integer < 2n ** 63n
       return Number.isSafeInteger(Number(integer)) || !fitsInt64 ? Number(integer) : integer
     }
-    return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text) ? Number(text) : value
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i.test(text) ? Number(text) : value
   }
 
   /**
