@@ -259,6 +259,12 @@ describe('stored portlet filter drafts', () => {
     expect(retention?.retention.activityFilters).toEqual([emptyMatch])
   })
 
+  it('loads the usable values of a stored membership filter inside a group', () => {
+    const filter = { member: 'Sessions.name', operator: 'in', values: ['Anna', '', null] }
+    const saved = { ...kpi, filters: [{ or: [filter, draft] }] }
+    expect(parse(saved, [], []).queryObject?.filters).toEqual([{ or: [{ ...filter, values: ['Anna'] }] }])
+  })
+
   it('cleans stored single and multi-query filters and preserves an empty equals', () => {
     const query = { ...kpi, filters: [draft, nested] }
     expect(parse(query, [], []).queryObject?.filters).toEqual([kept])

@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
+import { removeUnfinishedFilters } from '../../src/client/shared/filters/filterOperations'
 import {
   getApplicableDashboardFilters,
   mergeDashboardAndPortletFilters,
@@ -740,5 +741,13 @@ describe('filterUtils', () => {
         expect(getUnreachableUniversalTimeFilters('not json', [universal], ['date'])).toEqual([])
       })
     })
+  })
+})
+
+describe('cleaning filter operands', () => {
+  it('keeps usable operands and leaves extra bounds for validation', () => {
+    const make = (operator: 'in' | 'gt', values: unknown[]) => ({ member: 'Employees.id', operator, values })
+    const filters = [make('in', ['', null, undefined, 0, 'Anna']), make('gt', [1, '', 2]), make('in', ['', null])]
+    expect(removeUnfinishedFilters(filters)).toEqual([make('in', [0, 'Anna']), make('gt', [1, 2])])
   })
 })

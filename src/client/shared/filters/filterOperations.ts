@@ -300,6 +300,10 @@ export function transformFiltersForServer(filters: Filter[]): any[] {
   return filters.map(transformFilter)
 }
 
+function hasOperand(value: unknown): boolean {
+  return value !== null && value !== undefined && value !== ''
+}
+
 /**
  * Whether the user has filled in a simple filter far enough to send it. A
  * filter that needs values and has none yet, or a between / notBetween
@@ -308,7 +312,7 @@ export function transformFiltersForServer(filters: Filter[]): any[] {
 export function isFinishedFilter(filter: SimpleFilter): boolean {
   if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return true
   if (filter.operator === 'inDateRange' && filter.dateRange) return true
-  const usableValues = (filter.values ?? []).filter(value => value !== null && value !== undefined && value !== '')
+  const usableValues = (filter.values ?? []).filter(hasOperand)
   const needed = filter.operator === 'between' || filter.operator === 'notBetween' ? 2 : 1
   return usableValues.length >= needed
 }
@@ -324,11 +328,13 @@ export function removeUnfinishedFilters(
 ): Filter[] {
   return filters.flatMap((filter): Filter[] => {
     if (isSimpleFilter(filter)) {
-      // Stored equality filters with no operands select no rows, including after a save.
-      if (source === 'portlet' && filter.operator === 'equals' && !isFinishedFilter(filter)) {
-        return [{ ...filter, values: [] }]
+      if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return [filter]
+      if (!isFinishedFilter(filter)) {
+        // A stored equality filter with no operands selects no rows.
+        return source === 'portlet' && filter.operator === 'equals' ? [{ ...filter, values: [] }] : []
       }
-      return isFinishedFilter(filter) ? [filter] : []
+      const values = filter.values?.filter(hasOperand)
+      return values && values.length !== filter.values.length ? [{ ...filter, values }] : [filter]
     }
     if (isGroupFilter(filter)) {
       const finished = removeUnfinishedFilters(filter.filters, source)
