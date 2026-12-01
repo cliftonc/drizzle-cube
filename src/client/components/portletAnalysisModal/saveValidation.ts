@@ -6,7 +6,7 @@
 import type { CubeQuery, Filter, MultiQueryConfig } from '../../types.js'
 import { isMultiQueryConfig } from '../../types.js'
 import type { AnalysisConfig } from '../../types/analysisConfig.js'
-import { removeUnfinishedFilters } from '../../shared/filters/index.js'
+import { removeUnfinishedFilters, transformFiltersFromServer } from '../../shared/filters/index.js'
 
 /** True if a (possibly multi/funnel/flow/retention) query has content worth saving. */
 export function analysisConfigHasContent(query: any): boolean {
@@ -94,7 +94,7 @@ export function withoutUnfinishedFilters(config: AnalysisConfig, loaded?: Analys
   }
   const loadedQueries = loaded?.analysisType === 'query' ? queriesOf(loaded.query) : []
   const toSave = (query: CubeQuery, index: number): CubeQuery =>
-    hasSameFilters(query, loadedQueries[index]) ? query : withFinishedFiltersOnly(query)
+    hasSameFilters(query, loadedQueries[index]) ? query : withFinishedFiltersOnly(query, loadedQueries[index]?.filters)
   const { query } = config
   return {
     ...config,
@@ -110,9 +110,9 @@ function hasSameFilters(query: CubeQuery, loaded: CubeQuery | undefined): boolea
   return loaded !== undefined && JSON.stringify(query.filters ?? []) === JSON.stringify(loaded.filters ?? [])
 }
 
-function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
+function withFinishedFiltersOnly(query: CubeQuery, loaded?: Filter[]): CubeQuery {
   const { filters, ...rest } = query
-  const finished = removeUnfinishedFilters(filters ?? [], 'portlet')
+  const finished = removeUnfinishedFilters(filters ?? [], transformFiltersFromServer(loaded ?? []))
   return finished.length > 0 ? { ...rest, filters: finished } : rest
 }
 
@@ -125,7 +125,8 @@ function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
 function finishedStepFilters(held: Filter | Filter[] | undefined, loaded: unknown): Filter | Filter[] | undefined {
   if (held === undefined || JSON.stringify(held) === JSON.stringify(loaded)) return held
   const filters = stepFilterList(held)
-  const finished = removeUnfinishedFilters(filters, 'portlet')
+  const previous = loaded ? stepFilterList(loaded as Filter | Filter[]) : []
+  const finished = removeUnfinishedFilters(filters, transformFiltersFromServer(previous))
   if (JSON.stringify(finished) === JSON.stringify(filters)) return held
   return finished.length > 1 ? finished : finished[0]
 }

@@ -324,27 +324,46 @@ export function isFinishedFilter(filter: SimpleFilter): boolean {
  */
 export function removeUnfinishedFilters(
   filters: Filter[],
-  source: 'draft' | 'portlet' = 'draft'
+  source: 'draft' | 'portlet' | Filter[] = 'draft'
 ): Filter[] {
-  return filters.flatMap((filter): Filter[] => {
+  // A saved selection can account for only one leaf in the same query, step and group.
+  const loaded = Array.isArray(source) ? [...source] : undefined
+  const currentGroups = loaded && filters.map(filter => isSimpleFilter(filter) ? undefined : JSON.stringify(transformFilterFromServer(filter)))
+  function takeLoaded(matches: (filter: Filter) => boolean): Filter | undefined {
+    if (!loaded) return undefined
+    const index = loaded.findIndex(matches)
+    return index < 0 ? undefined : loaded.splice(index, 1)[0]
+  }
+  function groupSource(type: GroupFilter['type'], index: number) {
+    if (!currentGroups) return source
+    // An inserted sibling must not take a stored selection from a group which is still present.
+    const group = takeLoaded(filter => isGroupFilter(filter) && JSON.stringify(filter) === currentGroups[index]) ??
+      takeLoaded(filter => isGroupFilter(filter) && filter.type === type && !currentGroups.includes(JSON.stringify(filter)))
+    return group && isGroupFilter(group) ? group.filters : []
+  }
+
+  return filters.flatMap((filter, index): Filter[] => {
     if (isSimpleFilter(filter)) {
       if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return [filter]
       if (!isFinishedFilter(filter)) {
-        // A stored equality filter with no operands selects no rows.
-        return source === 'portlet' && filter.operator === 'equals' ? [{ ...filter, values: [] }] : []
+        if (filter.operator !== 'equals') return []
+        if (source === 'portlet') return [{ ...filter, values: [] }]
+        const unchanged = takeLoaded(previous => isSimpleFilter(previous) && previous.operator === 'equals' &&
+          previous.member === filter.member && JSON.stringify(previous.values) === JSON.stringify(filter.values))
+        return unchanged ? [filter] : []
       }
       const values = filter.values?.filter(hasOperand)
       return values && values.length !== filter.values.length ? [{ ...filter, values }] : [filter]
     }
     if (isGroupFilter(filter)) {
-      const finished = removeUnfinishedFilters(filter.filters, source)
+      const finished = removeUnfinishedFilters(filter.filters, groupSource(filter.type, index))
       return finished.length ? [{ ...filter, filters: finished }] : []
     }
     // Portlets can store the server representation directly.
     for (const key of ['and', 'or'] as const) {
       const group = filter as Partial<Record<typeof key, Filter[]>>
       if (Array.isArray(group[key])) {
-        const finished = removeUnfinishedFilters(group[key], source)
+        const finished = removeUnfinishedFilters(group[key], groupSource(key, index))
         return finished.length ? [{ ...group, [key]: finished } as unknown as Filter] : []
       }
     }
