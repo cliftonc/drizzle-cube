@@ -72,12 +72,23 @@ const handleEquals: FilterOperatorHandler = (ctx) => {
   return databaseAdapter.buildBooleanLiteral(false)
 }
 
+/**
+ * The value an ordering, inequality or membership operator compares the member with. An engine that
+ * stores timestamps as integers gets a time member's date as that integer, as
+ * the date operators give it; any other engine reads the date itself. A
+ * number member's value goes through the adapter's `numberFilterValue`.
+ */
+const comparisonValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
+  if (field?.type === 'time' && databaseAdapter.isTimestampInteger()) return dateTimeBuilder.normalizeDate(value) ?? value
+  return NUMBER_TYPES.has(field?.type) ? databaseAdapter.numberFilterValue(value) : value
+}
+
 const handleNotEquals: FilterOperatorHandler = (ctx) => {
   const { fieldExpr, filteredValues } = ctx
   if (filteredValues.length > 1) {
-    return notInArray(fieldExpr as AnyColumn, filteredValues.map(v => equalityValue(ctx, v)))
+    return notInArray(fieldExpr as AnyColumn, filteredValues.map(v => comparisonValue(ctx, v)))
   } else if (filteredValues.length === 1) {
-    return ne(fieldExpr as AnyColumn, equalityValue(ctx, filteredValues[0]))
+    return ne(fieldExpr as AnyColumn, comparisonValue(ctx, filteredValues[0]))
   }
   return null
 }
@@ -98,21 +109,10 @@ const stringCondition = (kind: StringConditionOperator): FilterOperatorHandler =
     return (NEGATED_STRING_OPERATORS.has(kind) ? and(...conditions) : or(...conditions)) as SQL
   }
 
-/**
- * The value an ordering operator compares the member with. An engine that
- * stores timestamps as integers gets a time member's date as that integer, as
- * the date operators give it; any other engine reads the date itself. A
- * number member's value goes through the adapter's `numberFilterValue`.
- */
-const orderedValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
-  if (field?.type === 'time' && databaseAdapter.isTimestampInteger()) return dateTimeBuilder.normalizeDate(value) ?? value
-  return NUMBER_TYPES.has(field?.type) ? databaseAdapter.numberFilterValue(value) : value
-}
-
-const handleGt: FilterOperatorHandler = (ctx) => gt(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
-const handleGte: FilterOperatorHandler = (ctx) => gte(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
-const handleLt: FilterOperatorHandler = (ctx) => lt(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
-const handleLte: FilterOperatorHandler = (ctx) => lte(ctx.fieldExpr as AnyColumn, orderedValue(ctx, ctx.value))
+const handleGt: FilterOperatorHandler = (ctx) => gt(ctx.fieldExpr as AnyColumn, comparisonValue(ctx, ctx.value))
+const handleGte: FilterOperatorHandler = (ctx) => gte(ctx.fieldExpr as AnyColumn, comparisonValue(ctx, ctx.value))
+const handleLt: FilterOperatorHandler = (ctx) => lt(ctx.fieldExpr as AnyColumn, comparisonValue(ctx, ctx.value))
+const handleLte: FilterOperatorHandler = (ctx) => lte(ctx.fieldExpr as AnyColumn, comparisonValue(ctx, ctx.value))
 const handleSet: FilterOperatorHandler = ({ fieldExpr }) => isNotNull(fieldExpr as AnyColumn)
 const handleNotSet: FilterOperatorHandler = ({ fieldExpr }) => isNull(fieldExpr as AnyColumn)
 
@@ -173,8 +173,8 @@ const handleBetween: FilterOperatorHandler = (ctx) => {
   const { fieldExpr, filteredValues } = ctx
   if (filteredValues.length >= 2) {
     return and(
-      gte(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[0])),
-      lte(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[1]))
+      gte(fieldExpr as AnyColumn, comparisonValue(ctx, filteredValues[0])),
+      lte(fieldExpr as AnyColumn, comparisonValue(ctx, filteredValues[1]))
     ) as SQL
   }
   return null
@@ -184,8 +184,8 @@ const handleNotBetween: FilterOperatorHandler = (ctx) => {
   const { fieldExpr, filteredValues } = ctx
   if (filteredValues.length >= 2) {
     return or(
-      lt(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[0])),
-      gt(fieldExpr as AnyColumn, orderedValue(ctx, filteredValues[1]))
+      lt(fieldExpr as AnyColumn, comparisonValue(ctx, filteredValues[0])),
+      gt(fieldExpr as AnyColumn, comparisonValue(ctx, filteredValues[1]))
     ) as SQL
   }
   return null
@@ -193,14 +193,14 @@ const handleNotBetween: FilterOperatorHandler = (ctx) => {
 
 const handleIn: FilterOperatorHandler = (ctx) => {
   if (ctx.filteredValues.length > 0) {
-    return inArray(ctx.fieldExpr as AnyColumn, ctx.filteredValues.map(v => equalityValue(ctx, v)))
+    return inArray(ctx.fieldExpr as AnyColumn, ctx.filteredValues.map(v => comparisonValue(ctx, v)))
   }
   return null
 }
 
 const handleNotIn: FilterOperatorHandler = (ctx) => {
   if (ctx.filteredValues.length > 0) {
-    return notInArray(ctx.fieldExpr as AnyColumn, ctx.filteredValues.map(v => equalityValue(ctx, v)))
+    return notInArray(ctx.fieldExpr as AnyColumn, ctx.filteredValues.map(v => comparisonValue(ctx, v)))
   }
   return null
 }
