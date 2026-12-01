@@ -56,6 +56,8 @@ function queryHasFields(query: CubeQuery | undefined): boolean {
 }
 
 export function preparePortletForEditing(config: AnalysisConfig): AnalysisConfig {
+  if (!config.query) return config
+
   function restoreStep(filter: Filter | Filter[] | undefined) {
     if (!filter) return undefined
     const restored = restoreStoredFilters(Array.isArray(filter) ? filter : [filter])
@@ -71,6 +73,7 @@ export function preparePortletForEditing(config: AnalysisConfig): AnalysisConfig
     }
     case 'funnel': {
       const { funnel } = config.query
+      if (!Array.isArray(funnel?.steps)) return config
       const steps = funnel.steps.map(step => {
         const filters = transformFiltersFromServer(Array.isArray(step.filter) ? step.filter : [step.filter])
         const restored = restoreStoredFilters(filters, 'savedFunnel')
@@ -80,11 +83,13 @@ export function preparePortletForEditing(config: AnalysisConfig): AnalysisConfig
     }
     case 'flow': {
       const { flow } = config.query
+      if (!flow?.startingStep) return config
       const startingStep = { ...flow.startingStep, filter: restoreStep(flow.startingStep.filter) }
       return { ...config, query: { ...config.query, flow: { ...flow, startingStep } } }
     }
     case 'retention': {
       const { retention } = config.query
+      if (!retention) return config
       const cohortFilters = restoreStep(retention.cohortFilters)
       const activityFilters = restoreStep(retention.activityFilters)
       return { ...config, query: { ...config.query, retention: { ...retention, cohortFilters, activityFilters } } }
@@ -104,7 +109,7 @@ export function withoutUnfinishedFilters(config: AnalysisConfig): AnalysisConfig
     const { funnel } = config.query
     const steps = funnel.steps.map(step => ({
       ...step,
-      filter: finishedStepFilters(step.filter as Filter | Filter[] | undefined)
+      filter: finishedStepFilters(step.filter as Filter | Filter[] | undefined, 'funnelSave')
     }))
     return { ...config, query: { ...config.query, funnel: { ...funnel, steps } } }
   }
@@ -145,10 +150,10 @@ function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
  * holds, without the unfinished ones: the filter itself when one is left,
  * undefined when none is. Filters with nothing to leave out come back as they are.
  */
-function finishedStepFilters(held: Filter | Filter[] | undefined): Filter | Filter[] | undefined {
+function finishedStepFilters(held: Filter | Filter[] | undefined, source: 'draft' | 'funnelSave' = 'draft'): Filter | Filter[] | undefined {
   if (held === undefined) return undefined
   const filters = stepFilterList(held)
-  const finished = removeUnfinishedFilters(filters)
+  const finished = removeUnfinishedFilters(filters, source)
   if (JSON.stringify(finished) === JSON.stringify(filters)) return held
   return finished.length > 1 ? finished : finished[0]
 }

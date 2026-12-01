@@ -9,7 +9,6 @@
  */
 
 import type { SemanticQuery } from './types/index.js'
-import type { ValidationDiagnostic } from './validation-diagnostic.js'
 
 export type QueryMode = 'regular' | 'comparison' | 'funnel' | 'flow' | 'retention'
 
@@ -78,10 +77,6 @@ export function getActiveQueryModes(query: SemanticQuery): Exclude<QueryMode, 'r
   if (hasFlowMode(query)) modes.push('flow')
   if (hasRetentionMode(query)) modes.push('retention')
   return modes
-}
-
-export function multipleQueryModesDiagnostic(modes: ReadonlyArray<Exclude<QueryMode, 'regular'>>): ValidationDiagnostic {
-  return { key: 'server.validation.query.multipleQueryModes', params: { modes: modes.join(', ') } }
 }
 
 /** The single priority mode for a query, or 'regular' when none match. */

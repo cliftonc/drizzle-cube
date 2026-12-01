@@ -319,7 +319,7 @@ export function isFinishedFilter(filter: SimpleFilter): boolean {
 
 // The editor keeps loaded filter leaves by reference. A new blank filter
 // can have the same values as a stored empty selection.
-const loadedEmptySelections = new WeakSet<SimpleFilter>()
+const loadedEmptySelections = new WeakMap<SimpleFilter, SimpleFilter>()
 
 export function restoreStoredFilters(filters: Filter[], source: 'portlet' | 'savedFunnel' = 'portlet'): Filter[] {
   return removeUnfinishedFilters(filters, source === 'savedFunnel' ? 'funnelEditor' : 'portletEditor')
@@ -332,7 +332,7 @@ export function restoreStoredFilters(filters: Filter[], source: 'portlet' | 'sav
  */
 export function removeUnfinishedFilters(
   filters: Filter[],
-  source: 'draft' | 'portlet' | 'savedFunnel' | 'portletEditor' | 'funnelEditor' = 'draft'
+  source: 'draft' | 'portlet' | 'savedFunnel' | 'portletEditor' | 'funnelEditor' | 'funnelSave' = 'draft'
 ): Filter[] {
   const loadingEditor = source === 'portletEditor' || source === 'funnelEditor'
   return filters.flatMap((filter): Filter[] => {
@@ -340,15 +340,21 @@ export function removeUnfinishedFilters(
       if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return [filter]
       // Saved funnels skipped a missing first operand or an empty string before building the predicate.
       // A null first operand went through the equality builder along with the rest of the list.
-      const skippedByFunnel = filter.operator === 'equals' &&
+      const skippedByFunnel = filter.dateRange === undefined &&
         (filter.values?.[0] === undefined || filter.values[0] === '')
       if (source === 'savedFunnel' && skippedByFunnel) return []
       if (source === 'funnelEditor' && skippedByFunnel) return [{ ...filter, values: [] }]
       if (!isFinishedFilter(filter)) {
         if (filter.operator !== 'equals') return loadingEditor ? [filter] : []
-        if (source === 'draft') return loadedEmptySelections.has(filter) ? [filter] : []
+        if (source === 'draft' || source === 'funnelSave') {
+          const stored = loadedEmptySelections.get(filter)
+          if (!stored) return []
+          // A stored funnel [] is a legacy draft. Keep the original operand so
+          // the dashboard can distinguish a saved selection that matches nobody.
+          return [source === 'funnelSave' ? stored : filter]
+        }
         const emptySelection = { ...filter, values: [] }
-        if (loadingEditor) loadedEmptySelections.add(emptySelection)
+        if (loadingEditor) loadedEmptySelections.set(emptySelection, filter)
         return [emptySelection]
       }
       const values = filter.values?.filter(hasOperand)

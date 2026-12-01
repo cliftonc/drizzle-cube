@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { integer, sqliteTable } from 'drizzle-orm/sqlite-core'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { defineCube, SemanticLayerCompiler } from '../src/server'
 import type { Filter, FilterOperator } from '../src/server/types'
 
@@ -21,6 +21,7 @@ const eventsCube = defineCube('Events', {
   dimensions: {
     id: { name: 'id', type: 'number', sql: events.id, primaryKey: true },
     createdAt: { name: 'createdAt', type: 'time', sql: events.createdAt },
+    timestampExpr: { name: 'timestampExpr', type: 'time', sql: sql`${events.createdAt}` },
     createdEpoch: { name: 'createdEpoch', type: 'number', sql: events.createdEpoch }
   },
   measures: {}
@@ -49,6 +50,15 @@ describe('SQLite timestamp filters', () => {
         operator: 'inDateRange',
         values: ['2024-01-01', '2024-01-31']
       })).toEqual([1, 2])
+    })
+  })
+
+  it('keeps Date cutoffs in a millisecond timestamp column and in an opaque expression', async () => {
+    await withEvents(async run => {
+      const cutoff = new Date('2024-01-02')
+      expect(await run({ member: 'Events.createdAt', operator: 'gt', values: [cutoff] })).toEqual([2, 3])
+      expect(await run({ member: 'Events.createdAt', operator: 'gt', values: ['2024-01-02'] })).toEqual([2, 3])
+      expect(await run({ member: 'Events.timestampExpr', operator: 'gt', values: [cutoff] })).toEqual([2, 3])
     })
   })
 })

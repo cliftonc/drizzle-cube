@@ -27,7 +27,7 @@ import type {
   ExistenceJoin
 } from '../types/index.js'
 
-import { resolveSqlExpression, resolveCubeReference, resolveJunctionSecurity } from '../cube-utils.js'
+import { resolveSqlExpression, resolveCubeReference, resolveFilterFieldExpr, resolveJunctionSecurity } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
 import { buildSemiJoinCondition, buildCubeSemiJoin, toKeyPairs, type SemiJoinKeyPair } from './semi-join.js'
@@ -672,14 +672,6 @@ export class DrizzleSqlBuilder {
       return null
     }
 
-    // For non-time dimensions, use raw column expression so Drizzle preserves
-    // column type metadata for proper parameter binding (e.g., UUID columns).
-    // Wrapping in sql`` (isolation) loses type metadata, causing PostgreSQL to
-    // bind parameters as text — which fails for typed columns like UUID.
-    // For time dimensions, keep isolated SQL because normalizeDate() returns ISO
-    // strings (not Date objects), and raw PgTimestamp columns would reject them.
-    const isTimeDimension = dimension.type === 'time'
-
     // Try to use cached filter SQL for parameter deduplication (non-CTE cubes only)
     if (context.filterCache) {
       const key = getFilterKey(filter)
@@ -688,9 +680,7 @@ export class DrizzleSqlBuilder {
         return cached
       }
     }
-    const fieldExpr = isTimeDimension
-      ? resolveSqlExpression(dimension.sql, context)
-      : (typeof dimension.sql === 'function' ? dimension.sql(context) : dimension.sql)
+    const fieldExpr = resolveFilterFieldExpr(dimension, context)
 
     return this.buildFilterCondition(
       fieldExpr,

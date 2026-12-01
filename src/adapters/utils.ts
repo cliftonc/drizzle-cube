@@ -27,8 +27,7 @@ export { handleDiscover, handleLoad } from '../server/query-handlers.js'
 export type { DiscoverRequest, LoadRequest, DiscoverResponse } from '../server/query-handlers.js'
 export { formatSqlString } from '../server/sql-format.js'
 import { normalizeQueryFields } from '../server/query-handlers.js'
-import { multipleQueryModesDiagnostic } from '../server/query-modes.js'
-import { refusal } from '../server/validation-diagnostic.js'
+import { multipleQueryModesDiagnostic, refusal } from '../server/validation-diagnostic.js'
 import { t } from '../i18n/runtime.js'
 export { normalizeQueryFields }
 import type {
@@ -176,7 +175,7 @@ function validateDryRunQuery(
   semanticLayer: SemanticLayerCompiler,
   label: string
 ): void {
-  const validation = semanticLayer.validateQuery(query, securityContext)
+  const validation = semanticLayer.validateQuery(query, securityContext, { buildSQL: false })
   if (!validation.isValid) {
     throw new QueryValidationError(
       `${label} validation failed: ${validation.errors.join(', ')}`,

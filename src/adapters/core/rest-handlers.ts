@@ -228,7 +228,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       const options = (body?.options || {}) as ExplainOptions
       const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
 
-      const validation = semanticLayer.validateQuery(query, securityContext)
+      const validation = semanticLayer.validateQuery(query, securityContext, { buildSQL: false })
       if (!validation.isValid) {
         return port.send(400, {
           error: `Query validation failed: ${validation.errors.join(', ')}`,

@@ -4,6 +4,7 @@ import { createSimpleFilter } from '../../../../src/client/shared/filters'
 import { restoreStoredFilters } from '../../../../src/client/shared/filters/filterOperations'
 import { preparePortletForEditing, withoutUnfinishedFilters } from '../../../../src/client/components/portletAnalysisModal/saveValidation'
 import { createAnalysisBuilderStore } from '../../../../src/client/stores/analysisBuilderStore'
+import { parsePortletQuery } from '../../../../src/client/components/analyticsPortlet/parsePortletQuery'
 import type { AnalysisConfig } from '../../../../src/client/types/analysisConfig'
 import type { CubeQuery, Filter } from '../../../../src/client/types'
 
@@ -95,11 +96,34 @@ describe('withoutUnfinishedFilters', () => {
     const config = (filters: Filter[]) => modeConfig('funnel', { funnel: { steps: [{ name: 'First', filter: filters }] } })
     expect(withoutUnfinishedFilters(preparePortletForEditing(config([legacy, added]))).query)
       .toEqual({ funnel: { steps: [{ name: 'First', filter: added }] } })
-    const nullSelection = createSimpleFilter('Events.name', 'equals', [null])
-    expect(withoutUnfinishedFilters(preparePortletForEditing(config([nullSelection]))).query)
-      .toEqual(config([createSimpleFilter('Events.name')]).query)
     const fresh = createSimpleFilter('Events.name', 'equals', ['A'])
     expect(withoutUnfinishedFilters(config([legacy, added])).query).toEqual(config([fresh, added]).query)
+  })
+
+  it.each([
+    { operator: 'equals', values: [null], expected: createSimpleFilter('Events.name') },
+    { operator: 'in', values: ['', 'A'], expected: undefined }
+  ])('preserves a saved funnel $operator through preview, save and dashboard reload', ({ operator, values, expected }) => {
+    const stored = modeConfig('funnel', {
+      funnel: {
+        bindingKey: 'Events.userId',
+        timeDimension: 'Events.timestamp',
+        steps: [
+          { name: 'Start', filter: createSimpleFilter('Events.name', operator, values) },
+          { name: 'Finish', filter: createSimpleFilter('Events.name', 'equals', ['B']) }
+        ]
+      }
+    })
+    const read = (config: AnalysisConfig) => parsePortletQuery({
+      query: JSON.stringify(config.query), shouldSkipQuery: false
+    }).serverFunnelQuery?.funnel.steps[0].filter
+
+    const store = createAnalysisBuilderStore({ disableLocalStorage: true })
+    store.getState().load(preparePortletForEditing(stored))
+    const preview = store.getState().buildFunnelQueryFromSteps()
+    expect(preview?.funnel.steps[0].filter).toEqual(expected ? [expected] : undefined)
+    expect(read(stored)).toEqual(expected)
+    expect(read(withoutUnfinishedFilters(store.getState().save()))).toEqual(expected)
   })
 
   it('leaves out the filters the user has not finished, inside groups too', () => {

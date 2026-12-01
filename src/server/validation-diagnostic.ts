@@ -14,6 +14,10 @@ export interface ValidationDiagnostic {
   members?: string[]
 }
 
+export function multipleQueryModesDiagnostic(modes: readonly string[]): ValidationDiagnostic {
+  return { key: 'server.validation.query.multipleQueryModes', params: { modes: modes.join(', ') } }
+}
+
 export function diagnosticMessage({ key, params }: ValidationDiagnostic): string {
   return t(key, params)
 }

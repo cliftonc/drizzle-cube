@@ -28,6 +28,7 @@ import {
 import type { FilterOperator } from '../types/index.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DateTimeBuilder } from './date-time-builder.js'
+import { toValidDate } from './date-time-helpers.js'
 import { validateInDateRange, dateRangeInputDiagnostic } from './in-date-range-validation.js'
 import { refusal } from '../validation-diagnostic.js'
 
@@ -42,6 +43,7 @@ export interface FilterOperatorContext {
   filteredValues: any[]
   value: any
   field?: any
+  sqliteTimestampMode?: 'timestamp' | 'timestamp_ms'
   databaseAdapter: DatabaseAdapter
   dateTimeBuilder: DateTimeBuilder
 }
@@ -78,10 +80,12 @@ const handleEquals: FilterOperatorHandler = (ctx) => {
  * the date operators give it; any other engine reads the date itself. A
  * number member's value goes through the adapter's `numberFilterValue`.
  */
-const comparisonValue = ({ field, databaseAdapter, dateTimeBuilder }: FilterOperatorContext, value: unknown): unknown => {
+const comparisonValue = ({ field, databaseAdapter, dateTimeBuilder, sqliteTimestampMode }: FilterOperatorContext, value: unknown): unknown => {
   if (field?.type === 'time' && databaseAdapter.isTimestampInteger()) {
-    // Numeric comparison operands are already in the column's storage units.
-    return typeof value === 'number' ? value : dateTimeBuilder.normalizeDate(value) ?? value
+    if (typeof value === 'number') return value
+    if (sqliteTimestampMode === 'timestamp_ms') return toValidDate(value)?.getTime() ?? value
+    if (!sqliteTimestampMode && value instanceof Date) return databaseAdapter.convertFilterValue(value)
+    return dateTimeBuilder.normalizeDate(value) ?? value
   }
   return NUMBER_TYPES.has(field?.type) ? databaseAdapter.numberFilterValue(value) : value
 }

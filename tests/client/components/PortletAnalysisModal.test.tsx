@@ -21,7 +21,7 @@ vi.mock('../../../src/client/components/AnalysisBuilderLazy', () => {
       ref: React.Ref<{ getAnalysisConfig: () => AnalysisConfig | null }>
     ) {
       ReactMock.useImperativeHandle(ref, () => ({
-        getAnalysisConfig: mockGetAnalysisConfig
+        getAnalysisConfig: () => mockGetAnalysisConfig(props.initialQuery)
       }))
       return ReactMock.createElement('div', { 'data-testid': 'analysis-builder' },
         ReactMock.createElement('div', { 'data-testid': 'initial-type' }, props.initialAnalysisType || 'query'),
@@ -300,7 +300,7 @@ describe('PortletAnalysisModal', () => {
       const props = createDefaultProps()
       const query = { measures: ['Sales.total'], filters: [{ member: 'Sales.region', operator: 'equals' as const, values: [] }] }
       props.portlet = createMockPortlet({ analysisConfig: createMockAnalysisConfig({ query }) })
-      mockGetAnalysisConfig.mockReturnValue(createMockAnalysisConfig({ query }))
+      mockGetAnalysisConfig.mockImplementation(initialQuery => createMockAnalysisConfig({ query: initialQuery }))
 
       render(<PortletAnalysisModal {...props} />)
       const titleInput = screen.getByPlaceholderText(/enter portlet title/i)

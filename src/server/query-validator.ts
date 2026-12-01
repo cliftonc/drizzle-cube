@@ -9,7 +9,7 @@
 
 import { normalizeTimeDimensions, queryForComparisonPeriod } from './execution/query-normalizer.js'
 import type { SemanticQuery, Cube, Filter, FilterCondition, MeasureType, TimeDimension, TimeGranularity } from './types/index.js'
-import { comparisonTimeDimension, getActiveQueryModes, multipleQueryModesDiagnostic } from './query-modes.js'
+import { comparisonTimeDimension, getActiveQueryModes } from './query-modes.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
 import {
   validateInDateRange,
@@ -32,7 +32,7 @@ import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
 import type { TranslationKey, TranslationParams } from '../i18n/types.js'
-import { diagnosticReason, type ValidationDiagnostic } from './validation-diagnostic.js'
+import { diagnosticReason, multipleQueryModesDiagnostic, type ValidationDiagnostic } from './validation-diagnostic.js'
 import type { QueryValidationIssue, QueryValidationReason } from './query-validation-error.js'
 
 export { QueryValidationError } from './query-validation-error.js'

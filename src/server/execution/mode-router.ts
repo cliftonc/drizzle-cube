@@ -9,9 +9,8 @@
 import type { Cube, SemanticQuery } from '../types/index.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { validateQueryAgainstCubes, QueryValidationError } from '../query-validator.js'
-import { refusal } from '../validation-diagnostic.js'
-import { getActiveQueryModes, multipleQueryModesDiagnostic, type QueryMode } from '../query-modes.js'
-import type { ComparisonQueryBuilder } from '../builders/comparison-query-builder.js'
+import { multipleQueryModesDiagnostic, refusal } from '../validation-diagnostic.js'
+import { getActiveQueryModes, type QueryMode } from '../query-modes.js'
 import type { FunnelQueryBuilder } from '../builders/funnel-query-builder.js'
 import type { FlowQueryBuilder } from '../builders/flow-query-builder.js'
 import type { RetentionQueryBuilder } from '../builders/retention-query-builder.js'
@@ -20,7 +19,6 @@ import { t } from '../../i18n/runtime.js'
 export type QueryExecutionMode = QueryMode
 
 export interface ModeRouterBuilders {
-  comparison: ComparisonQueryBuilder
   funnel: FunnelQueryBuilder
   flow: FlowQueryBuilder
   retention: RetentionQueryBuilder

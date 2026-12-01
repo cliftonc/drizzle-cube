@@ -113,7 +113,6 @@ export class QueryExecutor {
     this.planOptimiser = planOptimiser ?? new IdentityOptimiser()
     this.rlsSetup = rlsSetup
     this.modeRouter = new ModeRouter({
-      comparison: this.comparisonQueryBuilder,
       funnel: this.funnelQueryBuilder,
       flow: this.flowQueryBuilder,
       retention: this.retentionQueryBuilder

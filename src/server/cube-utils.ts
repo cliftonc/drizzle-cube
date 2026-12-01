@@ -5,6 +5,7 @@
 
 import type { SQL, AnyColumn } from 'drizzle-orm'
 import { and, Column, eq, is, sql } from 'drizzle-orm'
+import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 import type {
   BaseQueryDefinition,
   Cube,
@@ -191,9 +192,11 @@ export function resolveFilterFieldExpr(
   dimension: Dimension,
   ctx: QueryContext
 ): AnyColumn | SQL {
-  return dimension.type === 'time'
-    ? resolveSqlExpression(dimension.sql, ctx)
-    : (typeof dimension.sql === 'function' ? dimension.sql(ctx) : dimension.sql)
+  const expression = typeof dimension.sql === 'function' ? dimension.sql(ctx) : dimension.sql
+  // The filter builder isolates SQLite timestamp columns after reading their storage mode.
+  return dimension.type === 'time' && !is(expression, SQLiteTimestamp)
+    ? isolateSqlExpression(expression)
+    : expression
 }
 
 /**

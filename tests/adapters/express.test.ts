@@ -95,6 +95,17 @@ describe('Express Adapter', () => {
     expect(batch.body.results[0].reasons).toEqual(reasons)
   })
 
+  it('returns a server error when the cube SQL callback fails during explain', async () => {
+    const brokenCube = {
+      ...dynamicEmployeesCube,
+      sql: () => { throw new Error('Failed to resolve the cube source') }
+    }
+    const brokenApp = createCubeApp(createRouterOptions({ cubes: [brokenCube] }))
+    const response = await request(brokenApp).post('/cubejs-api/v1/explain')
+      .send({ measures: ['Employees.count'] }).expect(500)
+    expect(response.body.error).toContain('Failed to resolve the cube source')
+  })
+
   it('should handle POST /cubejs-api/v1/load', async () => {
     const response = await request(app)
       .post('/cubejs-api/v1/load')
