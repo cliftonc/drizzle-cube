@@ -5,7 +5,7 @@ import { createTestDatabaseExecutor, createTestSemanticLayer, getTestSchema } fr
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { getTestCubes } from './helpers/test-cubes'
 import { QueryExecutor } from '../src/server/executor'
-import type { SemanticLayerCompiler } from '../src/server/compiler'
+import { SemanticLayerCompiler } from '../src/server/compiler'
 import { validateQueryAgainstCubes } from '../src/server/query-validator'
 import type { QueryValidationReason } from '../src/server/query-validator'
 import type { Cube, Filter, MeasureType, SemanticQuery } from '../src/server/types'
@@ -149,6 +149,7 @@ const REFUSED: Refused[] = [
 
 describe('Query validation reasons', () => {
   let executor: QueryExecutor
+  let compiler: SemanticLayerCompiler
   let close: () => void
   let cubes: Map<string, Cube>
 
@@ -158,6 +159,8 @@ describe('Query validation reasons', () => {
     executor = new QueryExecutor(db.executor)
     const { employees } = await getTestSchema()
     cubes = await getTestCubes()
+    compiler = new SemanticLayerCompiler({ databaseExecutor: db.executor })
+    for (const cube of cubes.values()) compiler.registerCube(cube)
     const base = cubes.get('Employees')!
     cubes.set('Employees', {
       ...base,
@@ -181,6 +184,31 @@ describe('Query validation reasons', () => {
       name: 'QueryValidationError',
       reasons
     })
+  })
+
+  const measureGroup = { and: [{ member: 'Productivity.recordCount', operator: 'gt' as const, values: [1] }] }
+  it.each<[string, SemanticQuery]>([
+    ['funnel', { funnel: { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date',
+      steps: [{ name: 'First', filter: measureGroup }, { name: 'Second', filter: measureGroup }] } }],
+    ['flow', flow(measureGroup)],
+    ['retention', { retention: { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date',
+      dateRange: { start: '2024-01-01', end: '2024-12-31' }, granularity: 'week', periods: 2,
+      retentionType: 'classic', cohortFilters: measureGroup } }]
+  ])('gives the same reason for a grouped measure filter in a %s step on every entry point', async (_mode, checked) => {
+    const reasons = compiler.validateQuery(checked, testSecurityContexts.org1).reasons
+    expect(reasons.length).toBeGreaterThan(0)
+    for (const reason of reasons) {
+      expect(reason).toEqual({ code: query('stepFilterIsMeasure'), members: ['Productivity.recordCount'] })
+    }
+    const context = testSecurityContexts.org1
+    for (const run of [
+      () => executor.generateSQL(cubes.get('Productivity')!, checked, context),
+      () => executor.generateMultiCubeSQL(cubes, checked, context),
+      () => executor.dryRunSQL(cubes, checked, context),
+      () => executor.execute(cubes, checked, context)
+    ]) {
+      await expect(run()).rejects.toMatchObject({ reasons })
+    }
   })
 
   it('should name the engine an array operator is refused on', () => {

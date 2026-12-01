@@ -8,7 +8,6 @@
 
 import type { Cube, SemanticQuery } from '../types/index.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
-import { safeKey } from '../cube-utils.js'
 import { validateQueryAgainstCubes, QueryValidationError } from '../query-validator.js'
 import { refusal } from '../validation-diagnostic.js'
 import type { ComparisonQueryBuilder } from '../builders/comparison-query-builder.js'
@@ -71,43 +70,31 @@ export class ModeRouter {
     cubes: Map<string, Cube>,
     query: SemanticQuery
   ): void {
-    const validateStandard = () => {
-      const validation = validateQueryAgainstCubes(cubes, query, this.engineType)
-      if (!validation.isValid) {
-        throw new QueryValidationError(
-          t('server.errors.queryValidationFailed', { errors: validation.errors.join(', ') }),
-          validation.issues,
-          validation.reasons
-        )
-      }
+    const shared = validateQueryAgainstCubes(cubes, query, this.engineType)
+    if (!shared.isValid) {
+      throw new QueryValidationError(
+        t('server.errors.queryValidationFailed', { errors: shared.errors.join(', ') }),
+        shared.issues,
+        shared.reasons
+      )
     }
 
-    const validators: Record<QueryExecutionMode, () => void> = {
-      regular: validateStandard,
-      comparison: validateStandard,
-      funnel: () => {
-        const validation = this.builders.funnel.validateConfig(query.funnel!, cubes)
-        if (!validation.isValid) {
-          throw refusal({ key: 'server.errors.funnelValidationFailed', params: { errors: validation.errors.join(', ') } })
-        }
-        validateStandard()
-      },
-      flow: () => {
-        const validation = this.builders.flow.validateConfig(query.flow!, cubes)
-        if (!validation.isValid) {
-          throw refusal({ key: 'server.errors.flowValidationFailed', params: { errors: validation.errors.join(', ') } })
-        }
-        validateStandard()
-      },
-      retention: () => {
-        const validation = this.builders.retention.validateConfig(query.retention!, cubes)
-        if (!validation.isValid) {
-          throw refusal({ key: 'server.errors.retentionValidationFailed', params: { errors: validation.errors.join(', ') } })
-        }
-        validateStandard()
+    switch (mode) {
+      case 'funnel': {
+        const config = this.builders.funnel.validateConfig(query.funnel!, cubes)
+        if (!config.isValid) throw refusal({ key: 'server.errors.funnelValidationFailed', params: { errors: config.errors.join(', ') } })
+        break
+      }
+      case 'flow': {
+        const config = this.builders.flow.validateConfig(query.flow!, cubes)
+        if (!config.isValid) throw refusal({ key: 'server.errors.flowValidationFailed', params: { errors: config.errors.join(', ') } })
+        break
+      }
+      case 'retention': {
+        const config = this.builders.retention.validateConfig(query.retention!, cubes)
+        if (!config.isValid) throw refusal({ key: 'server.errors.retentionValidationFailed', params: { errors: config.errors.join(', ') } })
+        break
       }
     }
-
-    validators[safeKey(mode) as QueryExecutionMode]()
   }
 }
