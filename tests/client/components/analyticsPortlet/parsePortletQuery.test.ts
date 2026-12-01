@@ -245,6 +245,20 @@ describe('stored portlet filter drafts', () => {
   const emptyMatch = { member: 'Sessions.id', operator: 'equals', values: [] }
   const nested = { or: [{ and: [draft, emptyMatch] }, draft] }
   const kept = { or: [{ and: [emptyMatch] }] }
+  it.each([{}, { values: [''] }, { values: [null] }])('keeps a saved empty selection in all query modes (%j)', values => {
+    const filter = { member: 'Sessions.id', operator: 'equals', ...values }
+    const query = { ...kpi, filters: [filter] }
+    expect(parse(query, [], []).queryObject?.filters).toEqual([emptyMatch])
+    expect(parse({ queries: [query, query] }, [], []).multiQueryConfig?.queries.map(q => q.filters))
+      .toEqual([[emptyMatch], [emptyMatch]])
+    expect(parse({ funnel: { steps: [{ filter }, { filter: [filter] }] } }, [], [])
+      .serverFunnelQuery?.funnel.steps.map(step => step.filter)).toEqual([emptyMatch, [emptyMatch]])
+    expect(parse({ flow: { startingStep: { filter } } }, [], []).serverFlowQuery?.flow.startingStep.filter).toEqual(emptyMatch)
+    const retention = parse({ retention: { cohortFilters: filter, activityFilters: [filter] } }, [], []).serverRetentionQuery
+    expect(retention?.retention.cohortFilters).toEqual(emptyMatch)
+    expect(retention?.retention.activityFilters).toEqual([emptyMatch])
+  })
+
   it('cleans stored single and multi-query filters and preserves an empty equals', () => {
     const query = { ...kpi, filters: [draft, nested] }
     expect(parse(query, [], []).queryObject?.filters).toEqual([kept])

@@ -318,18 +318,27 @@ export function isFinishedFilter(filter: SimpleFilter): boolean {
  * along with the groups this leaves empty. The server rejects an unfinished
  * filter, so a draft must not reach it.
  */
-export function removeUnfinishedFilters(filters: Filter[], keep = isFinishedFilter): Filter[] {
+export function removeUnfinishedFilters(
+  filters: Filter[],
+  source: 'draft' | 'portlet' = 'draft'
+): Filter[] {
   return filters.flatMap((filter): Filter[] => {
-    if (isSimpleFilter(filter)) return keep(filter) ? [filter] : []
+    if (isSimpleFilter(filter)) {
+      // Stored equality filters with no operands select no rows, including after a save.
+      if (source === 'portlet' && filter.operator === 'equals' && !isFinishedFilter(filter)) {
+        return [{ ...filter, values: [] }]
+      }
+      return isFinishedFilter(filter) ? [filter] : []
+    }
     if (isGroupFilter(filter)) {
-      const finished = removeUnfinishedFilters(filter.filters, keep)
+      const finished = removeUnfinishedFilters(filter.filters, source)
       return finished.length ? [{ ...filter, filters: finished }] : []
     }
     // Portlets can store the server representation directly.
     for (const key of ['and', 'or'] as const) {
       const group = filter as Partial<Record<typeof key, Filter[]>>
       if (Array.isArray(group[key])) {
-        const finished = removeUnfinishedFilters(group[key], keep)
+        const finished = removeUnfinishedFilters(group[key], source)
         return finished.length ? [{ ...group, [key]: finished } as unknown as Filter] : []
       }
     }

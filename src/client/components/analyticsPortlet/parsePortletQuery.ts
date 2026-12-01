@@ -28,7 +28,7 @@ import {
   applyUniversalTimeFilters,
   getTimeDimensionUniversalFilters
 } from '../../utils/filterUtils.js'
-import { isFinishedFilter, removeUnfinishedFilters } from '../../shared/filters/filterOperations.js'
+import { removeUnfinishedFilters } from '../../shared/filters/filterOperations.js'
 import { applyAutoGranularity } from '../../utils/autoGranularity.js'
 
 export interface ParsedPortletQuery {
@@ -148,8 +148,7 @@ function applyUniversalTimeToFunnel(
 
 // A saved empty equals is an explicit empty selection in the query API.
 function storedFilters(filters: Filter[] | undefined) {
-  return filters && removeUnfinishedFilters(filters, filter =>
-    (filter.operator === 'equals' && filter.values?.length === 0) || isFinishedFilter(filter))
+  return filters && removeUnfinishedFilters(filters, 'portlet')
 }
 
 function storedStepFilter(filter: Filter | Filter[] | undefined) {

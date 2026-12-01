@@ -13,6 +13,20 @@ const modeConfig = (analysisType: 'funnel' | 'flow' | 'retention', query: unknow
   ({ version: 1, analysisType, activeView: 'chart', charts: { [analysisType]: chart }, query }) as AnalysisConfig
 
 describe('withoutUnfinishedFilters', () => {
+  it('keeps an explicit empty selection when saving alongside an unfinished filter', () => {
+    const empty: Filter = { member: 'Employees.name', operator: 'equals', values: [] }
+    const edited = queryConfig({ filters: [draft, empty] })
+    expect(withoutUnfinishedFilters(edited).query).toEqual({ filters: [empty] })
+    const steps = [{ name: 'First', filter: [draft, empty] }]
+    expect(withoutUnfinishedFilters(modeConfig('funnel', { funnel: { steps } })).query)
+      .toEqual({ funnel: { steps: [{ name: 'First', filter: empty }] } })
+    expect(withoutUnfinishedFilters(modeConfig('flow', { flow: { startingStep: steps[0] } })).query)
+      .toEqual({ flow: { startingStep: { name: 'First', filter: empty } } })
+    expect(withoutUnfinishedFilters(modeConfig('retention', {
+      retention: { cohortFilters: [empty, draft], activityFilters: [empty, draft] }
+    })).query).toEqual({ retention: { cohortFilters: empty, activityFilters: empty } })
+  })
+
   it('leaves out the filters the user has not finished, inside groups too', () => {
     const query: CubeQuery = {
       measures: ['Employees.count'],

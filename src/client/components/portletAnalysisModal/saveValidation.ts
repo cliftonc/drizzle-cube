@@ -112,7 +112,7 @@ function hasSameFilters(query: CubeQuery, loaded: CubeQuery | undefined): boolea
 
 function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
   const { filters, ...rest } = query
-  const finished = removeUnfinishedFilters(filters ?? [])
+  const finished = removeUnfinishedFilters(filters ?? [], 'portlet')
   return finished.length > 0 ? { ...rest, filters: finished } : rest
 }
 
@@ -125,7 +125,7 @@ function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
 function finishedStepFilters(held: Filter | Filter[] | undefined, loaded: unknown): Filter | Filter[] | undefined {
   if (held === undefined || JSON.stringify(held) === JSON.stringify(loaded)) return held
   const filters = stepFilterList(held)
-  const finished = removeUnfinishedFilters(filters)
+  const finished = removeUnfinishedFilters(filters, 'portlet')
   if (JSON.stringify(finished) === JSON.stringify(filters)) return held
   return finished.length > 1 ? finished : finished[0]
 }
