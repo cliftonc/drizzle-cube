@@ -48,8 +48,7 @@ export function buildCubeQuery(
     }
   }
 
-  // Strip filters the user has not finished (e.g., {member: "X.id", values: [], operator: "equals"})
-  // The server rejects them
+  // Leave unfinished editor filters out of the preview.
   filteredFilters = removeUnfinishedFilters(filteredFilters)
 
   const query: CubeQuery = {

@@ -317,6 +317,14 @@ export function isFinishedFilter(filter: SimpleFilter): boolean {
   return usableValues.length >= needed
 }
 
+// The editor keeps loaded filter leaves by reference. A new blank filter
+// can have the same values as a stored empty selection.
+const loadedEmptySelections = new WeakSet<SimpleFilter>()
+
+export function restoreStoredFilters(filters: Filter[], source: 'portlet' | 'savedFunnel' = 'portlet'): Filter[] {
+  return removeUnfinishedFilters(filters, source === 'savedFunnel' ? 'funnelEditor' : 'portletEditor')
+}
+
 /**
  * Remove the filters a user has not finished filling in, inside groups too,
  * along with the groups this leaves empty. The server rejects an unfinished
@@ -324,25 +332,10 @@ export function isFinishedFilter(filter: SimpleFilter): boolean {
  */
 export function removeUnfinishedFilters(
   filters: Filter[],
-  source: 'draft' | 'portlet' | 'savedFunnel' | { loaded: Filter[]; funnelStep?: boolean } = 'draft'
+  source: 'draft' | 'portlet' | 'savedFunnel' | 'portletEditor' | 'funnelEditor' = 'draft'
 ): Filter[] {
-  // A saved selection can account for only one leaf in the same query, step and group.
-  const loaded = typeof source === 'object' ? [...source.loaded] : undefined
-  const currentGroups = loaded && filters.map(filter => isSimpleFilter(filter) ? undefined : JSON.stringify(transformFilterFromServer(filter)))
-  function takeLoaded(matches: (filter: Filter) => boolean): Filter | undefined {
-    if (!loaded) return undefined
-    const index = loaded.findIndex(matches)
-    return index < 0 ? undefined : loaded.splice(index, 1)[0]
-  }
-  function groupSource(type: GroupFilter['type'], index: number) {
-    if (typeof source === 'string' || !currentGroups) return source
-    // An inserted sibling must not take a stored selection from a group which is still present.
-    const group = takeLoaded(filter => isGroupFilter(filter) && JSON.stringify(filter) === currentGroups[index]) ??
-      takeLoaded(filter => isGroupFilter(filter) && filter.type === type && !currentGroups.includes(JSON.stringify(filter)))
-    return { ...source, loaded: group && isGroupFilter(group) ? group.filters : [] }
-  }
-
-  return filters.flatMap((filter, index): Filter[] => {
+  const loadingEditor = source === 'portletEditor' || source === 'funnelEditor'
+  return filters.flatMap((filter): Filter[] => {
     if (isSimpleFilter(filter)) {
       if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return [filter]
       // Saved funnels skipped a missing first operand or an empty string before building the predicate.
@@ -350,27 +343,26 @@ export function removeUnfinishedFilters(
       const skippedByFunnel = filter.operator === 'equals' &&
         (filter.values?.[0] === undefined || filter.values[0] === '')
       if (source === 'savedFunnel' && skippedByFunnel) return []
-      const finished = isFinishedFilter(filter)
-      if (!finished || (typeof source === 'object' && source.funnelStep && skippedByFunnel)) {
-        if (filter.operator !== 'equals') return []
-        if (source === 'portlet' || source === 'savedFunnel') return [{ ...filter, values: [] }]
-        const unchanged = takeLoaded(previous => isSimpleFilter(previous) && previous.operator === 'equals' &&
-          previous.member === filter.member && JSON.stringify(previous.values) === JSON.stringify(filter.values))
-        if (unchanged) return [filter]
-        if (!finished) return []
+      if (source === 'funnelEditor' && skippedByFunnel) return [{ ...filter, values: [] }]
+      if (!isFinishedFilter(filter)) {
+        if (filter.operator !== 'equals') return loadingEditor ? [filter] : []
+        if (source === 'draft') return loadedEmptySelections.has(filter) ? [filter] : []
+        const emptySelection = { ...filter, values: [] }
+        if (loadingEditor) loadedEmptySelections.add(emptySelection)
+        return [emptySelection]
       }
       const values = filter.values?.filter(hasOperand)
       return values && values.length !== filter.values.length ? [{ ...filter, values }] : [filter]
     }
     if (isGroupFilter(filter)) {
-      const finished = removeUnfinishedFilters(filter.filters, groupSource(filter.type, index))
+      const finished = removeUnfinishedFilters(filter.filters, source)
       return finished.length ? [{ ...filter, filters: finished }] : []
     }
     // Portlets can store the server representation directly.
     for (const key of ['and', 'or'] as const) {
       const group = filter as Partial<Record<typeof key, Filter[]>>
       if (Array.isArray(group[key])) {
-        const finished = removeUnfinishedFilters(group[key], groupSource(key, index))
+        const finished = removeUnfinishedFilters(group[key], source)
         return finished.length ? [{ ...group, [key]: finished } as unknown as Filter] : []
       }
     }

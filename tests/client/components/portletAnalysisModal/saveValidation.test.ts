@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { buildCubeQuery } from '../../../../src/client/components/AnalysisBuilder/utils/queryUtils'
 import { createSimpleFilter } from '../../../../src/client/shared/filters'
-import { withoutUnfinishedFilters } from '../../../../src/client/components/portletAnalysisModal/saveValidation'
+import { restoreStoredFilters } from '../../../../src/client/shared/filters/filterOperations'
+import { preparePortletForEditing, withoutUnfinishedFilters } from '../../../../src/client/components/portletAnalysisModal/saveValidation'
+import { createAnalysisBuilderStore } from '../../../../src/client/stores/analysisBuilderStore'
 import type { AnalysisConfig } from '../../../../src/client/types/analysisConfig'
 import type { CubeQuery, Filter } from '../../../../src/client/types'
 
@@ -15,21 +17,50 @@ const modeConfig = (analysisType: 'funnel' | 'flow' | 'retention', query: unknow
   ({ version: 1, analysisType, activeView: 'chart', charts: { [analysisType]: chart }, query }) as AnalysisConfig
 
 describe('withoutUnfinishedFilters', () => {
+  it('keeps a saved empty retention selection in the preview while leaving out a new empty draft', () => {
+    const stored = createSimpleFilter('Events.country')
+    const newDraft = createSimpleFilter('Events.name')
+    const config = preparePortletForEditing(modeConfig('retention', {
+      retention: {
+        timeDimension: 'Events.timestamp',
+        bindingKey: 'Events.userId',
+        dateRange: { start: '2024-01-01', end: '2024-02-01' },
+        granularity: 'week',
+        periods: 4,
+        retentionType: 'classic',
+        cohortFilters: { or: [stored, finished] },
+        activityFilters: stored
+      }
+    }))
+    const store = createAnalysisBuilderStore({ disableLocalStorage: true })
+    store.getState().load(config)
+    store.getState().addRetentionCohortFilter(newDraft)
+    store.getState().addRetentionActivityFilter(newDraft)
+
+    const preview = store.getState().buildRetentionQuery()
+    expect(preview?.retention.cohortFilters).toEqual({ or: [stored, finished] })
+    expect(preview?.retention.activityFilters).toEqual(stored)
+    expect(withoutUnfinishedFilters(store.getState().save()).query).toEqual(preview)
+
+    store.getState().removeRetentionActivityFilter(0)
+    store.getState().addRetentionActivityFilter(createSimpleFilter('Events.country'))
+    const withoutStored = store.getState().buildRetentionQuery()
+    expect(withoutStored?.retention.activityFilters).toBeUndefined()
+    expect(withoutUnfinishedFilters(store.getState().save()).query).toEqual(withoutStored)
+  })
+
   it('keeps an explicit empty selection when saving alongside an unfinished filter', () => {
-    const empty: Filter = { member: 'Employees.name', operator: 'equals', values: [] }
+    const [empty] = restoreStoredFilters([createSimpleFilter('Employees.name')])
     const edited = queryConfig({ filters: [draft, empty] })
-    expect(withoutUnfinishedFilters(edited, queryConfig({ filters: [empty] })).query).toEqual({ filters: [empty] })
-    const stored = { name: 'First', filter: empty }
+    expect(withoutUnfinishedFilters(edited).query).toEqual({ filters: [empty] })
     const steps = [{ name: 'First', filter: [draft, empty] }]
-    expect(withoutUnfinishedFilters(modeConfig('funnel', { funnel: { steps } }),
-      modeConfig('funnel', { funnel: { steps: [stored] } })).query)
+    expect(withoutUnfinishedFilters(modeConfig('funnel', { funnel: { steps } })).query)
       .toEqual({ funnel: { steps: [{ name: 'First', filter: empty }] } })
-    expect(withoutUnfinishedFilters(modeConfig('flow', { flow: { startingStep: steps[0] } }),
-      modeConfig('flow', { flow: { startingStep: stored } })).query)
+    expect(withoutUnfinishedFilters(modeConfig('flow', { flow: { startingStep: steps[0] } })).query)
       .toEqual({ flow: { startingStep: { name: 'First', filter: empty } } })
     expect(withoutUnfinishedFilters(modeConfig('retention', {
       retention: { cohortFilters: [empty, draft], activityFilters: [empty, draft] }
-    }), modeConfig('retention', { retention: { cohortFilters: empty, activityFilters: empty } })).query)
+    })).query)
       .toEqual({ retention: { cohortFilters: empty, activityFilters: empty } })
   })
 
@@ -38,33 +69,35 @@ describe('withoutUnfinishedFilters', () => {
     const filters = [finished, createSimpleFilter('Employees.name')]
     const preview = buildCubeQuery(metrics, [], filters)
     const edited = queryConfig({ ...preview, filters })
-    const loaded = queryConfig({ ...preview, filters: [finished] })
-    expect(withoutUnfinishedFilters(edited, loaded).query).toEqual(preview)
     expect(withoutUnfinishedFilters(edited).query).toEqual(preview)
   })
 
   it('keeps only the loaded empty selection in its original group', () => {
     const empty = createSimpleFilter('Employees.name')
     const group = (filters: Filter[]): Filter => ({ type: 'or', filters })
-    const loaded = queryConfig({ filters: [group([empty, finished])] })
-    const edited = queryConfig({ filters: [empty, group([finished, empty, empty])] })
-    expect(withoutUnfinishedFilters(edited, loaded).query).toEqual({ filters: [group([finished, empty])] })
+    const [stored] = restoreStoredFilters([empty])
+    const edited = queryConfig({ filters: [empty, group([finished, stored, empty])] })
+    expect(withoutUnfinishedFilters(edited).query).toEqual({ filters: [group([finished, empty])] })
   })
 
   it('preserves a loaded group when a new sibling group uses the same member', () => {
     const empty = createSimpleFilter('Employees.name')
+    const [stored] = restoreStoredFilters([empty])
     const other = createSimpleFilter('Employees.salary', 'gt', [100])
     const group = (...filters: Filter[]): Filter => ({ type: 'or', filters })
-    const loaded = queryConfig({ filters: [group(empty, finished)] })
-    const edited = queryConfig({ filters: [group(empty, other), group(empty, finished)] })
-    expect(withoutUnfinishedFilters(edited, loaded).query).toEqual({ filters: [group(other), group(empty, finished)] })
+    const edited = queryConfig({ filters: [group(empty, other), group(stored, finished)] })
+    expect(withoutUnfinishedFilters(edited).query).toEqual({ filters: [group(other), group(empty, finished)] })
   })
 
-  it('preserves the leading blank of a stored funnel equality when another filter changes', () => {
+  it('keeps the saved funnel meaning of a leading blank and normalizes a new selection', () => {
     const legacy = createSimpleFilter('Events.name', 'equals', ['', 'A'])
     const added = createSimpleFilter('Events.id', 'gt', [1])
     const config = (filters: Filter[]) => modeConfig('funnel', { funnel: { steps: [{ name: 'First', filter: filters }] } })
-    expect(withoutUnfinishedFilters(config([legacy, added]), config([legacy])).query).toEqual(config([legacy, added]).query)
+    expect(withoutUnfinishedFilters(preparePortletForEditing(config([legacy, added]))).query)
+      .toEqual({ funnel: { steps: [{ name: 'First', filter: added }] } })
+    const nullSelection = createSimpleFilter('Events.name', 'equals', [null])
+    expect(withoutUnfinishedFilters(preparePortletForEditing(config([nullSelection]))).query)
+      .toEqual(config([createSimpleFilter('Events.name')]).query)
     const fresh = createSimpleFilter('Events.name', 'equals', ['A'])
     expect(withoutUnfinishedFilters(config([legacy, added])).query).toEqual(config([fresh, added]).query)
   })
@@ -91,18 +124,18 @@ describe('withoutUnfinishedFilters', () => {
     })
   })
 
-  it('keeps every filter of a query whose filters are the ones it was loaded with', () => {
-    const loaded = queryConfig({ measures: ['Employees.count'], filters: [finished, draft] })
-    const retitled = queryConfig({ measures: ['Employees.count'], dimensions: ['Employees.department'], filters: [finished, draft] })
+  it('keeps the effective filters of a saved query when editing its dimensions', () => {
+    const empty = createSimpleFilter('Employees.active')
+    const fromStorage = preparePortletForEditing(queryConfig({
+      measures: ['Employees.count'], filters: [finished, draft, empty]
+    }))
+    const store = createAnalysisBuilderStore({ disableLocalStorage: true })
+    store.getState().load(fromStorage)
+    store.getState().addBreakdown('Employees.department', false)
 
-    expect(withoutUnfinishedFilters(retitled, loaded)).toEqual(retitled)
-  })
-
-  it('leaves unfinished filters out once the user has changed the filters of a loaded query', () => {
-    const loaded = queryConfig({ measures: ['Employees.count'], filters: [draft] })
-    const edited = queryConfig({ measures: ['Employees.count'], filters: [draft, finished] })
-
-    expect(withoutUnfinishedFilters(edited, loaded).query).toEqual({ measures: ['Employees.count'], filters: [finished] })
+    const saved = withoutUnfinishedFilters(store.getState().save()).query
+    expect(saved).toMatchObject({ dimensions: ['Employees.department'], filters: [finished, empty] })
+    expect(store.getState().buildCurrentQuery().filters).toEqual([finished, empty])
   })
 
   it('drops the filters key when no filter is finished, in every query of a multi-query config', () => {
@@ -154,15 +187,13 @@ describe('withoutUnfinishedFilters', () => {
     expect(withoutUnfinishedFilters(config).query).toEqual({ retention: { ...retention, cohortFilters: finished } })
   })
 
-  it('keeps every step filter that is as the portlet was loaded with', () => {
+  it('keeps completed filters on a saved step while editing another step', () => {
     const funnel = { bindingKey: 'Events.userId', timeDimension: 'Events.timestamp' }
     const stored = { name: 'One', filter: { and: [finished, draft] } }
-    const loaded = modeConfig('funnel', { funnel: { ...funnel, steps: [stored, { name: 'Two', filter: draft }] } })
     const edited = modeConfig('funnel', { funnel: { ...funnel, steps: [stored, { name: 'Two', filter: [draft, finished] }] } })
 
-    expect(withoutUnfinishedFilters(loaded, loaded)).toEqual(loaded)
-    expect(withoutUnfinishedFilters(edited, loaded).query).toEqual({
-      funnel: { ...funnel, steps: [stored, { name: 'Two', filter: finished }] }
+    expect(withoutUnfinishedFilters(edited).query).toEqual({
+      funnel: { ...funnel, steps: [{ name: 'One', filter: finished }, { name: 'Two', filter: finished }] }
     })
   })
 })

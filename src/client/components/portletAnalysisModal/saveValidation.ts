@@ -3,10 +3,11 @@
  * the save handler flat.
  */
 
-import type { CubeQuery, Filter, MultiQueryConfig } from '../../types.js'
+import type { CubeQuery, Filter } from '../../types.js'
 import { isMultiQueryConfig } from '../../types.js'
 import type { AnalysisConfig } from '../../types/analysisConfig.js'
 import { removeUnfinishedFilters, transformFiltersFromServer } from '../../shared/filters/index.js'
+import { restoreStoredFilters } from '../../shared/filters/filterOperations.js'
 
 /** True if a (possibly multi/funnel/flow/retention) query has content worth saving. */
 export function analysisConfigHasContent(query: any): boolean {
@@ -54,79 +55,100 @@ function queryHasFields(query: CubeQuery | undefined): boolean {
   )
 }
 
+export function preparePortletForEditing(config: AnalysisConfig): AnalysisConfig {
+  function restoreStep(filter: Filter | Filter[] | undefined) {
+    if (!filter) return undefined
+    const restored = restoreStoredFilters(Array.isArray(filter) ? filter : [filter])
+    return Array.isArray(filter) ? restored : restored[0]
+  }
+
+  switch (config.analysisType) {
+    case 'query': {
+      const restore = (query: CubeQuery): CubeQuery =>
+        query.filters ? { ...query, filters: restoreStoredFilters(query.filters) } : query
+      const { query } = config
+      return { ...config, query: isMultiQueryConfig(query) ? { ...query, queries: query.queries.map(restore) } : restore(query) }
+    }
+    case 'funnel': {
+      const { funnel } = config.query
+      const steps = funnel.steps.map(step => {
+        const filters = transformFiltersFromServer(Array.isArray(step.filter) ? step.filter : [step.filter])
+        const restored = restoreStoredFilters(filters, 'savedFunnel')
+        return { ...step, filter: Array.isArray(step.filter) ? restored : restored[0] }
+      })
+      return { ...config, query: { ...config.query, funnel: { ...funnel, steps } } }
+    }
+    case 'flow': {
+      const { flow } = config.query
+      const startingStep = { ...flow.startingStep, filter: restoreStep(flow.startingStep.filter) }
+      return { ...config, query: { ...config.query, flow: { ...flow, startingStep } } }
+    }
+    case 'retention': {
+      const { retention } = config.query
+      const cohortFilters = restoreStep(retention.cohortFilters)
+      const activityFilters = restoreStep(retention.activityFilters)
+      return { ...config, query: { ...config.query, retention: { ...retention, cohortFilters, activityFilters } } }
+    }
+  }
+}
+
 /**
  * The config to save from the builder, without the filters the user has not
  * finished, which the preview leaves out as well: query filters, funnel step
  * filters, the flow starting step's filters and retention's cohort and
- * activity filters. Filters that are still the ones the portlet was loaded
- * with are all kept, so saving another change does not rewrite them.
+ * activity filters. The same loaded empty selections are kept in preview
+ * and save.
  */
-export function withoutUnfinishedFilters(config: AnalysisConfig, loaded?: AnalysisConfig | null): AnalysisConfig {
+export function withoutUnfinishedFilters(config: AnalysisConfig): AnalysisConfig {
   if (config.analysisType === 'funnel') {
     const { funnel } = config.query
-    const loadedSteps = loaded?.analysisType === 'funnel' ? loaded.query.funnel.steps : []
-    const steps = funnel.steps.map((step, index) => ({
+    const steps = funnel.steps.map(step => ({
       ...step,
-      filter: finishedStepFilters(step.filter as Filter | Filter[] | undefined, loadedSteps[index]?.filter, true)
+      filter: finishedStepFilters(step.filter as Filter | Filter[] | undefined)
     }))
     return { ...config, query: { ...config.query, funnel: { ...funnel, steps } } }
   }
   if (config.analysisType === 'flow') {
     const { flow } = config.query
-    const loadedFilter = loaded?.analysisType === 'flow' ? loaded.query.flow.startingStep.filter : undefined
-    const startingStep = { ...flow.startingStep, filter: finishedStepFilters(flow.startingStep.filter, loadedFilter) }
+    const startingStep = { ...flow.startingStep, filter: finishedStepFilters(flow.startingStep.filter) }
     return { ...config, query: { ...config.query, flow: { ...flow, startingStep } } }
   }
   if (config.analysisType === 'retention') {
     const { retention } = config.query
-    const stored = loaded?.analysisType === 'retention' ? loaded.query.retention : undefined
     return {
       ...config,
       query: {
         ...config.query,
         retention: {
           ...retention,
-          cohortFilters: finishedStepFilters(retention.cohortFilters, stored?.cohortFilters),
-          activityFilters: finishedStepFilters(retention.activityFilters, stored?.activityFilters)
+          cohortFilters: finishedStepFilters(retention.cohortFilters),
+          activityFilters: finishedStepFilters(retention.activityFilters)
         }
       }
     }
   }
-  const loadedQueries = loaded?.analysisType === 'query' ? queriesOf(loaded.query) : []
-  const toSave = (query: CubeQuery, index: number): CubeQuery =>
-    hasSameFilters(query, loadedQueries[index]) ? query : withFinishedFiltersOnly(query, loadedQueries[index]?.filters)
   const { query } = config
   return {
     ...config,
-    query: isMultiQueryConfig(query) ? { ...query, queries: query.queries.map(toSave) } : toSave(query, 0)
+    query: isMultiQueryConfig(query) ? { ...query, queries: query.queries.map(withFinishedFiltersOnly) } : withFinishedFiltersOnly(query)
   }
 }
 
-function queriesOf(query: CubeQuery | MultiQueryConfig): CubeQuery[] {
-  return isMultiQueryConfig(query) ? query.queries : [query]
-}
-
-function hasSameFilters(query: CubeQuery, loaded: CubeQuery | undefined): boolean {
-  return loaded !== undefined && JSON.stringify(query.filters ?? []) === JSON.stringify(loaded.filters ?? [])
-}
-
-function withFinishedFiltersOnly(query: CubeQuery, loaded?: Filter[]): CubeQuery {
+function withFinishedFiltersOnly(query: CubeQuery): CubeQuery {
   const { filters, ...rest } = query
-  const finished = removeUnfinishedFilters(filters ?? [], { loaded: transformFiltersFromServer(loaded ?? []) })
+  const finished = removeUnfinishedFilters(filters ?? [])
   return finished.length > 0 ? { ...rest, filters: finished } : rest
 }
 
 /**
  * The filters a funnel step, a flow starting step or a retention config
  * holds, without the unfinished ones: the filter itself when one is left,
- * undefined when none is. Filters with nothing to leave out, or still as the
- * portlet was loaded with them, come back as they are.
+ * undefined when none is. Filters with nothing to leave out come back as they are.
  */
-function finishedStepFilters(held: Filter | Filter[] | undefined, loaded: unknown, funnelStep = false): Filter | Filter[] | undefined {
-  if (held === undefined || JSON.stringify(held) === JSON.stringify(loaded)) return held
+function finishedStepFilters(held: Filter | Filter[] | undefined): Filter | Filter[] | undefined {
+  if (held === undefined) return undefined
   const filters = stepFilterList(held)
-  const previous = loaded ? stepFilterList(loaded as Filter | Filter[]) : []
-  const finished = removeUnfinishedFilters(filters, { loaded: transformFiltersFromServer(previous), funnelStep })
+  const finished = removeUnfinishedFilters(filters)
   if (JSON.stringify(finished) === JSON.stringify(filters)) return held
   return finished.length > 1 ? finished : finished[0]
 }

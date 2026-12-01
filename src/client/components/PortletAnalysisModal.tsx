@@ -9,7 +9,8 @@ import { funnelModeAdapter } from '../adapters/funnelModeAdapter.js'
 import { flowModeAdapter } from '../adapters/flowModeAdapter.js'
 import { retentionModeAdapter } from '../adapters/retentionModeAdapter.js'
 import { useTranslation } from '../hooks/useTranslation.js'
-import { analysisConfigHasContent, getEmptyContentMessage, withoutUnfinishedFilters } from './portletAnalysisModal/saveValidation.js'
+import { analysisConfigHasContent, getEmptyContentMessage, preparePortletForEditing, withoutUnfinishedFilters } from './portletAnalysisModal/saveValidation.js'
+import { restoreStoredFilters } from '../shared/filters/filterOperations.js'
 import RefreshSettings, {
   fromRefreshSettingsValue,
   toRefreshSettingsValue,
@@ -78,7 +79,8 @@ export default function PortletAnalysisModal({
 
     // Use ensureAnalysisConfig which handles both new and legacy formats
     const normalizedPortlet = ensureAnalysisConfig(portlet)
-    return normalizedPortlet.analysisConfig
+    const config = normalizedPortlet.analysisConfig
+    return config ? preparePortletForEditing(config) : null
   }, [portlet])
 
   // Parse initial query from derived config
@@ -129,7 +131,10 @@ export default function PortletAnalysisModal({
     if (portlet?.funnelSteps && portlet.funnelSteps.length > 0) {
       return {
         funnelCube: portlet.funnelCube,
-        funnelSteps: portlet.funnelSteps,
+        funnelSteps: portlet.funnelSteps.map(step => ({
+          ...step,
+          filters: restoreStoredFilters(step.filters, 'savedFunnel')
+        })),
         funnelTimeDimension: portlet.funnelTimeDimension,
         funnelBindingKey: portlet.funnelBindingKey,
         funnelChartType: portlet.funnelChartType,
@@ -222,7 +227,7 @@ export default function PortletAnalysisModal({
     }
 
     // Validate content based on analysis type
-    const analysisConfig = withoutUnfinishedFilters(builderConfig, derivedConfig)
+    const analysisConfig = withoutUnfinishedFilters(builderConfig)
     const { query, analysisType } = analysisConfig
 
     if (!analysisConfigHasContent(query)) {
@@ -257,7 +262,7 @@ export default function PortletAnalysisModal({
 
     onSave(portletData)
     onClose()
-  }, [formTitle, portlet, derivedConfig, onSave, onClose, showRefreshSettings, refreshSettings, minRefreshIntervalSeconds])
+  }, [formTitle, portlet, onSave, onClose, showRefreshSettings, refreshSettings, minRefreshIntervalSeconds])
 
   // Handle cancel
   const handleCancel = useCallback(() => {
