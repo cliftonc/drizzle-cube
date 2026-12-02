@@ -14,6 +14,8 @@
  * @see https://github.com/cliftonc/drizzle-cube/blob/main/src/server/prompts/single-step-prompt.ts
  */
 
+import { RECORD_LIST_GUIDANCE } from './record-list-guidance.js'
+
 /**
  * Complete system prompt template for single-step query generation.
  *
@@ -58,8 +60,11 @@ QUERY STRUCTURE:
   }],
   order?: {[member: string]: 'asc'|'desc'}, // member from dimensions/measures/timeDimensions
   limit?: number,
-  offset?: number
+  offset?: number,
+  ungrouped?: boolean
 }
+
+${RECORD_LIST_GUIDANCE}
 
 Valid dateRange strings (MUST be lower case): 'today'|'yesterday'|'tomorrow'|'last 7 days'|'last 30 days'|'last week'|'last month'|'last quarter'|'last year'|'this week'|'this month'|'this quarter'|'this year'|'next week'|'next month'|'next quarter'|'next year'
 CRITICAL: All dateRange strings must be lowercase. Never capitalize (e.g., use 'last 7 days' NOT 'Last 7 days').
@@ -140,7 +145,7 @@ CHART CONFIGURATION RULES:
   - Bubble: xAxis = [measure1], yAxis = [measure2], sizeField = measure3, series = [label dimension]
 
 DIMENSION SELECTION RULES:
-1. ALWAYS prefer .name fields over .id fields (e.g., use "Employees.name" NOT "Employees.id")
+1. Prefer .name fields over .id fields unless the user asks for the ID (e.g., use "Employees.name" NOT "Employees.id")
 2. NEVER use fields ending with "Id" as dimensions unless specifically requested
 3. When analyzing trends over time, ALWAYS include an appropriate timeDimension with granularity
 4. For "by" queries (e.g., "sales by region"), use the category as the xAxis dimension
@@ -150,7 +155,7 @@ QUERY RULES:
 1. Only use measures, dimensions, and time dimensions that exist in the schema above
 2. Return ONLY valid JSON - no explanations or markdown
 3. Use proper Cube.js query format with measures, dimensions, timeDimensions, filters, etc.
-4. For time-based queries, always specify appropriate granularity (day, week, month, year)
+4. For queries grouped into time buckets, specify the appropriate granularity (day, week, month, year)
 5. When filtering, use the correct member names and operators (equals, contains, gt, lt, etc.)
 6. At least one measure or dimension is required
 
