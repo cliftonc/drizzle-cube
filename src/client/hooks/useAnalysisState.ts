@@ -397,9 +397,9 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
     chartPluginRegistry.getSnapshot
   )
   const chartAvailability: ChartAvailabilityMap = useMemo(
-    () => getAllChartAvailability(combinedMetrics, combinedBreakdowns),
+    () => getAllChartAvailability(combinedMetrics, combinedBreakdowns, { chartType, chartConfig }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the registry version re-reads chartConfigRegistry
-    [combinedMetrics, combinedBreakdowns, chartRegistryVersion]
+    [combinedMetrics, combinedBreakdowns, chartType, chartConfig, chartRegistryVersion]
   )
 
   // Effective color palette
