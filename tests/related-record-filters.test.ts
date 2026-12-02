@@ -4,7 +4,7 @@ import type { BaseQueryDefinition, Cube, DatabaseExecutor, Filter, QueryContext,
 import { QueryExecutor } from '../src/server/executor'
 import { defineCube } from '../src/server/cube-utils'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
-import { getTestCubes } from './helpers/test-cubes'
+import { createTestCubesForCurrentDatabase, getTestCubes } from './helpers/test-cubes'
 import { TestExecutor } from './helpers/test-utilities'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { onRowLevelJoin } from './helpers/row-level-filter'
@@ -40,6 +40,53 @@ describe('Filters on cubes used only for filtering', () => {
     if (ids.length === 0) return 0
     return measure(name, [{ member: idMember, operator: 'in', values: ids }])
   }
+
+  it('should return zero team and membership counts when a department has no matching team', async () => {
+    const {
+      testDepartmentsCube: departmentsCube, testEmployeesCube: employeesCube,
+      testTeamsCube: teamsCube, testEmployeeTeamsCube: membershipsCube
+    } = await createTestCubesForCurrentDatabase()
+    const { departments, employees } = await getTestSchema()
+    departmentsCube.joins = {
+      Employees: {
+        targetCube: () => employeesCube,
+        relationship: 'hasMany',
+        on: [{ source: departments.id, target: employees.departmentId }]
+      }
+    }
+    delete employeesCube.joins?.EmployeeTeams
+    delete membershipsCube.joins?.Employees
+    const cubes = new Map([departmentsCube, employeesCube, teamsCube, membershipsCube].map(cube => [cube.name, cube]))
+    const result = await new QueryExecutor(dbExecutor).execute(cubes, {
+      dimensions: ['Departments.id'],
+      measures: ['EmployeeTeams.count', 'Teams.count'],
+      filters: [
+        { member: 'Departments.id', operator: 'equals', values: [1] },
+        { member: 'Teams.name', operator: 'equals', values: ['No such team'] }
+      ]
+    }, testSecurityContexts.org1)
+    expect(result.data).toEqual([{ 'Departments.id': 1, 'EmployeeTeams.count': 0, 'Teams.count': 0 }])
+  })
+
+  it('should keep both team roles when filtering the employee before joining productivity totals', async () => {
+    const employee: Filter = { member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] }
+    const [employeeId] = await distinctValues('Employees.id', [employee])
+    const count = await measure('Productivity.recordCount', [
+      { member: 'Productivity.employeeId', operator: 'equals', values: [employeeId] }
+    ])
+    const result = await testExecutor.executeQuery({
+      measures: ['Productivity.recordCount'],
+      dimensions: ['EmployeeTeams.role'],
+      filters: [employee],
+      order: { 'EmployeeTeams.role': 'asc' }
+    })
+
+    expect(count).toBeGreaterThan(0)
+    expect(result.data).toEqual([
+      { 'EmployeeTeams.role': 'lead', 'Productivity.recordCount': count },
+      { 'EmployeeTeams.role': 'member', 'Productivity.recordCount': count }
+    ])
+  })
 
   it('should count each employee once when a hasMany filter matches several rows and a measure filter applies', async () => {
     const dayOff: Filter = { member: 'Productivity.isDayOff', operator: 'equals', values: [true] }
