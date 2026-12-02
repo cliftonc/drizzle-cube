@@ -11,6 +11,7 @@ import {
   resolveChartTypeFallback,
   buildChartRequirementsDescription
 } from '../../src/server/agent/chart-validation'
+import type { ChartTypeConfig } from '../../src/client/charts/chartConfigs'
 
 const recordQuery = {
   dimensions: ['Employees.name', 'Employees.department'],
@@ -266,5 +267,50 @@ describe('newly exposed chart types', () => {
       const result = validateChartConfig(chartType, config, query)
       expect(result.errors, `${chartType}: ${result.errors.join(', ')}`).toEqual([])
     }
+  })
+})
+
+describe('host chart types', () => {
+  const pivotTable = {
+    label: 'Pivot table',
+    dropZones: [
+      { key: 'xAxis', label: 'Columns', acceptTypes: ['dimension', 'timeDimension', 'measure'] },
+      { key: 'series', label: 'Pivot by', acceptTypes: ['dimension'], excludeFromInference: true },
+      { key: 'yAxis', label: 'Cell value', acceptTypes: ['measure'], excludeFromInference: true }
+    ]
+  } satisfies ChartTypeConfig
+  const hostConfigs = { pivotTable }
+
+  it('accepts a series field that is also an xAxis field', () => {
+    const result = validateChartConfig(
+      'pivotTable',
+      { xAxis: ['Sales.region', 'Sales.channel', 'Sales.total'], series: ['Sales.channel'], yAxis: ['Sales.total'] },
+      { dimensions: ['Sales.region', 'Sales.channel'], measures: ['Sales.total'] },
+      hostConfigs
+    )
+    expect(result).toEqual({ isValid: true, errors: [] })
+  })
+
+  it('still rejects a series field that is also an xAxis field for a built-in chart', () => {
+    const result = validateChartConfig(
+      'bar',
+      { xAxis: ['Sales.region'], yAxis: ['Sales.total'], series: ['Sales.region'] },
+      { dimensions: ['Sales.region'], measures: ['Sales.total'] },
+      hostConfigs
+    )
+    expect(result.isValid).toBe(false)
+  })
+})
+
+describe('inference lists a field one time in a zone', () => {
+  it('infers one column for a field that is both a dimension and a time dimension', () => {
+    const query = {
+      dimensions: ['Sales.createdAt'],
+      measures: ['Sales.total'],
+      timeDimensions: [{ dimension: 'Sales.createdAt', granularity: 'month' }]
+    }
+    expect(inferChartConfig('table', undefined, query)).toEqual({
+      xAxis: ['Sales.createdAt', 'Sales.total']
+    })
   })
 })

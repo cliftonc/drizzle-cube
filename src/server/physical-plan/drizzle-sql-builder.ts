@@ -158,9 +158,9 @@ export class DrizzleSqlBuilder {
    * Delegates to MeasureBuilder
    */
   public buildCTECalculatedMeasure(
-    measure: any,
+    measure: Parameters<MeasureBuilder['buildCTECalculatedMeasure']>[0],
     cube: Cube,
-    cteInfo: { cteAlias: string; measures: string[]; cube: Cube },
+    cteInfo: Parameters<MeasureBuilder['buildCTECalculatedMeasure']>[2],
     allCubes: Map<string, Cube>,
     context: QueryContext
   ): SQL {
@@ -738,7 +738,7 @@ export class DrizzleSqlBuilder {
   /**
    * Build ORDER BY clause with automatic time dimension sorting
    */
-  buildOrderBy(query: SemanticQuery, selectedFields?: string[]): SQL[] {
+  buildOrderBy(query: SemanticQuery, selectedFields?: string[], orderExpressions?: ReadonlyMap<string, SQL>): SQL[] {
     const orderClauses: SQL[] = []
     
     // Get all selected fields (measures + dimensions + timeDimensions)
@@ -757,7 +757,8 @@ export class DrizzleSqlBuilder {
         }
         
         // Use Drizzle's built-in asc/desc functions for proper ordering
-        const orderClause = direction === 'desc' ? desc(sql.identifier(field)) : asc(sql.identifier(field))
+        const expression = orderExpressions?.get(field) ?? sql.identifier(field)
+        const orderClause = direction === 'desc' ? desc(expression) : asc(expression)
         orderClauses.push(orderClause)
       }
     }

@@ -20,7 +20,7 @@
  * Pure leaf helpers stay extracted (`buildCubeQuery`, multi-query validators).
  */
 
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   useAnalysisBuilderStore,
@@ -30,6 +30,7 @@ import {
 import { validateMultiQueryConfig, type MultiQueryValidationResult } from '../utils/multiQueryValidation.js'
 import { buildCubeQuery } from '../components/AnalysisBuilder/utils/index.js'
 import { isRecordGrainChart } from '../charts/chartConfigRegistry.js'
+import { chartPluginRegistry } from '../charts/chartPlugin.js'
 import { getAllChartAvailability, getSmartChartDefaults } from '../shared/chartDefaults.js'
 import { getColorPalette, type ColorPalette } from '../utils/colorPalettes.js'
 import type {
@@ -389,10 +390,16 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
     [analysisType, setFunnelDisplayConfig, setQueryDisplayConfig]
   )
 
-  // Chart availability
+  // Chart availability. A custom chart can register, change or unregister
+  // after the first render, so the map follows the registry version too.
+  const chartRegistryVersion = useSyncExternalStore(
+    chartPluginRegistry.subscribe,
+    chartPluginRegistry.getSnapshot
+  )
   const chartAvailability: ChartAvailabilityMap = useMemo(
     () => getAllChartAvailability(combinedMetrics, combinedBreakdowns, { chartType, chartConfig }),
-    [combinedMetrics, combinedBreakdowns, chartType, chartConfig]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the registry version re-reads chartConfigRegistry
+    [combinedMetrics, combinedBreakdowns, chartType, chartConfig, chartRegistryVersion]
   )
 
   // Effective color palette

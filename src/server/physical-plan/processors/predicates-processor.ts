@@ -17,9 +17,9 @@ import type {
 import { resolveCubeBase } from '../../cube-utils.js'
 
 /**
- * Applies WHERE/GROUP/HAVING/ORDER/LIMIT phases.
+ * Applies all row predicates before grouping.
  */
-export function applyPredicatesAndFinalize(
+export function applyRowPredicates(
   queryPlan: PhysicalQueryPlan,
   query: SemanticQuery,
   context: QueryContext,
@@ -50,7 +50,7 @@ export function applyPredicatesAndFinalize(
     drizzleQuery = drizzleQuery.where(combinedWhere)
   }
 
-  return applyGroupingAndPagination(drizzleQuery, queryPlan, query, context, allCubes, deps)
+  return drizzleQuery
 }
 
 /**
@@ -124,7 +124,7 @@ function collectWhereConditions(
 }
 
 /** Apply GROUP BY, HAVING, ORDER BY, and LIMIT/OFFSET to the query. */
-function applyGroupingAndPagination(
+export function applyGroupingAndPagination(
   drizzleQuery: any,
   queryPlan: PhysicalQueryPlan,
   query: SemanticQuery,

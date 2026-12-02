@@ -958,7 +958,7 @@ describe('MeasureBuilder', () => {
     it('throws error when buildCTECalculatedMeasure missing calculatedSql', () => {
       const measure = {
         name: 'brokenCTECalculated',
-        type: 'calculated'
+        type: 'calculated' as const
         // Missing calculatedSql
       }
 

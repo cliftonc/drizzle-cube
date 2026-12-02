@@ -148,6 +148,109 @@ it('should aggregate a reversed child join with the parent key collation on SQLi
   }
 })
 
+it('should count a measured row once when its to-one key matches two filtered parents through the collation', async () => {
+  const parents = sqliteTable('parents', { code: text('code').primaryKey(), name: text('name').notNull() })
+  const children = sqliteTable('children', { id: integer('id').primaryKey(), parentCode: text('parent_code').notNull() })
+  const client = new Database(':memory:')
+  try {
+    client.exec(`
+      CREATE TABLE parents (code TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE children (id INTEGER PRIMARY KEY, parent_code TEXT COLLATE NOCASE NOT NULL);
+      INSERT INTO parents VALUES ('A', 'Engineering'), ('a', 'Engineering');
+      INSERT INTO children VALUES (1, 'A');
+    `)
+    const parent = defineCube('Parents', {
+      sql: () => ({ from: parents }),
+      dimensions: {
+        code: { name: 'code', type: 'string', sql: parents.code, primaryKey: true },
+        name: { name: 'name', type: 'string', sql: parents.name }
+      },
+      measures: {}
+    })
+    const child = defineCube('Children', {
+      sql: () => ({ from: children }),
+      joins: {
+        Parents: { targetCube: () => parent, relationship: 'belongsTo', on: [{ source: children.parentCode, target: parents.code }] }
+      },
+      dimensions: { id: { name: 'id', type: 'number', sql: children.id, primaryKey: true } },
+      measures: { count: { name: 'count', type: 'count', sql: children.id } }
+    })
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite' })
+    layer.registerCube(parent)
+    layer.registerCube(child)
+
+    const { data } = await layer.execute({
+      measures: ['Children.count'],
+      filters: [{ member: 'Parents.name', operator: 'equals', values: ['Engineering'] }]
+    }, { organisationId: 1 })
+
+    expect(data).toEqual([{ 'Children.count': 1 }])
+  } finally {
+    client.close()
+  }
+})
+
+it('should keep a sibling hasMany filter as an existence check when a text-keyed to-one filter uses a custom comparator', async () => {
+  const parents = sqliteTable('parents', { code: text('code').primaryKey(), name: text('name').notNull() })
+  const children = sqliteTable('children', { id: integer('id').primaryKey(), parentCode: text('parent_code').notNull() })
+  const toys = sqliteTable('toys', { id: integer('id').primaryKey(), childId: integer('child_id').notNull(), color: text('color').notNull() })
+  const client = new Database(':memory:')
+  try {
+    client.exec(`
+      CREATE TABLE parents (code TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE children (id INTEGER PRIMARY KEY, parent_code TEXT NOT NULL);
+      CREATE TABLE toys (id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL, color TEXT NOT NULL);
+      INSERT INTO parents VALUES ('A', 'Engineering');
+      INSERT INTO children VALUES (1, 'A');
+      INSERT INTO toys VALUES (1, 1, 'red'), (2, 1, 'red');
+    `)
+    const parent = defineCube('Parents', {
+      sql: () => ({ from: parents }),
+      dimensions: {
+        code: { name: 'code', type: 'string', sql: parents.code, primaryKey: true },
+        name: { name: 'name', type: 'string', sql: parents.name }
+      },
+      measures: {}
+    })
+    const toy = defineCube('Toys', {
+      sql: () => ({ from: toys }),
+      dimensions: {
+        id: { name: 'id', type: 'number', sql: toys.id, primaryKey: true },
+        color: { name: 'color', type: 'string', sql: toys.color }
+      },
+      measures: {}
+    })
+    const child = defineCube('Children', {
+      sql: () => ({ from: children }),
+      joins: {
+        Parents: {
+          targetCube: () => parent,
+          relationship: 'belongsTo',
+          on: [{ source: children.parentCode, target: parents.code, as: (source, target) => eq(source, target) }]
+        },
+        Toys: { targetCube: () => toy, relationship: 'hasMany', on: [{ source: children.id, target: toys.childId }] }
+      },
+      dimensions: { id: { name: 'id', type: 'number', sql: children.id, primaryKey: true } },
+      measures: { count: { name: 'count', type: 'count', sql: children.id } }
+    })
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite' })
+    for (const cube of [parent, toy, child]) layer.registerCube(cube)
+
+    const { data } = await layer.execute({
+      measures: ['Children.count'],
+      filters: [
+        { member: 'Parents.name', operator: 'equals', values: ['Engineering'] },
+        { member: 'Toys.color', operator: 'equals', values: ['red'] },
+        { member: 'Children.count', operator: 'gt', values: [0] }
+      ]
+    }, { organisationId: 1 })
+
+    expect(data).toEqual([{ 'Children.count': 1 }])
+  } finally {
+    client.close()
+  }
+})
+
 describe('Filters on cubes used only for filtering, joined on keys with different collations (SQLite)', () => {
   const parents = sqliteTable('collation_parents', {
     organisationId: integer('organisation_id').notNull(),

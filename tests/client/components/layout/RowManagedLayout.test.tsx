@@ -301,8 +301,45 @@ describe('RowManagedLayout', () => {
       )
 
       const columnWrapper = container.querySelector('.dc-row-layout-column-wrapper') as HTMLElement
-      // 6 of 12 cols, one column so no gaps
-      expect(columnWrapper.style.maxWidth).toBe('calc(50% + 0px)')
+      // 6 of 12 cols: 6 tracks and the 5 gaps between them, as in a 6 + 6 row
+      expect(columnWrapper.style.maxWidth).toBe('calc(50% - 8px)')
+    })
+
+    it('should give a span the same width in rows that hold different numbers of columns', () => {
+      const rows: RowLayout[] = [
+        createTestRow({
+          id: 'row-three',
+          columns: [
+            { portletId: 'p1', w: 4 },
+            { portletId: 'p2', w: 4 },
+            { portletId: 'p3', w: 4 }
+          ]
+        }),
+        createTestRow({
+          id: 'row-two',
+          columns: [
+            { portletId: 'p4', w: 4 },
+            { portletId: 'p5', w: 8 }
+          ]
+        })
+      ]
+
+      const { container } = render(
+        <RowManagedLayout
+          {...defaultProps}
+          rows={rows}
+          portlets={['p1', 'p2', 'p3', 'p4', 'p5'].map(id => createTestPortlet({ id }))}
+        />
+      )
+
+      const widthOf = (portletId: string) =>
+        (container.querySelector(`.dc-row-layout-column-wrapper[data-portlet-id="${portletId}"]`) as HTMLElement).style.maxWidth
+
+      // The first column edge of both rows falls on the same grid line.
+      expect(widthOf('p4')).toBe(widthOf('p1'))
+      expect(widthOf('p1')).toBe('calc(33.3333% - 10.6667px)')
+      // 8 tracks and 7 gaps: the two rows are equally wide.
+      expect(widthOf('p5')).toBe('calc(66.6667% - 5.33333px)')
     })
 
     it('should account for column gaps between columns', () => {
@@ -325,7 +362,7 @@ describe('RowManagedLayout', () => {
         />
       )
 
-      // 2 columns share the row less 1 gap of 16px
+      // 6 tracks and 5 gaps each: half the row less half the 16px gap
       const columnWrappers = container.querySelectorAll<HTMLElement>('.dc-row-layout-column-wrapper')
       expect(columnWrappers).toHaveLength(2)
       expect(columnWrappers[0].style.maxWidth).toBe('calc(50% - 8px)')
@@ -352,7 +389,7 @@ describe('RowManagedLayout', () => {
 
       const columnWrapper = container.querySelector('.dc-row-layout-column-wrapper') as HTMLElement
       // 6 of 24 cols
-      expect(columnWrapper.style.maxWidth).toBe('calc(25% + 0px)')
+      expect(columnWrapper.style.maxWidth).toBe('calc(25% - 12px)')
     })
   })
 

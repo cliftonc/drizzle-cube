@@ -1309,4 +1309,26 @@ describe('AnalysisResultsPanel', () => {
       expect(screen.getByText('This chart type shows one query only')).toBeInTheDocument()
     })
   })
+
+  describe('chart that reads one query only', () => {
+    beforeEach(() => {
+      chartPluginRegistry.register({
+        type: 'oneQueryTest',
+        label: 'One query test',
+        config: { label: 'One query test', dropZones: [], oneQueryOnly: true },
+        component: () => null,
+      })
+    })
+
+    afterEach(() => {
+      chartPluginRegistry.unregister('oneQueryTest')
+    })
+
+    it('should show the one-query message in place of the chart when the analysis has two queries', () => {
+      render(<AnalysisResultsPanel {...defaultProps} chartType="oneQueryTest" activeView="chart" queryCount={2} />)
+
+      expect(screen.queryByTestId('lazy-chart')).not.toBeInTheDocument()
+      expect(screen.getByText('This chart type shows one query only')).toBeInTheDocument()
+    })
+  })
 })

@@ -19,6 +19,7 @@ import { parseShareUrl, clearShareHash, compressWithFallback } from '../utils/sh
 import { sendGeminiMessage, extractTextFromResponse } from '../components/AIAssistant/utils.js'
 import { generateId, generateMetricLabel } from '../components/AnalysisBuilder/utils/index.js'
 import { shouldAutoSwitchChartType, getSmartChartDefaults } from '../shared/chartDefaults.js'
+import { addFieldsToDropZone } from '../shared/chartConfigBuilders.js'
 import type { CubeQuery, ChartType, ChartAxisConfig, ChartDisplayConfig } from '../types.js'
 import type { AIState } from '../components/AnalysisBuilder/types.js'
 import type { ServerFunnelQuery } from '../types/funnel.js'
@@ -107,8 +108,16 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
   const { hasDebounced } = query
   const { setChartType, setChartConfig } = actions
   const prevMetricsBreakdownsRef = useRef<string>('')
+  const prevFieldsRef = useRef<string[] | null>(null)
+  const prevChartRef = useRef<{ chartType: ChartType; chartConfig: ChartAxisConfig } | null>(null)
 
   useEffect(() => {
+    // A chart that changes in the same update as the query was loaded or
+    // replaced together with it, so the added fields are not new to it.
+    const chartReplaced = prevChartRef.current !== null &&
+      (prevChartRef.current.chartType !== chartType || prevChartRef.current.chartConfig !== chartConfig)
+    prevChartRef.current = { chartType, chartConfig }
+
     if (!hasDebounced) return
     if (combinedMetrics.length === 0 && combinedBreakdowns.length === 0) return
 
@@ -119,6 +128,12 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
 
     if (currentKey === prevMetricsBreakdownsRef.current) return
     prevMetricsBreakdownsRef.current = currentKey
+    const fields = [
+      ...combinedBreakdowns.map((b) => b.field),
+      ...combinedMetrics.map((m) => m.field),
+    ]
+    const previousFields = prevFieldsRef.current
+    prevFieldsRef.current = fields
 
     const newChartType = shouldAutoSwitchChartType(
       combinedMetrics,
@@ -172,6 +187,9 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
             hiddenChartTypes
           )
           setChartConfig(smartDefaults)
+        } else if (previousFields && !chartReplaced) {
+          const withAddedFields = addFieldsToDropZone(chartType, chartConfig, fields, previousFields)
+          if (withAddedFields) setChartConfig(withAddedFields)
         }
       }
     }

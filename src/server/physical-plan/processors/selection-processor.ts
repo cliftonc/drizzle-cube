@@ -91,7 +91,7 @@ function rewriteCteMeasures(
       )
     } else {
       const aggregate = buildCteMeasureAggregate(measure, cteColumn, cteInfo, query, allCubes, deps)
-      aggregatedExpr = coalesceEmptyCount(measure.type, aggregate)
+      aggregatedExpr = coalesceEmptyCount(measure, aggregate)
     }
 
     modifiedSelections[measureName] = sql`${aggregatedExpr}`.as(measureName) as unknown as SQL

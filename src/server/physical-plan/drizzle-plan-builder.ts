@@ -22,12 +22,14 @@ import {
   buildCTEState,
   buildModifiedSelections,
   applyJoins,
-  applyPredicatesAndFinalize,
+  applyRowPredicates,
+  applyGroupingAndPagination,
   buildKeysDeduplicationQuery,
   buildMultiFactMergeQuery,
   getCubesFromPlan
 } from './processors/index.js'
-import type { PhysicalBuildDependencies } from './processors/index.js'
+import { buildGroupedCountQuery } from './processors/grouped-count-processor.js'
+import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
 
 /**
  * Converts optimised logical plans into runtime physical query plans,
@@ -344,24 +346,13 @@ export class DrizzlePlanBuilder {
       deps
     )
 
-    const joinState = applyJoins(
-      queryPlan,
-      context,
-      primaryCubeBase,
-      modifiedSelections,
-      cteState,
-      deps
-    )
+    const selectFiltered = (selections: SelectionMap) => {
+      const joins = applyJoins(queryPlan, context, primaryCubeBase, selections, cteState, deps)
+      return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
+    }
 
-    return applyPredicatesAndFinalize(
-      queryPlan,
-      query,
-      context,
-      allCubes,
-      primaryCubeBase,
-      cteState,
-      joinState,
-      deps
-    )
+    return buildGroupedCountQuery(
+      queryPlan, query, context, allCubes, primaryCubeBase, modifiedSelections, selectFiltered, this.queryBuilder
+    ) ?? applyGroupingAndPagination(selectFiltered(modifiedSelections), queryPlan, query, context, allCubes, deps)
   }
 }
