@@ -161,18 +161,24 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
   // Get setDebugData action from store
   const setDebugData = useDashboardStore(state => state.setDebugData)
 
-  // The chart registers its export only when the card shows Download
-  // (features.xlsExport). The card ignores a handler that it keeps after
-  // the feature is disabled.
+  // The header shows unless the display config hides it. Edit mode always
+  // shows it, so the user can reach the edit actions.
+  const showsHeader = variant !== 'groupChild' && (!shouldHideHeader || isEditMode)
+
+  // The chart registers its export only when the card shows Download: with
+  // features.xlsExport, in the header or in the hover strip of a grouped card.
+  // A card that hides its header in view mode has no Download, so its chart
+  // keeps its own export control. The card ignores a handler that it keeps
+  // after it stops showing Download.
   const { features } = useCubeFeatures()
-  const xlsExportEnabled = !!features.xlsExport?.enabled
+  const chartExportEnabled = !!features.xlsExport?.enabled && (variant === 'groupChild' || showsHeader)
   const autoGranularity = !!features.autoGranularity
   const [registeredChartExport, setRegisteredChartExport] = useState<ChartExportHandler | null>(null)
   // The updater form stores the handler. setState(handler) would call it.
   const handleExportReady = useCallback((handler: ChartExportHandler | null) => {
     setRegisteredChartExport(() => handler)
   }, [])
-  const chartExport = xlsExportEnabled ? registeredChartExport : null
+  const chartExport = chartExportEnabled ? registeredChartExport : null
 
   // Copy/export/refresh action state and handlers
   const {
@@ -368,7 +374,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
           actionOrder={features.portletActionOrder}
         />
       )}
-      {variant !== 'groupChild' && (!shouldHideHeader || isEditMode) && (
+      {showsHeader && (
         <PortletCardHeader
           portlet={portlet}
           className={mergedHeaderClassName}
@@ -423,7 +429,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
         loadingComponent={loadingComponent}
         onDebugDataReady={handleDebugDataReady}
         onFreshnessChange={setFreshness}
-        onExportReady={xlsExportEnabled ? handleExportReady : undefined}
+        onExportReady={chartExportEnabled ? handleExportReady : undefined}
       />
     </div>
   )
