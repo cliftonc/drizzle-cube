@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796243493620,
+  "lastUpdate": 1796243628752,
   "repoUrl": "https://github.com/cliftonc/drizzle-cube",
   "entries": {
     "drizzle-cube": [
@@ -185714,6 +185714,324 @@ window.BENCHMARK_DATA = {
             "range": "± 0.0ms p95",
             "unit": "ms",
             "extra": "Cache-enabled executor, warm cache · p95 0.3ms · 700 rows"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "28959103+jrdncstr@users.noreply.github.com",
+            "name": "jrdncstr",
+            "username": "jrdncstr"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "609238791044bd92fbd443fd8a920d2424ad7ae5",
+          "message": "[Server]: Refuse filters the query plan cannot apply and fix filter comparisons (#1582)\n\n* [Server]: Preserve filtered counts and PostgreSQL calculated ratios\n\n* [Server]: Preserve relation scope and promote integer products before division\n\n* [Server]: Respect SQL relation scope and arithmetic precedence\n\n* [Server]: Preserve identifier matching and NULLIF operands\n\n* [Server]: Keep the existence check when SQLite keys can match several parents\n\n* [Server]: Apply the SQLite key rule only to branches that can be detached\n\n* [Server]: Filter measured rows through their own route to a filter-only cube\n\nWhen a query measures a cube that names a preferred route to a cube used only in filters (preferredFor on one of its joins), and that cube becomes an existence check, the path now leaves the measured cube by that route even when the measured cube is not the first hop. Documents.count grouped by a party and filtered by a request that each document reaches through its assignments now tests the document's own requests instead of every request of the party. Plans that keep a row-level join keep the previous route.\n\n* [Server]: Use a measured cube's own route only when the plan keeps it as an existence check\n\nPlan the existence joins with the measured cube's route first, and accept that plan only when its joins follow the route, every other cube keeps the join it has without the route, and the target becomes an existence check. Otherwise plan the existence joins with the routes used before, then fall back to the row-level plan. Pre-aggregation restrictions come from the plan without the route.\n\n* [Test]: Pick a booking whose department has staff in the filter-only grouping test\n\n* [Server]: Compare whole join routes before using a measured cube's own route\n\n* [Server]: Keep the routes of cubes that measures read when using a measured cube's route\n\n* [Test]: Cover a calculated measure that reads a cube on the measured route\n\n* [Server]: Test a moved filter-only target on its measured route for to-one joins\n\n* [Client]: Leave unfinished filters out of queries, inside groups too\n\nA filter the user has not finished filling in is a draft: a value operator\nwith no value yet, a blank or null value, or a between / notBetween without\nboth bounds. The analysis builder preview and the dashboard filters left out\na top-level filter with an empty values list, and nothing else. A draft\ninside a group, or one with a blank value, reached the server. So did every\ndraft in the data browser and in a portlet saved from the builder.\n\nisFinishedFilter now decides what a draft is, and removeUnfinishedFilters\nleaves drafts out inside groups too and drops a group this leaves empty.\nThe places where UI state becomes a query to run use it: buildCubeQuery\n(the preview), getApplicableDashboardFilters and useDataBrowser. The\nportlet editor's save uses it too, so the saved query is the one the\npreview ran. DashboardFilterItem uses the same test for its \"needs\nconfiguration\" state. shouldIncludeFilter had no caller left and is\nremoved.\n\nremoveUnfinishedFilters removes only what it can tell is a draft. A filter\nin any other shape, such as a group in the server's { and: [...] } format,\nstays as it is. At the top level, shouldIncludeFilter dropped such a filter\nfrom the preview and from the dashboard filters. It now reaches the server,\nas a portlet's own saved filters already do.\n\nThe builder's own serializer is unchanged: getAnalysisConfig(), the share\nlink and the persisted workspace keep draft rows, and a query loaded into\nthe builder keeps every filter it came with. cleanQueryForServer is\nunchanged: a saved or host-supplied filter still reaches the server as\nwritten.\n\n* [Server]: Refuse filters that are accepted and then ignored\n\nValidation accepted several filter shapes that the SQL layer then dropped or\ncould not build, so a query ran without the filter or failed with a 500.\nThe rule in tests/silent-query-drops.test.ts is that a query returns the\nrows asked for or is rejected with an actionable error. Validation now\nrejects:\n\n- a value operator with no values, including equals with an empty list\n- a value that is null, undefined, an empty string, a string with a null\n  byte, an object or an array\n- between / notBetween without exactly two values\n- gt / gte / lt / lte / beforeDate / afterDate without exactly one value\n- a dateRange on an operator other than inDateRange\n- a filter with more than one of the keys and, or and member\n- an and / or whose value is not a list\n- arrayContains / arrayOverlaps / arrayContained on an engine other than\n  PostgreSQL\n\nvalidateQueryAgainstCubes takes the engine as an optional third argument so\nit can refuse the array operators. The mode router passes the executor's\nengine. SemanticLayerCompiler.validateQuery passes the configured engine, or\nthe one the executor detects from the connection when none is named. The\nSQL builder still throws for the array operators when validation did not\nrun.\n\nflattenFilters no longer throws on a group whose value is not a list, so\nthe checks that walk the filters after such a group still identify it.\n\nset / notSet / isEmpty / isNotEmpty accept values and do not read them, as\nbefore.\n\n* [Server]: Match every value of a string filter operator\n\ncontains, startsWith, endsWith, like, ilike and regex, and the negated forms\nnotContains, notStartsWith, notEndsWith, notLike and notRegex, read only the\nfirst entry of the values list. The other entries were dropped without an\nerror: { operator: 'contains', values: ['a', 'b'] } ran as contains 'a'.\n\nA positive operator now keeps a row that matches any of the values. A\nnegated operator keeps a row that matches none of them. Cube.js combines\nseveral values the same way for contains, startsWith and endsWith and their\nnegations.\n\nA filter with one value builds the same SQL as before.\n\n* [Server]: Apply beforeDate and afterDate at the Unix epoch on SQLite\n\nOn SQLite a date filter value is normalised to a number, and\n1970-01-01T00:00:00Z normalises to 0. The beforeDate and afterDate handlers\ntested the normalised value for truthiness, so a filter on that date built\nno condition and the query ran without it. They now test for null.\n\n* [Server]: Reject a non-list filter group in an ungrouped query on two cubes\n\nAn ungrouped query that selects from two cubes runs the planner's join\nanalysis during validation. With a filter group whose value is not a list,\nsuch as { and: {} }, validation had already recorded the error, and then\nextractCubeNamesFromFilter threw \"logicalFilters is not iterable\" while it\nwalked the same filter. The walker now reads such a group as holding no\nfilters, as flattenFilters does, so the caller gets the validation error.\n\n* [Client]: Keep a portlet's stored filters when a save leaves them alone\n\nThe portlet editor leaves unfinished filters out of the config it saves. It\ndid that to every query, so opening a portlet stored with an unfinished\nfilter and saving a new title removed that filter, and the dashboard showed\nunfiltered rows where the server had reported the filter.\n\nA query whose filter list is still the one the portlet was loaded with now\nkeeps it whole. Unfinished filters are left out only once the user has\nchanged that query's filters.\n\n* [Server]: Refuse a date operator on a dimension that is not a time\n\ninDateRange, beforeDate and afterDate compare a member with dates. On a\nstring, number or boolean dimension the query was accepted and returned\nno rows on SQLite and on PostgreSQL, with no error. Only a dateRange on\nsuch a dimension was caught, and only when the SQL was built.\n\nvalidateFilter now refuses the three operators on a dimension whose type\nis not time. The error names the member, the operator and the dimension's\ntype. It keeps the SQL builder's wording, \"dateRange can only be used on\ntime dimensions\", so the existing test of that case passes unchanged.\nMeasures are not checked.\n\nThe AI query reference states the rule.\n\n* [Client]: Cover the universal time filter's placeholder member in portlet queries\n\nA universal time dashboard filter stores the member \"__universal_time__\".\nNo cube has that member, so the server rejects any filter that carries it.\nA portlet mapped to the filter by id gets the range on its time dimensions\ninstead, or on step 0 of a funnel as a filter on the funnel's own time\ndimension.\n\nThe tests cover a plain, a multi-query, a funnel, a flow and a retention\nportlet, with and without another dashboard filter. In each, the query\nholds no filter on the placeholder, whatever shape the stored filter has.\nThey pass on main unchanged.\n\n* [Client]: Leave unfinished filters out of funnel, flow and retention queries\n\nThe funnel, flow and retention builders sent every step filter as the user\nhad it, a half-filled row included. The server ignored most of them, and\nran `equals []` in a flow or retention query as a filter that matches\nnothing. With the next commit the server rejects such a filter, and the\npreview would show an error while the user is still filling the row in.\n\nbuildFunnelQueryFromSteps, buildFlowQuery and buildRetentionQuery now leave\nunfinished filters out with removeUnfinishedFilters, inside groups too, as\nthe query preview does. A flow whose starting step has no finished filter\nbuilds no query, as when the step has no filter at all.\n\nThe portlet editor's save leaves them out of funnel steps, the flow\nstarting step and retention's cohort and activity filters, so the saved\nquery is the one the preview ran. Filters still as the portlet was loaded\nwith them are kept, as for query filters. The save checks that the config\nhas content after this clean-up, so a flow left without a starting step\nfilter gets the existing \"configure the flow analysis\" message.\n\nThe builder state, the share link and the persisted workspace keep draft\nrows as before.\n\n* [Server]: Check funnel, flow and retention step filters as query filters are\n\nValidation returned for a funnel, flow or retention query before it looked\nat a filter. The filters on funnel steps, on the flow starting step and in\nretention's cohortFilters and activityFilters got none of the filter\nchecks, and each mode's builder then:\n\n- ignored a filter with no values, with the wrong number of values or with\n  an unknown operator;\n- ignored an unknown member inside a group (flow and retention at the top\n  level too), and retention ignored an unknown cube;\n- applied only the `and` list of a filter with both `and` and `or`;\n- threw for a group that is not a list, and on PostgreSQL failed in the\n  database for a date operator on a number dimension.\n\nvalidateQueryAgainstCubes now runs validateFilter on every such filter, at\nany depth, and the engine check for the PostgreSQL-only operators. The\nanalysis UI writes groups as { type, filters }. Funnel and flow run that\nformat, so validation reads it as the `and` or `or` group it stands for.\n\nQueryExecutor ran only the mode builder's validateConfig for these modes.\nIt now runs query validation after it, so execute and dryRunSQL refuse the\nsame filters the HTTP handlers do. The builder's check stays first, so its\nmessages are unchanged.\n\nNot changed: flow and retention still ignore a measure in a step filter, as\nfunnel does inside a group, and a step filter on a cube the mode cannot\njoin is still ignored, read from the mode's own cube or failed in the\ndatabase.\n\n* [Server]: Compare a time member with a date on SQLite in gt, lt and between\n\nSQLite stores a timestamp as an integer. gt, gte, lt, lte, between and\nnotBetween compared that integer with the date as it was given, so a date\nstring matched no row with gt and every row with lt, and a Date object was\ncompared in milliseconds against a column in seconds. equals, beforeDate\nand afterDate already convert the date first.\n\nThe six handlers now convert a time member's date with normalizeDate on an\nengine that stores timestamps as integers. Other engines still read the\ndate themselves, so nothing changes on PostgreSQL or MySQL. A value that is\nnot a date is compared as given, as before.\n\n* [Client]: Cover a universal time filter mapped to a member\n\nA portlet can map a universal time dashboard filter to one of its own\nmembers with { filterId, member }. The portlet query then gets inDateRange\non that member with the filter's range, its time dimensions keep their own\nranges, and no filter carries the \"__universal_time__\" placeholder.\n\nThe test uses the stored form the filter panel writes, a relative range in\nvalues, on a portlet with and without time dimensions. It passes on main\nunchanged.\n\n* [Server]: Refuse a filter a multi-fact merge would leave out\n\nA query with measures from two or more cubes, grouped by dimensions of one\nother cube that each measure cube joins directly, is planned as a multi-fact\nmerge: each measure cube is aggregated in a group of its own and the groups\nare joined on the shared dimensions. Each group gets only the filters on its\nown measure cube and on the shared dimension cube. A filter on any other cube\nwas left out of every group, so the query returned unfiltered rows:\nProductivity.recordCount and TimeEntries.totalHours by Employees.name with\nDepartments.name equals 'Engineering' returned every employee.\n\nSuch a query is now refused with an error that names the filter members and\nthe cubes a filter can be on. Query validation reports it, and the planner\nthrows the same message for callers that build SQL without validating.\nThe check reads the query as the caller sent it, before filters on cubes used\nonly for filtering are split off, so it names every member.\n\nThe detection of a multi-fact merge moves from tryBuildMultiFactMergeSource to\nmulti-fact-merge.ts, unchanged, so validation and the planner decide it with\nthe same code.\n\nNot changed: an or group that mixes a measure cube with another cube is still\nnarrowed for the groups that cannot read every branch.\n\n* [Server]: Match % and _ literally in contains, startsWith and endsWith\n\ncontains, startsWith, endsWith and their negations put the filter value\nstraight into a LIKE pattern, so % and _ in it acted as wildcards.\n`contains ['%']` matched every row, `contains ['_']` every non-empty value\nand `contains ['R_D']` matched \"R&D\". The negations dropped every row.\nCube.js matches these values literally.\n\nThe value is now escaped with `!` and the condition carries\n`ESCAPE '!'`. A `!` is not special inside a string literal on any\nengine, so the clause reads the same on all of them. `like`, `notLike`\nand `ilike` still take the value as a LIKE pattern.\n\n* [Server]: Refuse step filters a funnel, flow or retention query cannot apply\n\nThree more ways a filter on a funnel step, the flow starting step, or the\nretention cohort and activity filters was accepted and then not applied as\nwritten:\n\n- A filter on a measure. Flow and retention left it out. A funnel reported it\n  at the top level of a step filter and left it out inside a group. Query\n  validation now refuses it in all three modes, at any depth.\n- A filter on a cube other than the one the query reads. A flow query builds\n  its SQL from one cube and looked the filter's field name up on that cube, so\n  Employees.name filtered on Productivity.name when that existed and was left\n  out when it did not. A retention query failed in the database. Query\n  validation now refuses it in both modes and names the cube the query reads.\n  A funnel joins other cubes, so it keeps accepting such a filter when a join\n  path exists; its builder now also reports a missing join path, an unknown\n  cube and an unknown member for a filter inside a group.\n- A retention filter group in the analysis UI's { type, filters } format,\n  which funnel and flow already read. It failed with \"Cannot read properties\n  of undefined (reading 'split')\". The retention builder now reads it as the\n  same group in the and / or format.\n\nwithServerGroups moves from the validator to analysis-utils.ts, next to\nasGroupFilter, so validation and the two builders rewrite the UI format with\nthe same code.\n\nNot changed: the flow starting step's field picker in the client still offers\nmeasures and other cubes' fields.\n\n* [Server]: Refuse an or group across cubes in a multi-fact merge\n\nA multi-fact merge aggregates each measure cube in a group of its own and\ngives each group only the filters on its own measure cube and on the shared\ndimension cube. An or group on more than one cube lost a branch in every\ngroup that could not read it, and the branches left narrowed that group\nalone: Productivity.recordCount and TimeEntries.totalHours by Employees.name\nwith or(Productivity.linesOfCode gte 0, Employees.name equals 'nobody')\nreturned every Productivity record and zero hours, where the first branch\nalone matches every row.\n\nSuch a query is now refused with an error that names the group's members.\nThe check covers a group on a measure cube and the shared cube and a group on\ntwo measure cubes, at any depth. It runs with the check for a filter outside\nthe merge, so query validation reports it and the planner throws the same\nmessage.\n\nStill accepted: an or group whose filters are all on one cube, and an and\ngroup across cubes, which gives the same rows as the same filters at the top\nlevel.\n\n* [Server]: Count distinct argument values for approximate counts\n\nThe aggregation switch fell back to a row count for countDistinctApprox. Emit COUNT(DISTINCT) on the existing source, including approximate counts referenced by a calculated measure.\n\n* [Server]: Group approximate counts by the requested dimensions\n\nA query whose only measure was countDistinctApprox selected its dimensions without grouping by them. Recognize the operator as an aggregate so the requested dimensions define each count.\n\n* [Client]: Offer only the flow cube's dimensions for a starting step filter\n\nThe flow starting step's field picker listed measures and the fields of every\ncube. A flow query builds its SQL from one cube and filters on dimensions\nonly, so the server refuses a starting step filter on a measure or on another\ncube.\n\nThe picker now gets the selected cube's schema with dimensionsOnly, as the\nretention filters do. With no cube selected it lists every cube's dimensions.\n\n* [Server]: Convert time operands for inequality and membership filters\n\nTime membership and inequality filters compared ISO strings with integer timestamps. Apply the date conversion used by time equality filters to each operand.\n\n* [Server]: Compare numeric strings as numbers on SQLite number expressions\n\nSQLite compares a text parameter with a number member as text unless the\nmember is a column with numeric affinity. A number dimension defined by an\nSQL expression has none, so with Cube.js's string values every comparison\nwas wrong with no error: equals, in, gt, gte and between returned no row,\nand notEquals, notIn, lt, lte and notBetween returned every row.\n\nA new adapter hook, numberFilterValue, gives the parameter for a number\nmember in the equality and ordering operators. It returns the value as\ngiven on every engine but SQLite. There, a string that is a number becomes\none: a BigInt for an integer between 2^53 and int64, so it stays exact,\notherwise a JavaScript number. Any other value, such as 'abc', is bound as\nbefore.\n\nCube.js sends filter values as strings (cubejs-api-gateway/src/query.ts\nnormalizeQueryFilters at 234d8c95), and its driver suite pins \"equals a\nwhole number beyond double precision\" on such an expression.\n\n* [Server]: Compare numeric strings as numbers on MySQL number filters\n\nMySQL compares a string with a number as two doubles, so a filter value\nof '1152921504606846979' on a BIGINT member equalled every neighbour\nwithin 256 and misordered against them: equals returned every row and\ngt returned none. MySQL now binds a numeric string as a number, a\nBigInt beyond 2^53, through the parser SQLite already used, which moves\nto the base adapter.\n\n* [Server]: Refuse runningTotal and rollingWindow measures until they are built\n\nA runningTotal measure returned COUNT of its column and a rollingWindow\nwas ignored, so each period got the plain aggregate. Both looked like\nright answers. Query validation now refuses a query that reads either,\nwith one error per measure naming it and what to use instead. This\ncovers a selected measure, a measure filter, and a calculated or window\nmeasure over one, so a calculated measure named only in a filter is\nrefused too.\n\nThe walk over what a measure reads, measureDependencies, moves from\nexistence-joins.ts to measure-classification.ts beside\ngetWindowBaseMeasure, so validation and planning share it.\n\n* [Server]: Give every validation error a fixed code\n\nA refused query came back as prose only. The message was the one thing\nthat said which refusal it was, and three date messages quote the value\nthe filter sent, so a host application could not count refused queries\nor send them to monitoring without parsing text or logging data.\n\nEach validation error now also has a reason, in the order of the\nmessages:\n\n  { code, members, operator? }\n\ncode is the translation key of the message, such as\nserver.validation.query.filterValuesRequired. members lists the\nCube.field references the error is about: one for a filter, several for\na group of filters, none for an error about the whole query. operator is\nset when the error is about one filter. A reason never holds a value the\nquery sent.\n\nThe reasons are on validateQuery's result, on QueryValidationError\n(execute, executeMultiCubeQuery, dryRunSQL), on the 400 body of /load,\n/sql, /dry-run and /explain, and on a failed /batch entry. No message,\nstatus or existing field changes.\n\nThe validator records an error by its translation key and builds errors\nand reasons from the same entries, so an error cannot lack a code. For\nthat, three ungrouped-query messages that were written inline get keys\nwith the same English text, and the checks shared with the planner and\nthe SQL builders (multiFactFilterDiagnostic, inDateRangeDiagnostic,\ntimeDimensionDateRangeDiagnostic) return the key and its parameters\nwhere they returned the message.\n\nissues keeps its meaning, unknown members only. Callers remove the\nmembers it lists from a query and run it again, so a refused filter or\nmeasure must not appear there.\n\nNot changed: an error thrown while the plan or the SQL is built is still\na plain Error with no code, such as an or group across cubes the plan\ncannot express, or cubes with no join path. The MCP load tool and the\nother tools return the message as text.\n\n* [Client]: Carry the reasons of a refused query on CubeQueryError\n\nThe server now sends a reason for each validation error: its fixed code,\nthe members it is about and the operator, with no value the query sent.\nThe client dropped that list, so an application that reports refused\nqueries from the browser had only the message.\n\nCubeQueryError gets reasons beside issues. It is filled from the 400\nbody of a single query and from the refused entry of a batch, which\nthe batch client passes on when it rejects that query. The type is\nexported as CubeValidationReason.\n\nissues and the dead-member retry that reads it are unchanged.\n\n* [Server]: Return structured reasons for queries refused during planning\n\nThe HTTP endpoints returned a generic server error when query planning rejected a filter. Throw the same validation error used by the validator and return its reasons from the SQL, load and explain endpoints. Carry the unsupported-array diagnostic through direct SQL construction as well. Existing measure filters continue through the selected plan.\n\n* [Server]: Validate a query before generateSQL and generateMultiCubeSQL build its SQL\n\nSQL generation skipped validation and could return SQL for a query that execution refused. Use the same dry-run path for regular and analysis queries and test the ordinary planner directly when checking its CTEs. Cube.js validates both SQL and load requests in cubejs-api-gateway/src/gateway.ts:1601 and :1638 at 234d8c95.\n\n* [Server]: Answer /sql for a query on more than one cube\n\nThe /sql route validated a query, then built its SQL with generateSQL\nand only the cube of the query's first member. A query on two cubes,\nsuch as Employees.count by Departments.name, failed with \"Cube\n'Departments' not found\": a 500 on upstream main, and a 400 since\ngenerateSQL validates. Cube.js answers it: /v1/sql normalizes and\ncompiles the whole query, as /v1/load does\n(cubejs-api-gateway/src/gateway.ts:1601 at 234d8c95).\n\nThe route now builds the SQL with generateMultiCubeSQL over the caller's\ncubes, as /dry-run and /explain do with dryRun and explainQuery.\n\n* [Server]: Refuse a member named with more than two parts\n\nA member name was read as 'CubeName.fieldName' and anything after a second\ndot was dropped. `dimensions: ['Productivity.date.month']` passed validation\nand grouped by the raw date: 366 daily rows keyed by the month name. A\ntime dimension `Productivity.date.month` with granularity year grouped by\nyear. A filter on `Employees.name.first` filtered on `Employees.name`, and\na measure `Employees.count.total` returned `Employees.count`.\n\nValidation now refuses a measure, dimension, time dimension or filter\nmember with more than two parts, with a reason that names the member. A time\nmember followed by a granularity is pointed to the form it means:\ntimeDimensions: [{ dimension: 'Productivity.date', granularity: 'month' }].\nA path through a joined cube, such as `Employees.Departments.name`, gets the\nsame reason in place of \"Dimension 'Departments' not found\".\n\nCube.js reads `Cube.time.month` in dimensions as a month time dimension.\nRefusing it now leaves room to read it later without breaking a query that\nworks today.\n\n* [Tests]: Pin date filters as one branch of an OR or AND group\n\nThe existing group tests only checked that a query with a date filter in a\ngroup ran, over ranges with no matching rows. These name the employees each\nquery returns, following the cases in Cube.js's OR/AND date filter tests:\n\n- inDateRange for 2022 OR a name matches the 2022 hires plus that name.\n- The same range AND a name list keeps only the 2022 hire in the list.\n- afterDate at 23:59:59.999 of 2023-10-15 leaves out the employee created\n  that day.\n- A date filter in an OR inside an AND still applies.\n- A top-level timeDimensions dateRange for 2022 returns the same hires.\n\n* [Server]: Refuse an or group the SQL builder cannot place, with its reason\n\nAn or group across cubes, in a query whose plan pre-aggregates a joined\ncube or counts it once per row, tests each condition on a cube outside\nthe main join through a semi-join. When no join path leads from that\ncube to a cube in scope, the SQL builder threw a plain error, so /load,\n/sql and /explain answered 500 with no code, and /dry-run and /batch\ncarried no reason. Departments.totalBudget or Departments.maxBudget\nwith or(Employees.salary gt 100000, Departments.name equals\nEngineering) are two such queries.\n\nThe builder now throws it as a refused query: a QueryValidationError\nwhose reason is server.errors.crossCubeOrFilterUnsupported with the\nmember and operator of the condition it cannot place. The HTTP handlers\nanswer 400 with reasons, as they do for a refusal raised while the plan\nis built. The message is unchanged.\n\nNot changed: the query is still refused, where Cube.js answers it with\none WHERE on the row-level join. validateQuery does not see this\nrefusal, because it depends on the physical plan.\n\n* [Tests]: Pin OR groups of measure filters and empty OR branches\n\nCases from Cube.js's SQL generation tests that no drizzle-cube test asserted\nby rows:\n\n- An OR of two filters on Employees.totalSalary keeps the employees whose\n  total matches either one, and leaves out a NULL total.\n- An empty `and` inside an OR drops out instead of matching every row, so\n  `or: [and: [name equals Alex Chen], and: []]` returns Alex Chen only.\n- An OR whose branches are all empty applies no condition.\n\n* [Server]: Refuse a measure whose type drizzle-cube does not compute\n\nAn unknown measure type could produce a row count. Validate every selected measure and its dependencies before execution. Other measures in the cube remain usable. Cube.js checks model measure types in CubeValidator.ts:839-845 at 234d8c95.\n\n* [Server]: Refuse a query with no join path or a rejected analysis config, with its reason\n\nQueries with no join path and funnel, flow or retention queries whose\nbuilders rejected their configuration raised plain errors. Return those\nfour failures as QueryValidationError with the corresponding reason code.\nThe load, SQL and explain endpoints now return HTTP 400 for them. Keep\nthe original messages and the empty member lists for these failures.\n\nCube.js returns HTTP 400 for a join-path error (gateway.ts:3095-3111 at\n234d8c95).\n\n* [Server]: Refuse in validateQuery what execute refuses before the database\n\nValidation accepted queries that failed during SQL construction. With a database configured, build the SQL without executing it and return the reason for an unreachable cube, a cross-cube OR the builder cannot place, or an invalid analysis configuration.\n\nCube.js compiles the query before loading rows (gateway.ts:3059-3122 at 234d8c95).\n\n* [Server]: Keep validation error declarations self-contained\n\nConsumers of the public validation types could pull server implementation dependencies into a declaration file. Define the error and its reason in a self-contained module and keep the existing public exports.\n\n* [Tests]: Generate the productivity and time-entry test data from a seed\n\nRandom fixture rows made filter comparisons depend on the run. Generate repeatable rows from a seed and run their reproducibility checks with the database-free CLI tests.\n\n* [Server]: Keep the Unix epoch in time equality filters and date validation\n\nOn SQLite the epoch normalises to 0, and the equality operators fell back\nto the ISO string when the normalised value was falsy. An equals or in\nfilter on the epoch then compared an integer column with text and\nmatched no row stored at 0. Validation also refused a numeric 0 for\nbeforeDate and afterDate although the SQL builder parses it.\n\nEquality filters now fall back only when the date does not parse, and a\ndate value is valid when it parses.\n\n* [Server]: Compare numeric strings as numbers on count, sum and average measure filters\n\nThe numeric-string conversion ran only for members typed number. A\nmeasure filter reaches the operators with the measure's own type, so on\nSQLite COUNT(...) > '1' compared a number with text and kept no group,\nin the plain HAVING and in the keys-deduplication HAVING alike.\n\nMeasures whose value is always a number (count, countDistinct,\ncountDistinctApprox, sum, avg, number and calculated) now take the same\nconversion. min and max keep their values as given, since they can\naggregate dates or text.\n\n* [Server]: Match a number value as its text in contains, startsWith and endsWith\n\nEscaping % and _ called replace on the filter value, so a number value\nsuch as contains [1], which validation accepts, threw a TypeError while\nbuilding the SQL. Before the escaping it was interpolated as text.\n\nThe value is now converted to text before it is escaped.\n\n* [Server]: Refuse top-level filters in a funnel, flow or retention query\n\nFunnel, flow and retention queries read only the filters inside their\nown configuration. Validation of these modes stopped after the step\nfilters, so a top-level filter was accepted and dropped: the funnel\nbuilt the same SQL and parameters with and without it.\n\nValidation now refuses it with topLevelFiltersInAnalysisMode, naming\nits members.\n\n* [Server]: Refuse analysis binding keys and dimensions named with more than two parts\n\nFunnel, flow and retention configurations read their binding keys and\ntime, event and breakdown dimensions as 'CubeName.fieldName' and dropped\nanything after a second dot. A funnel keyed on Employees.id.extra over\nEmployees.createdAt.month built the same SQL as one on Employees.id over\nEmployees.createdAt.\n\nValidation now refuses these members, in the member and the mapping\nforms, with memberPathTooLong as it does for query members.\n\n* [Server]: Keep an explicit empty equals list matching no row\n\nRefusing a value operator with no values also refused equals: [], which\nthe SQL builder still builds as FALSE and the base answered with a count\nof 0. That filter was never dropped, so refusing it only broke callers\nthat send an empty list for an empty set.\n\nValidation accepts an explicit empty equals list again. A missing values\nlist on equals, and an empty list on every other value operator, are\nstill refused. The client still leaves unfinished filters out.\n\n* [Server]: Keep a decimal string's digits in MySQL number filters\n\nMySQL bound every numeric filter string as a JavaScript number, so a\ndecimal string lost the digits a double cannot hold. An equals filter\nof '0.100000000000000001' on a DECIMAL(30, 18) member was sent as 0.1\nand matched no row; the base sent the string and matched every row.\nKeys-deduplication HAVING reads the same conversion.\n\nMySQL now converts integer strings only, which keeps BIGINT members\nexact beyond 2^53. A decimal string is sent as the string, as before.\n\n* [Server]: Check the members of the analysis configuration the query runs\n\nThe member-path check read query.funnel ?? query.flow ?? query.retention.\nA funnel with fewer than two steps is not a funnel query, yet it hid an\nactive flow, so validation and execution accepted the event dimension\nProductivity.happinessLevel.x and the flow builder read\nProductivity.happinessLevel.\n\nThe check now reads the configuration of the active mode.\n\n* [Server]: Count no one at a funnel step whose equals list is empty\n\nValidation accepts an explicit empty equals list because a regular query\nbuilds it as FALSE. The funnel builder skipped a filter with no values\nbefore reaching the shared FilterBuilder, so the step kept every row:\n19 instead of 0.\n\nThe funnel builder now passes an explicit empty equals list to the\nFilterBuilder, as the flow and retention builders already do.\n\n* [Server]: Check the step filters of the analysis configuration the query runs\n\nThe member-path check reads the configuration of the active mode, but\nstep-filter validation still collected the filters of every analysis\nconfiguration, and took the cube a query reads from any flow object.\nAn Employees funnel beside a flow with no event dimension, which is not\na flow query, had its Employees.name step filters refused as filters on\nanother cube, and the flow's starting-step filter was checked as well.\n\nBoth now read the configuration of the mode the router chose.\n\n* [Server]: Keep an integer string beyond BIGINT as given in MySQL number filters\n\nMySQL binds an integer string as a number so BIGINT members stay exact\nbeyond 2^53. Beyond the BIGINT range, exactNumber returns a JavaScript\nnumber, which rounds: an equals filter of '18446744073709551614' on a\nDECIMAL(30, 0) member was sent as 18446744073709552000 and matched no\nrow. The base sent the string and matched every row.\n\nAn integer string that does not convert to an exact number now stays a\nstring, as a decimal string does.\n\n* [Client]: Leave unfinished filters out when loading saved portlets\n\nStored drafts could reach the server even when the dashboard added no filters. Clean each portlet query and its analysis steps, including nested groups, before combining it with dashboard filters.\n\n* [Server]: Return validation results for the executable query shape\n\nA date range used only for filtering could trigger a grouped merge diagnostic. Check the normalized query and return configuration or build failures as validation results. Callers may omit reasons when constructing a public result, while compiler results always provide them.\n\n* [Server]: Parse decimal filter values in one pass\n\nA long digit string with an invalid suffix caused repeated scans of the same input. Parse a fractional part only after the decimal point. Signed numbers and exponent syntax remain supported.\n\n* [Tests]: Check organisation filters on cubes and their membership table\n\nA membership query must apply the security context to both endpoints and the junction. Compare results for each organisation against an independently filtered join on each database.\n\n* [Client]: Preserve empty selections when loading and saving portlets\n\nA saved equality filter without usable operands matched no rows in\nordinary queries, flow and retention. Funnel steps had a separate rule:\nthey skipped a missing first operand or a leading empty string. A null\nfirst operand went through the shared equality builder.\n\nPreserve empty selections when parsing a portlet and when saving it\nbeside an unfinished filter.\n\n* [Client]: Remove blank operands from completed filter lists\n\nA filter could have enough usable operands to send but still contain a blank value that the server rejects. Drop empty strings, null and undefined from the transmitted list. Preserve zero, operand order and extra bounds so the server can validate their arity.\n\n* [Server]: Validate the shared dimensions of each comparison period\n\nComparison queries replace each range with a period filter before planning. Check the merge on that same query shape so filter-only time dimensions do not trigger a refusal. Ordinary grouped merges keep the existing check.\n\n* [Server]: Preserve wall-clock time in inequality and membership filters\n\nOn a timestamp without time zone, converting local text to UTC changed the value bound by in, notIn and notEquals. Convert date operands for those operators only when the database stores integer timestamps. Keep equals and numeric conversion unchanged.\n\n* [Server]: Return the same step filter reasons on every query entry point\n\nThe analysis builders could replace a shared step-filter reason with a generic configuration error. Validate query filters before checking the mode configuration. Errors specific to the builder still use its configuration diagnostic.\n\n* [Tests]: Require the exact empty count for an empty selection\n\nNumeric coercion allowed a missing count to pass as zero. Assert the returned count directly so null and empty values fail.\n\n* [Client]: Leave newly added empty equality filters out of saved queries\n\nThe filter editor creates an empty equality selection until the user supplies a value. Save removes that draft as the preview does. Match loaded selections within their query or step and group so editing a sibling preserves the existing selection once.\n\n* [Client]: Preserve how saved funnel steps handled empty equality filters\n\nA funnel skipped a missing first operand or a leading empty string before constructing its step predicate. Drop these saved filters on load, including inside groups. Regular queries, flow and retention use the shared equality builder. A list containing only null matches no rows in every mode.\n\n* [Server]: Preserve compatible filter operands and validation diagnostics\n\nKeep SQLite comparison numbers in their storage units and preserve existing value-list ranges over epoch columns. Serialize exact integers at the SQL preview boundary, and report mixed modes consistently. Keep a shared merge filter when the extra OR branch is explicitly false. Let HTTP execution plan once and keep its existing server error handling.\n\n* [Client]: Preserve saved empty filter selections in portlet editing\n\nTrack empty selections loaded into the editor by their filter object. A new blank draft can have the same member and operator without inheriting a saved filter. Apply this distinction in both the preview and save.\n\n* [Server]: Preserve saved funnel and SQLite timestamp behavior through validation\n\nKeep the original saved funnel operand when resaving an empty selection and preserve the legacy first-operand rule. Read the timestamp storage unit from SQLite columns and preserve the old Date bind for opaque expressions. Avoid a second SQL build in the query preview endpoints and keep the shared mode diagnostic internal.\n\n---------\n\nCo-authored-by: Clifton Cunningham <clifton.cunningham@gmail.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-02T20:30:34Z",
+          "tree_id": "4ce473bbc44b6331d0fe1ec9b70ce115be00ef2e",
+          "url": "https://github.com/cliftonc/drizzle-cube/commit/609238791044bd92fbd443fd8a920d2424ad7ae5"
+        },
+        "date": 1796243623254,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "baseline.count-time-entries",
+            "value": 39.78,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Count over ~730k time entries · p95 40.0ms · 1 rows"
+          },
+          {
+            "name": "baseline.sum-avg-productivity",
+            "value": 18.2,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Sum + avg over ~335k productivity rows · p95 18.7ms · 1 rows"
+          },
+          {
+            "name": "baseline.count-distinct",
+            "value": 116.78,
+            "range": "± 2.8ms p95",
+            "unit": "ms",
+            "extra": "Count distinct employees over time entries · p95 119.5ms · 1 rows"
+          },
+          {
+            "name": "baseline.min-max",
+            "value": 16.71,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Min + max lines of code · p95 16.9ms · 1 rows"
+          },
+          {
+            "name": "baseline.calculated-measure",
+            "value": 19.54,
+            "range": "± 0.7ms p95",
+            "unit": "ms",
+            "extra": "Calculated measure (productivity score) · p95 20.2ms · 1 rows"
+          },
+          {
+            "name": "multi.six-measures",
+            "value": 54.25,
+            "range": "± 1.3ms p95",
+            "unit": "ms",
+            "extra": "Six measures on time entries · p95 55.6ms · 1 rows"
+          },
+          {
+            "name": "multi.mixed-types",
+            "value": 73.18,
+            "range": "± 0.4ms p95",
+            "unit": "ms",
+            "extra": "Mixed aggregation types on productivity · p95 73.6ms · 1 rows"
+          },
+          {
+            "name": "groupby.low-cardinality",
+            "value": 129.96,
+            "range": "± 8.6ms p95",
+            "unit": "ms",
+            "extra": "Group by allocation type (6 groups) · p95 138.6ms · 6 rows"
+          },
+          {
+            "name": "groupby.mid-cardinality",
+            "value": 107.44,
+            "range": "± 1.1ms p95",
+            "unit": "ms",
+            "extra": "Group by department (~25 groups) · p95 108.5ms · 25 rows"
+          },
+          {
+            "name": "groupby.high-cardinality",
+            "value": 45.35,
+            "range": "± 4.5ms p95",
+            "unit": "ms",
+            "extra": "Group by employee (~700 groups) · p95 49.9ms · 700 rows"
+          },
+          {
+            "name": "groupby.two-dimensions",
+            "value": 86.73,
+            "range": "± 2.0ms p95",
+            "unit": "ms",
+            "extra": "Group by allocation type + department · p95 88.7ms · 150 rows"
+          },
+          {
+            "name": "filter.equals",
+            "value": 40.41,
+            "range": "± 0.6ms p95",
+            "unit": "ms",
+            "extra": "Equals filter (development entries) · p95 41.0ms · 1 rows"
+          },
+          {
+            "name": "filter.numeric-range",
+            "value": 15.35,
+            "range": "± 0.6ms p95",
+            "unit": "ms",
+            "extra": "Numeric range filter (linesOfCode > 100) · p95 16.0ms · 1 rows"
+          },
+          {
+            "name": "filter.string-contains",
+            "value": 1.05,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "String contains filter on employee name · p95 1.1ms · 1 rows"
+          },
+          {
+            "name": "filter.nested-and-or",
+            "value": 46.65,
+            "range": "± 0.7ms p95",
+            "unit": "ms",
+            "extra": "Nested AND/OR filter on time entries · p95 47.4ms · 1 rows"
+          },
+          {
+            "name": "filter.in-list-100",
+            "value": 40.6,
+            "range": "± 1.7ms p95",
+            "unit": "ms",
+            "extra": "IN-list filter with 100 employee ids · p95 42.3ms · 1 rows"
+          },
+          {
+            "name": "time.day-granularity-year",
+            "value": 88.55,
+            "range": "± 19.3ms p95",
+            "unit": "ms",
+            "extra": "Daily time series over 2024 (~366 buckets) · p95 107.8ms · 262 rows"
+          },
+          {
+            "name": "time.month-granularity",
+            "value": 89.41,
+            "range": "± 2.4ms p95",
+            "unit": "ms",
+            "extra": "Monthly time series over 2024 · p95 91.8ms · 12 rows"
+          },
+          {
+            "name": "time.week-with-dimension",
+            "value": 28.09,
+            "range": "± 0.4ms p95",
+            "unit": "ms",
+            "extra": "Weekly series split by allocation type (H1 2024) · p95 28.5ms · 104 rows"
+          },
+          {
+            "name": "time.gap-fill",
+            "value": 38.36,
+            "range": "± 1.9ms p95",
+            "unit": "ms",
+            "extra": "Daily series with fillMissingDates over 16 months · p95 40.3ms · 488 rows"
+          },
+          {
+            "name": "time.compare-date-range",
+            "value": 80.47,
+            "range": "± 2.7ms p95",
+            "unit": "ms",
+            "extra": "Period comparison Q1 vs Q2 2024 by month · p95 83.2ms · 6 rows"
+          },
+          {
+            "name": "join.belongs-to",
+            "value": 2.05,
+            "range": "± 0.6ms p95",
+            "unit": "ms",
+            "extra": "Employees joined to departments · p95 2.7ms · 25 rows"
+          },
+          {
+            "name": "join.has-many-fanout",
+            "value": 222.45,
+            "range": "± 6.0ms p95",
+            "unit": "ms",
+            "extra": "Employee count with time-entry fan-out (~730k child rows) · p95 228.4ms · 25 rows"
+          },
+          {
+            "name": "join.many-to-many",
+            "value": 2.32,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Employees by team via junction table · p95 2.6ms · 40 rows"
+          },
+          {
+            "name": "join.three-cubes",
+            "value": 199.16,
+            "range": "± 15.4ms p95",
+            "unit": "ms",
+            "extra": "Departments + employees + time entries · p95 214.6ms · 25 rows"
+          },
+          {
+            "name": "rows.ordered-700",
+            "value": 59.89,
+            "range": "± 1.2ms p95",
+            "unit": "ms",
+            "extra": "~700 ordered group rows · p95 61.1ms · 700 rows"
+          },
+          {
+            "name": "rows.deep-offset",
+            "value": 14.01,
+            "range": "± 3.1ms p95",
+            "unit": "ms",
+            "extra": "Ungrouped page at offset 100k (limit 1000) · p95 17.1ms · 1,000 rows"
+          },
+          {
+            "name": "rows.ungrouped-10k",
+            "value": 26.65,
+            "range": "± 0.8ms p95",
+            "unit": "ms",
+            "extra": "Ungrouped raw rows (limit 10,000) · p95 27.5ms · 10,000 rows"
+          },
+          {
+            "name": "analysis.funnel",
+            "value": 108.16,
+            "range": "± 0.7ms p95",
+            "unit": "ms",
+            "extra": "Three-step funnel over ~335k events · p95 108.9ms · 3 rows"
+          },
+          {
+            "name": "analysis.flow",
+            "value": 36.38,
+            "range": "± 0.8ms p95",
+            "unit": "ms",
+            "extra": "Flow with 2 steps before/after · p95 37.1ms · 1 rows"
+          },
+          {
+            "name": "analysis.retention",
+            "value": 299.31,
+            "range": "± 0.3ms p95",
+            "unit": "ms",
+            "extra": "Monthly retention over 2024 (6 periods) · p95 299.6ms · 7 rows"
+          },
+          {
+            "name": "compile.simple",
+            "value": 0.08,
+            "range": "± 0.0ms p95",
+            "unit": "ms",
+            "extra": "Compile simple aggregation query · p95 0.1ms · 0 rows"
+          },
+          {
+            "name": "compile.complex",
+            "value": 0.49,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Compile multi-cube query with filters + time dimension · p95 0.6ms · 0 rows"
+          },
+          {
+            "name": "eav.project-page",
+            "value": 0.78,
+            "range": "± 0.0ms p95",
+            "unit": "ms",
+            "extra": "Project 2 EAV attributes over a 25-row page · p95 0.8ms · 25 rows"
+          },
+          {
+            "name": "eav.project-page-total",
+            "value": 15.46,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Same page, plus the total row count · p95 15.5ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-string",
+            "value": 0.87,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Filter on a common string value (LIMIT satisfied early) · p95 1.1ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-numeric",
+            "value": 0.97,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Filter on a numeric attribute, incl. the tolerant cast · p95 1.1ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-selective",
+            "value": 255.1,
+            "range": "± 4.6ms p95",
+            "unit": "ms",
+            "extra": "Filter matching almost nothing — the full-scan case · p95 259.7ms · 0 rows"
+          },
+          {
+            "name": "eav.sort",
+            "value": 352.19,
+            "range": "± 10.0ms p95",
+            "unit": "ms",
+            "extra": "Order by a numeric EAV attribute (always a full scan) · p95 362.2ms · 25 rows"
+          },
+          {
+            "name": "eav.baseline-sort",
+            "value": 21.38,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Same shape ordering by a real column, for comparison · p95 21.9ms · 25 rows"
+          },
+          {
+            "name": "cache.miss",
+            "value": 26.58,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Cache-enabled executor, cache bypassed · p95 27.1ms · 700 rows"
+          },
+          {
+            "name": "cache.hit",
+            "value": 0.36,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Cache-enabled executor, warm cache · p95 0.4ms · 700 rows"
           }
         ]
       }
