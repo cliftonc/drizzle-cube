@@ -155,6 +155,7 @@ vi.mock('../../src/client/charts/lazyChartConfigRegistry', () => ({
     config: {
       skipQuery: chartType === 'markdown',
       fetchesOwnData: chartType === 'ownData',
+      oneQueryOnly: chartType === 'oneQueryOnly',
       dropZones: [
         { key: 'yAxis', mandatory: true, label: 'Measures' }
       ]
@@ -896,6 +897,25 @@ describe('AnalyticsPortlet', () => {
       })
 
       expect(queryByTestId('ownData-chart')).not.toBeInTheDocument()
+      expect(getByText('This chart type shows one query only')).toBeInTheDocument()
+    })
+  })
+
+  describe('charts that read one query only', () => {
+    it('should show the one-query message in place of the chart for a multi-query portlet', () => {
+      const { queryByTestId, getByText } = render(
+        <AnalyticsPortlet
+          query={JSON.stringify({
+            queries: [{ measures: ['Test.count'] }, { measures: ['Other.total'] }],
+            mergeStrategy: 'concat'
+          })}
+          chartType="oneQueryOnly"
+          chartConfig={{ yAxis: ['Test.count'] }}
+          eagerLoad
+        />
+      )
+
+      expect(queryByTestId('oneQueryOnly-chart')).not.toBeInTheDocument()
       expect(getByText('This chart type shows one query only')).toBeInTheDocument()
     })
   })

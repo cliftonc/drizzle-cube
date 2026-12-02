@@ -19,6 +19,7 @@ function params(overrides: Partial<PortletRenderStateParams> = {}): PortletRende
     shouldSkipQuery: false,
     rendersWithoutData: false,
     fetchesOwnData: false,
+    oneQueryOnly: false,
     eagerLoad: true,
     isVisible: true,
     isLoading: false,
@@ -128,6 +129,21 @@ describe('resolvePortletRenderKind', () => {
       { mode: 'retention', overrides: { isRetentionMode: true } }
     ])('shows the one-query view for a $mode portlet', ({ overrides }) => {
       expect(resolvePortletRenderKind(params({ fetchesOwnData: true, ...overrides }))).toBe('one-query-only')
+    })
+  })
+
+  describe('a chart that reads one query only', () => {
+    it.each([
+      { mode: 'multi-query', overrides: { isMultiQuery: true } },
+      { mode: 'funnel', overrides: { isFunnelMode: true } },
+      { mode: 'flow', overrides: { isFlowMode: true } },
+      { mode: 'retention', overrides: { isRetentionMode: true } }
+    ])('shows the one-query view for a $mode portlet', ({ overrides }) => {
+      expect(resolvePortletRenderKind(params({ oneQueryOnly: true, isLoading: true, ...overrides }))).toBe('one-query-only')
+    })
+
+    it('shows the loading view for a single query, like any chart that uses the portlet data', () => {
+      expect(resolvePortletRenderKind(params({ oneQueryOnly: true, isLoading: true, resultSet: null }))).toBe('loading')
     })
   })
 })

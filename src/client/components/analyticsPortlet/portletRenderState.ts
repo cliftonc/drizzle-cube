@@ -37,6 +37,8 @@ export interface PortletRenderStateParams {
    * reads one query only.
    */
   fetchesOwnData: boolean
+  /** The chart config sets `oneQueryOnly`: the chart reads one query only. */
+  oneQueryOnly: boolean
   eagerLoad: boolean
   isVisible: boolean
   isLoading: boolean
@@ -84,10 +86,12 @@ export function resolvePortletRenderKind(p: PortletRenderStateParams): PortletRe
   // Charts that don't need queries skip loading/error/no-data handling
   if (p.shouldSkipQuery) return 'chart'
 
-  // A chart that loads its own data owns those states too, but it reads one query only
-  if (p.fetchesOwnData) {
-    return p.isMultiQuery || p.isFunnelMode || p.isFlowMode || p.isRetentionMode ? 'one-query-only' : 'chart'
-  }
+  // A chart that reads one query only shows a message for any other analysis
+  const hasManyQueries = p.isMultiQuery || p.isFunnelMode || p.isFlowMode || p.isRetentionMode
+  if ((p.fetchesOwnData || p.oneQueryOnly) && hasManyQueries) return 'one-query-only'
+
+  // A chart that loads its own data owns the loading, error and no-data states
+  if (p.fetchesOwnData) return 'chart'
 
   // Keep the chart mounted while its cached data refreshes.
   if (p.isLoading || (p.isFetching && !hasValidDataForMode(p)) || (p.queryObject && !p.resultSet && !p.error)) return 'loading'
