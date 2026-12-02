@@ -272,6 +272,38 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
     }
   })
 
+  it.skipIf(getTestDatabaseType() !== 'postgres').each([
+    {
+      description: 'a date difference',
+      numerator: '{latest} - {earliest}',
+      values: sql`(DATE '2024-01-01'), (DATE '2024-01-04')`,
+      expected: sql`1.5`
+    },
+    {
+      description: 'a timestamp difference',
+      numerator: '{latest} - {earliest}',
+      values: sql`(TIMESTAMP '2024-01-01'), (TIMESTAMP '2024-01-04')`,
+      expected: sql`INTERVAL '1 day 12 hours'`
+    },
+    {
+      description: 'a date difference with a multiplied day offset',
+      numerator: '{latest} - ({earliest} + 2 * 1)',
+      values: sql`(DATE '2024-01-01'), (DATE '2024-01-04')`,
+      expected: sql`0.5`
+    }
+  ])('should divide $description', async ({ numerator, values, expected }) => {
+    const formula = database.databaseAdapter
+      .preprocessCalculatedTemplate(`(${numerator}) / NULLIF({count}, 0)`)
+      .replaceAll('{latest}', 'MAX(value)')
+      .replaceAll('{earliest}', 'MIN(value)')
+      .replaceAll('{count}', 'COUNT(*)')
+    const [row] = await database.execute<Array<{ matches: boolean }>>(sql`
+      SELECT (${sql.raw(formula)}) = ${expected} AS matches
+      FROM (VALUES ${values}) AS sample(value)
+    `, ['matches'])
+    expect(row.matches).toBe(true)
+  })
+
   it.skipIf(getTestDatabaseType() !== 'postgres')('should keep the rollup for preserved CTE rows with a null join key', async () => {
     const cubes = await createCubes()
     const cube = cubes.get('Employees')!
@@ -297,7 +329,8 @@ describe('Measures of a lone hasMany cube joined without a pre-aggregation CTE',
   it.skipIf(getTestDatabaseType() !== 'postgres').each([
     ['25000000 * 100', 2500000000],
     ['25000000 * 100 * (3)', 7500000000],
-    ['((25000000 * 100))', 2500000000]
+    ['((25000000 * 100))', 2500000000],
+    ['(25000000 * 100 + 1)', 2500000001]
   ])('should promote the integer numerator %s before multiplication can overflow', async (numerator, expected) => {
     const formula = database.databaseAdapter.preprocessCalculatedTemplate(`${numerator} / NULLIF(3, 0)`)
     const [row] = await database.execute<Array<{ value: number }>>(sql`SELECT ${sql.raw(formula)} AS value`, ['value'])
