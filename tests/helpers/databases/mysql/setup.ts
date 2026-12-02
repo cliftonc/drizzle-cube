@@ -15,7 +15,10 @@ export async function createMySQLConnection() {
   const connectionString = process.env.MYSQL_TEST_DATABASE_URL || 'mysql://test:test@localhost:33077/drizzle_cube_test'
   
   // Create MySQL connection using promises
-  const connection = await mysql.createConnection(connectionString)
+  // mysql2 3.26+ no longer fetches the server's RSA key over a non-TLS
+  // connection by default; MySQL 8+ needs it for caching_sha2_password.
+  // Acceptable for the local test database only.
+  const connection = await mysql.createConnection({ uri: connectionString, allowPublicKeyRetrieval: true })
   const db = drizzle(connection, { schema: testSchema, mode: 'default' })
   
   return {
