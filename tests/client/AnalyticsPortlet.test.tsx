@@ -128,6 +128,7 @@ vi.mock('../../src/client/charts/ChartLoader', () => ({
       data-query={JSON.stringify(props.queryObject ?? null)}
       data-initial-view-state={JSON.stringify(props.initialViewState ?? null)}
       data-refresh-id={JSON.stringify(props.refreshId ?? null)}
+      data-title={JSON.stringify(props.title ?? null)}
     >
       <button type="button" onClick={() => props.onViewStateChange?.({ page: 3 })}>
         Report page 3
@@ -965,6 +966,21 @@ describe('AnalyticsPortlet', () => {
 
       expect(onExportReady).toHaveBeenCalledTimes(1)
       expect(onExportReady).toHaveBeenCalledWith(mockChartExport)
+    })
+
+    it('should pass the portlet title to the chart', () => {
+      mockUseCubeLoadQueryResult.resultSet = createMockResultSet([{ 'Test.count': 10 }])
+
+      render(
+        <AnalyticsPortlet
+          query={JSON.stringify({ measures: ['Test.count'] })}
+          chartType="bar"
+          chartConfig={{ yAxis: ['Test.count'] }}
+          title="Sales by region"
+        />
+      )
+
+      expect(screen.getByTestId('bar-chart')).toHaveAttribute('data-title', JSON.stringify('Sales by region'))
     })
   })
 
