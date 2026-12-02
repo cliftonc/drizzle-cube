@@ -154,7 +154,6 @@ export default function RowManagedLayout({
     const rowHeight = autoHeight ? undefined : row.h * gridSettings.rowHeight
     const paddingLeft = activeDropKey === `row-${rowIndex}-insert-0` ? COLUMN_GAP : 0
     const paddingRight = activeDropKey === `row-${rowIndex}-insert-${row.columns.length}` ? COLUMN_GAP : 0
-    const gapsWidth = (row.columns.length - 1) * COLUMN_GAP
 
     return (
       <div key={row.id} className="dc-row-layout-row-wrapper">
@@ -173,9 +172,12 @@ export default function RowManagedLayout({
             if (!group && !portlet) return null
 
             const key = group ? group.id : portlet!.id
-            // A share of the row's own content box, so a section's inset and a
-            // drop zone's padding narrow the columns instead of clipping the last.
-            const width = `calc(${column.w / gridSettings.cols} * (100% - ${gapsWidth}px))`
+            // The span on a grid of `cols` tracks with a gap between tracks: `w`
+            // tracks and the `w - 1` gaps inside them. A span is then equally wide
+            // in every row, so column edges line up across rows that hold different
+            // numbers of columns. Percentages take the row's own content box, so a
+            // section's inset and a drop zone's padding narrow the columns.
+            const width = `calc(${column.w / gridSettings.cols} * (100% + ${COLUMN_GAP}px) - ${COLUMN_GAP}px)`
 
             // Without this the only sign a drag is live is the native ghost:
             // drop zones stay invisible until one is hovered.

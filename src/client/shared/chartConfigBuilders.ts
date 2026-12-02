@@ -226,3 +226,38 @@ const axisBuilders: Partial<Record<ChartType, AxisBuilder>> = {
 export function getAxisBuilder(chartType: ChartType): AxisBuilder {
   return chartConfigRegistry[chartType]?.buildChartConfig || axisBuilders[chartType] || buildDefaultConfig
 }
+
+const zoneFields = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((field): field is string => typeof field === 'string')
+    : typeof value === 'string' ? [value]
+      : []
+
+/**
+ * Add the fields that the user added to the query to the
+ * `addedFieldsDropZone` of the chart type.
+ *
+ * @param chartType - The selected chart type.
+ * @param chartConfig - The chart config before the query change.
+ * @param fields - The fields of the query after the change.
+ * @param previousFields - The fields of the query before the change.
+ * @returns The chart config with the added fields at the end of the drop
+ *   zone, or `null` when the chart type has no `addedFieldsDropZone`, the
+ *   drop zone is empty, or no field is new and outside every drop zone.
+ */
+export function addFieldsToDropZone(
+  chartType: ChartType,
+  chartConfig: ChartAxisConfig,
+  fields: string[],
+  previousFields: string[]
+): ChartAxisConfig | null {
+  const config = chartConfigRegistry[chartType]
+  const zone = config?.addedFieldsDropZone
+  if (!zone) return null
+  const zoneValue = zoneFields(chartConfig[zone as keyof ChartAxisConfig])
+  if (zoneValue.length === 0) return null
+
+  const previous = new Set(previousFields)
+  const assigned = new Set(config.dropZones.flatMap((dropZone) => zoneFields(chartConfig[dropZone.key as keyof ChartAxisConfig])))
+  const added = [...new Set(fields)].filter((field) => !previous.has(field) && !assigned.has(field))
+  return added.length > 0 ? { ...chartConfig, [zone]: [...zoneValue, ...added] } : null
+}

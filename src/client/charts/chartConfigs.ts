@@ -228,6 +228,15 @@ export interface ChartTypeConfig {
    */
   fetchesOwnData?: boolean
 
+  /**
+   * The chart reads one query only. A portlet or a preview with more than one
+   * query (a multi-query, funnel, flow or retention analysis) shows a message
+   * in place of the chart. A chart that sets `fetchesOwnData` reads one query
+   * only also without this key. Set it on a chart that uses the portlet data
+   * but must stay valid for a chart that loads its own data.
+   */
+  oneQueryOnly?: boolean
+
   /** Configuration for which elements support clicking (for drill-down) */
   clickableElements?: ClickableElementsConfig
 
@@ -268,6 +277,19 @@ export interface ChartTypeConfig {
    * pair goes alone. Omit it to remove only the field that left the query.
    */
   pairedDropZones?: [string, string]
+
+  /**
+   * The drop zone that gets each field the user adds to the query while this
+   * chart type is selected, as the built-in tables do with their columns.
+   * The builder adds a field only when it is new in the query, when no drop
+   * zone of the chart holds it, and when this drop zone already holds a
+   * field. An empty drop zone keeps its meaning, for example a table that
+   * shows every selected field when no column is set. A chart config that
+   * changes together with the query, for example when the user cancels a
+   * generated query, stays as it is. Omit it to leave added fields
+   * unassigned.
+   */
+  addedFieldsDropZone?: string
 }
 
 /**

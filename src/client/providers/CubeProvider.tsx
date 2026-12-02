@@ -129,39 +129,36 @@ export function CubeProvider({
   const [internalQueryClient] = useState(() => createCubeQueryClient())
   const queryClient = providedQueryClient ?? internalQueryClient
 
-  // Register/unregister custom charts
-  const registeredTypesRef = useRef<string[]>([])
+  // Register only the chart definitions that changed. A new registration gives
+  // the chart a new lazy component, so React mounts it again and the chart
+  // loses its state, such as the page of a table.
+  const registeredChartsRef = useRef(new Map<string, ChartDefinition>())
   useEffect(() => {
-    if (!customCharts || customCharts.length === 0) {
-      // Unregister any previously registered charts
-      for (const type of registeredTypesRef.current) {
-        chartPluginRegistry.unregister(type)
-      }
-      registeredTypesRef.current = []
-      return
-    }
+    const registered = registeredChartsRef.current
+    const next = new Map((customCharts ?? []).map(chart => [chart.type, chart]))
 
-    // Unregister old charts that are no longer in the list
-    const newTypes = new Set(customCharts.map(c => c.type))
-    for (const type of registeredTypesRef.current) {
-      if (!newTypes.has(type)) {
+    for (const type of [...registered.keys()]) {
+      if (!next.has(type)) {
         chartPluginRegistry.unregister(type)
+        registered.delete(type)
       }
     }
 
-    // Register all current charts
-    for (const chart of customCharts) {
-      chartPluginRegistry.register(chart)
-    }
-    registeredTypesRef.current = customCharts.map(c => c.type)
-
-    return () => {
-      for (const type of registeredTypesRef.current) {
-        chartPluginRegistry.unregister(type)
+    for (const [type, chart] of next) {
+      if (registered.get(type) !== chart) {
+        chartPluginRegistry.register(chart)
+        registered.set(type, chart)
       }
-      registeredTypesRef.current = []
     }
   }, [customCharts])
+
+  // Unregister the custom charts when the provider unmounts
+  useEffect(() => () => {
+    for (const type of registeredChartsRef.current.keys()) {
+      chartPluginRegistry.unregister(type)
+    }
+    registeredChartsRef.current.clear()
+  }, [])
 
   return (
     <I18nProvider locale={locale} translations={translations}>

@@ -124,7 +124,9 @@ const AnalysisResultsPanel = memo(function AnalysisResultsPanel({
 
   // A chart that loads its own data gets no builder results: the preview shows
   // it without them, and each Refresh gives it a new id.
-  const fetchesOwnData = useChartConfig(chartType).config.fetchesOwnData === true
+  const { config: chartTypeConfig } = useChartConfig(chartType)
+  const fetchesOwnData = chartTypeConfig.fetchesOwnData === true
+  const oneQueryOnly = fetchesOwnData || chartTypeConfig.oneQueryOnly === true
   const [previewRefreshId, setPreviewRefreshId] = useState<string | null>(null)
   const handleRefreshClick = useMemo(() => onRefreshClick && ((options?: { bustCache?: boolean }) => {
     if (fetchesOwnData) setPreviewRefreshId(crypto.randomUUID())
@@ -480,7 +482,7 @@ const AnalysisResultsPanel = memo(function AnalysisResultsPanel({
 
   // Render chart
   const renderChart = () => {
-    if (fetchesOwnData && queryCount > 1) {
+    if (oneQueryOnly && queryCount > 1) {
       return (
         <div className="dc:flex dc:items-center dc:justify-center dc:h-full text-dc-text-muted">
           <div className="dc:text-center">

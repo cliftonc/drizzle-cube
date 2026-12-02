@@ -1,4 +1,4 @@
-import { Column, is } from 'drizzle-orm'
+import { Column, getTableName, getViewName, is, Subquery, Table, View } from 'drizzle-orm'
 import type {
   Cube,
   CubeJoin,
@@ -8,14 +8,16 @@ import type {
   FilterOperator,
   PhysicalQueryPlan,
   QueryContext,
+  QueryableRelation,
   SemanticQuery
 } from '../types/index.js'
 import { getMemberReferences } from '../template-substitution.js'
 import { getWindowBaseMeasure } from '../measure-classification.js'
 import { isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
-import { resolveCubeReference } from '../cube-utils.js'
+import { resolveCubeBase, resolveCubeReference } from '../cube-utils.js'
 import { analyzeCubeUsage } from './planner-utils.js'
+import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import type { JoinRef, PlannedJoin } from './types.js'
 
 /** A query without the filters on cubes it uses only for filtering, those filters by cube, and the cubes it uses for more than filtering. */
@@ -115,23 +117,72 @@ function toCubeFilter(filter: Filter, cubes: Map<string, Cube>, ctx: QueryContex
   return { cubeName, filter, conditions }
 }
 
+export function multipliesRows(join: PlannedJoin): boolean {
+  return join.relationship === 'hasMany' || join.relationship === 'belongsToMany'
+}
+
+function relationName(relation: QueryableRelation): string | undefined {
+  if (is(relation, Table)) return getTableName(relation)
+  if (is(relation, View)) return getViewName(relation)
+  if (is(relation, Subquery)) return relation._.alias
+}
+
+function cubesNeedingRelationScope(primaryCube: Cube, joins: PlannedJoin[], context: QueryContext): Set<string> {
+  const cubes = [primaryCube, ...joins.map(join => join.target.cube)]
+  const owners = new Map<string, string>()
+  const isolated = new Set<string>()
+  let hasUnnamedRelation = false
+  const recordRelation = (relation: QueryableRelation, cubeName: string) => {
+    // Some engines resolve identifiers without regard to case.
+    const name = relationName(relation)?.toLowerCase()
+    if (name === undefined) {
+      hasUnnamedRelation = true
+      return
+    }
+    const previous = owners.get(name)
+    if (previous !== undefined) {
+      isolated.add(previous)
+      isolated.add(cubeName)
+    } else {
+      owners.set(name, cubeName)
+    }
+  }
+
+  for (const cube of cubes) {
+    const base = resolveCubeBase(cube, context)
+    recordRelation(base.from, cube.name)
+    // The cube's internal joins can repeat a row reached by a to-one step.
+    if (base.joins?.length) isolated.add(cube.name)
+    for (const join of base.joins ?? []) recordRelation(join.table, cube.name)
+  }
+  for (const join of joins) {
+    if (join.junctionTable) recordRelation(join.junctionTable.table, join.target.name)
+  }
+  // Raw SQL does not expose the name it puts into the outer relation scope.
+  return hasUnnamedRelation ? new Set(cubes.map(cube => cube.name)) : isolated
+}
+
 /**
- * Detach from a join plan every subtree that reaches only cubes used for
+ * Detach from a join plan a multiplying subtree that reaches only cubes used for
  * filtering, so the query tests it with an existence condition on the cube it
- * hangs from instead of joining it. A filter-only cube that the plan still
- * joins, because a used cube lies beyond it, keeps its filters row by row.
+ * hangs from instead of joining it. A to-one branch stays joined unless
+ * it needs a separate relation scope or must filter pre-aggregated rows.
  *
- * @param primaryCubeName - Cube that the join plan starts from
+ * @param primaryCube - Cube that the join plan starts from
  * @param joins - Join plan over the used cubes and the filter-only cubes
  * @param usedCubes - Cubes that the query uses for more than filtering
  * @param filtersByCube - Filters by filter-only cube, from `splitExistenceFilters`
- * @returns The joins to keep, the detached joins and the filters to keep row by row, or null when a detached join uses a custom comparator or a right or full join type
+ * @param preAggregations - The row-level pre-aggregations whose filters must follow their measure rows
+ * @param context - Request context for resolving relations
+ * @returns The joins to keep, the detached joins and the filters to keep row by row, or null if no branch can be detached safely
  */
 export function detachExistenceJoins(
-  primaryCubeName: string,
+  primaryCube: Cube,
   joins: PlannedJoin[],
   usedCubes: Set<string>,
-  filtersByCube: Map<string, Filter[]>
+  filtersByCube: Map<string, Filter[]>,
+  preAggregations: PreAggregations,
+  context: QueryContext
 ): { joins: JoinRef[]; existenceJoins: ExistenceJoin[]; rowLevelFilters: Filter[] } | null {
   const joinsFrom = new Map<string, PlannedJoin[]>()
   for (const join of joins) {
@@ -139,6 +190,14 @@ export function detachExistenceJoins(
   }
   const reachesUsedCube = (join: PlannedJoin): boolean =>
     usedCubes.has(join.target.name) || (joinsFrom.get(join.target.name) ?? []).some(reachesUsedCube)
+  const measureRowTargets = new Set(preAggregations.flatMap(cte =>
+    (cte.downstreamJoinKeys ?? []).map(key => key.targetCubeName)
+  ))
+  const isolatedCubes = cubesNeedingRelationScope(primaryCube, joins, context)
+  const needsExistence = (join: PlannedJoin): boolean =>
+    multipliesRows(join) || isolatedCubes.has(join.target.name) || measureRowTargets.has(join.target.name) ||
+    (!needsRowLevelJoin(join) && join.joinDef.on.some(key => sqliteKeyCanMatchSeveralRows(key.source, key.target, true))) ||
+    (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({
     cube: join.target.cube,
     joinDef: join.joinDef,
@@ -148,15 +207,17 @@ export function detachExistenceJoins(
     joins: (joinsFrom.get(join.target.name) ?? []).map(toExistenceJoin)
   })
 
-  const keptJoins = joins.filter(reachesUsedCube)
-  const keptCubes = new Set([primaryCubeName, ...keptJoins.map(join => join.target.name)])
+  const usedPathCubes = new Set([primaryCube.name, ...joins.filter(reachesUsedCube).map(join => join.target.name)])
   const existenceJoins = joins
-    .filter(join => keptCubes.has(join.sourceCubeName) && !reachesUsedCube(join))
+    .filter(join => usedPathCubes.has(join.sourceCubeName) && !reachesUsedCube(join) && needsExistence(join))
     .map(toExistenceJoin)
 
-  if (listExistenceJoins(existenceJoins).some(needsRowLevelJoin)) {
+  const detachedJoins = listExistenceJoins(existenceJoins)
+  if (detachedJoins.length === 0 || detachedJoins.some(needsRowLevelJoin)) {
     return null
   }
+  const detachedCubes = new Set(detachedJoins.map(join => join.cube.name))
+  const keptJoins = joins.filter(join => !detachedCubes.has(join.target.name))
   const rowLevelFilters = keptJoins.flatMap(join => filtersByCube.get(join.target.name) ?? [])
   return { joins: keptJoins, existenceJoins, rowLevelFilters }
 }
@@ -294,7 +355,7 @@ export function listExistenceJoins(joins: ExistenceJoin[]): ExistenceJoin[] {
   return joins.flatMap(join => [join, ...listExistenceJoins(join.joins)])
 }
 
-function needsRowLevelJoin(join: ExistenceJoin): boolean {
+function needsRowLevelJoin(join: Pick<ExistenceJoin, 'joinDef' | 'joinType'>): boolean {
   const keys: CubeJoin['on'] = [
     ...join.joinDef.on,
     ...(join.joinDef.through?.sourceKey ?? []),

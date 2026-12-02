@@ -910,7 +910,9 @@ export interface ChartProps {
 
   /**
    * Set only by a host that shows a Download action for the chart: the
-   * dashboard card, when `features.xlsExport` is enabled. The chart registers
+   * dashboard card, when `features.xlsExport` is enabled and the card shows
+   * its header or, for a grouped card, its hover strip. A card that hides its
+   * header in view mode sends no callback. The chart registers
    * its export handler. The card then shows Download also without debug data,
    * and the button calls the handler in place of the built-in export. Send
    * `null` to remove the handler, also when the chart unmounts. Without this

@@ -668,6 +668,20 @@ describe('Database Adapters', () => {
       })
     })
 
+    it('should only promote the terms that form the division numerator', () => {
+      expect(adapter.preprocessCalculatedTemplate('{unrelated} + {part} * 100 / NULLIF({total}, 0)'))
+        .toBe('{unrelated} + ({part} * 1.0) * (100 * 1.0) / NULLIF({total}, 0)')
+    })
+
+    it('should leave slashes in non-arithmetic SQL alone', () => {
+      for (const template of [
+        "LENGTH('a/b') + {count} * 100 / 3",
+        '{count} * 100 / 3 /* units/person */'
+      ]) {
+        expect(adapter.preprocessCalculatedTemplate(template)).toBe(template)
+      }
+    })
+
     describe('buildTimeDimension', () => {
       const mockField = sql`created_at`
 
