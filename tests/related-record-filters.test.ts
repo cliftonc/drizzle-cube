@@ -88,6 +88,64 @@ describe('Filters on cubes used only for filtering', () => {
     ])
   })
 
+  it('should count an employee’s productivity once per team role and keep roles with no matching records', async () => {
+    const selected: Filter = { member: 'Productivity.employeeId', operator: 'in', values: [7, 8] }
+    const count = await measureForIds('Productivity.recordCount', 'Productivity.employeeId', [8])
+    expect(await measureForIds('Productivity.recordCount', 'Productivity.employeeId', [7])).toBe(count)
+    expect(count).toBeGreaterThan(0)
+
+    const result = await testExecutor.executeQuery({
+      measures: ['Productivity.recordCount'],
+      dimensions: ['EmployeeTeams.role'],
+      filters: [selected],
+      order: { 'EmployeeTeams.role': 'asc' }
+    })
+    expect(result.data).toEqual([
+      { 'EmployeeTeams.role': 'lead', 'Productivity.recordCount': 0 },
+      { 'EmployeeTeams.role': 'member', 'Productivity.recordCount': count * 2 }
+    ])
+  })
+
+  it('should preserve row-level counts when a filter reaches a team through multiple memberships', async () => {
+    const cubes = await getTestCubes()
+    const employees = cubes.get('Employees')
+    if (!employees) throw new Error('Missing Employees fixture')
+    delete employees.joins?.Teams
+    const executor = new TestExecutor(new QueryExecutor(dbExecutor), cubes, testSecurityContexts.org1)
+    const employee: Filter = { member: 'Employees.id', operator: 'equals', values: [8] }
+    const teams: Filter = { member: 'Teams.id', operator: 'in', values: [1, 5] }
+    const [name] = await distinctValues('Employees.name', [employee])
+    const count = await measureForIds('Productivity.recordCount', 'Productivity.employeeId', [8])
+    expect(count).toBeGreaterThan(0)
+    const result = await executor.executeQuery({
+      dimensions: ['Employees.name'],
+      measures: ['Productivity.recordCount'],
+      filters: [employee, onRowLevelJoin(teams)]
+    })
+    expect(result.data).toEqual([{ 'Employees.name': name, 'Productivity.recordCount': count * 2 }])
+  })
+
+  it('should group separate dimensions whose names differ only by case', async () => {
+    const cubes = await getTestCubes()
+    const memberships = cubes.get('EmployeeTeams')
+    if (!memberships) throw new Error('Missing EmployeeTeams fixture')
+    memberships.dimensions.Role = { ...memberships.dimensions.teamId, name: 'Role' }
+    const executor = new TestExecutor(new QueryExecutor(dbExecutor), cubes, testSecurityContexts.org1)
+    const employee: Filter = { member: 'EmployeeTeams.employeeId', operator: 'equals', values: [8] }
+    const count = await measureForIds('Productivity.recordCount', 'Productivity.employeeId', [8])
+    const result = await executor.executeQuery({
+      measures: ['Productivity.recordCount'],
+      dimensions: ['EmployeeTeams.role', 'EmployeeTeams.Role'],
+      filters: [employee],
+      order: { 'EmployeeTeams.Role': 'desc' },
+      limit: 2
+    })
+    expect(result.data).toEqual([
+      { 'EmployeeTeams.role': 'member', 'EmployeeTeams.Role': 5, 'Productivity.recordCount': count },
+      { 'EmployeeTeams.role': 'member', 'EmployeeTeams.Role': 1, 'Productivity.recordCount': count }
+    ])
+  })
+
   it('should count each employee once when a hasMany filter matches several rows and a measure filter applies', async () => {
     const dayOff: Filter = { member: 'Productivity.isDayOff', operator: 'equals', values: [true] }
     const employeeIds = await distinctValues('Productivity.employeeId', [dayOff])
