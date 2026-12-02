@@ -39,7 +39,7 @@ export function buildCTEState(
       if (cte) {
         ctes.push(cte)
         cteAliasMap.set(cteInfo.cube.name, cteInfo.cteAlias)
-        registerDownstreamCubes(cteInfo, downstreamCubeMap)
+        registerDownstreamCubes(cteInfo, downstreamCubeMap, queryPlan, query)
       }
     }
   }
@@ -99,12 +99,29 @@ function buildPropagatingFilterMap(
 /** Register cubes that should join THROUGH a CTE in the downstream-cube map. */
 function registerDownstreamCubes(
   cteInfo: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>[number],
-  downstreamCubeMap: CTEBuildState['downstreamCubeMap']
+  downstreamCubeMap: CTEBuildState['downstreamCubeMap'],
+  plan: PhysicalQueryPlan,
+  query: SemanticQuery
 ): void {
   if (!cteInfo.downstreamJoinKeys) {
     return
   }
+  // A grouped child count can reach its parent before the subtotal is joined.
+  // Other measures can require a different grain and keep their original route.
+  const earlierCubes = new Set<string>()
+  if (plan.preAggregationCTEs?.length === 1 && cteInfo.cteReason === 'hasMany' &&
+      query.dimensions?.length && !query.timeDimensions?.length && query.measures?.length &&
+      query.measures.every(member => {
+        const [cube, field] = member.split('.')
+        return cube === cteInfo.cube.name && cteInfo.cube.measures[field]?.type === 'count'
+      })) {
+    for (const { cube } of plan.joinCubes) {
+      if (cube.name === cteInfo.cube.name) break
+      earlierCubes.add(cube.name)
+    }
+  }
   for (const downstream of cteInfo.downstreamJoinKeys) {
+    if (earlierCubes.has(downstream.targetCubeName)) continue
     downstreamCubeMap.set(downstream.targetCubeName, {
       cteAlias: cteInfo.cteAlias,
       joinKeys: downstream.joinKeys,

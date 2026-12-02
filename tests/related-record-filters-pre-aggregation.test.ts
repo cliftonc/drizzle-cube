@@ -807,13 +807,16 @@ describe('Filters on cubes used only for filtering beside a cube that a joined m
   })
 
   it('should keep no record without measure cube rows when the measure cube joins the grouping cube on the column that joins it to the primary cube', async () => {
-    const [{ 'Bookings.id': bookingId, 'Bookings.departmentId': departmentId }] = (await new TestExecutor(
-      new QueryExecutor(dbExecutor),
-      await createGroupingCubes(),
-      testSecurityContexts.org1
-    ).executeQuery({
+    const plainExecutor = new TestExecutor(new QueryExecutor(dbExecutor), await createGroupingCubes(), testSecurityContexts.org1)
+    // The seed data books some meetings to departments without employees.
+    const staffedDepartmentIds = (await plainExecutor.executeQuery({
+      dimensions: ['Employees.id', 'Departments.id']
+    })).data
+      .map(row => row['Departments.id'])
+      .filter(id => id != null)
+    const [{ 'Bookings.id': bookingId, 'Bookings.departmentId': departmentId }] = (await plainExecutor.executeQuery({
       dimensions: ['Bookings.id', 'Bookings.departmentId'],
-      filters: [{ member: 'Bookings.departmentId', operator: 'set', values: [] }],
+      filters: [{ member: 'Bookings.departmentId', operator: 'equals', values: staffedDepartmentIds }],
       order: { 'Bookings.id': 'asc' },
       limit: 1
     })).data

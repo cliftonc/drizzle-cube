@@ -12,6 +12,8 @@ import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import type { TimeGranularity } from '../types/index.js'
 import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
 
+import { promotePostgresDivision, promotePostgresValue } from './postgres-arithmetic.js'
+
 export class PostgresAdapter extends BaseDatabaseAdapter {
   getEngineType(): 'postgres' {
     return 'postgres'
@@ -19,11 +21,12 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
 
   /**
    * PostgreSQL divides integers as integers, and COUNT returns bigint, so
-   * `{activeCount} / {count}` would truncate. Multiply each division numerator
-   * by 1.0: an integer becomes NUMERIC and a real becomes DOUBLE PRECISION.
+   * `{activeCount} / {count}` would truncate. Widen the arithmetic inputs of each
+   * numerator: an integer becomes NUMERIC and a real becomes DOUBLE PRECISION.
    */
   preprocessCalculatedTemplate(calculatedSql: string): string {
-    return this.rewriteDivisionNumerators(calculatedSql, numerator => `(${numerator} * 1.0)`)
+    if (calculatedSql.length > 1000 || !calculatedSql.includes('/')) return calculatedSql
+    return promotePostgresDivision(calculatedSql) ?? this.rewriteDivisionNumerators(calculatedSql, promotePostgresValue)
   }
 
   // ============================================
