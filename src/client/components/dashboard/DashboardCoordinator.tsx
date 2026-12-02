@@ -474,9 +474,9 @@ export default function DashboardCoordinator({
     const rightColumn = row?.columns[columnIndex + 1]
     if (!row || !leftColumn || !rightColumn) return
 
+    // One unit moves the column edge by one track and one gap (see RowManagedLayout).
     const columnGap = 16
-    const rowContentWidth = gridWidth - (row.columns.length - 1) * columnGap
-    const unitWidth = rowContentWidth / gridSettings.cols
+    const unitWidth = (gridWidth + columnGap) / gridSettings.cols
 
     latestDragRowsRef.current = null
 
