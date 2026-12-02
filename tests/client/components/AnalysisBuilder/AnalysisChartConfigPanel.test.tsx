@@ -610,6 +610,141 @@ describe('AnalysisChartConfigPanel', () => {
     })
   })
 
+  // A custom chart can pair two drop zones by position, as a pivot field and
+  // its cell value. Removing a field from one zone only would shift every
+  // later pair onto the next field of the other zone.
+  describe('paired drop zones', () => {
+    const mocked = vi.mocked(useChartConfig)
+    const sharedImplementation = mocked.getMockImplementation()
+
+    afterEach(() => {
+      if (sharedImplementation) mocked.mockImplementation(sharedImplementation)
+    })
+
+    function mockPivotChart(pairedDropZones?: [string, string]) {
+      mocked.mockImplementation(() => ({
+        config: {
+          skipQuery: false,
+          dropZones: [
+            { key: 'series', label: 'Pivot by', acceptTypes: ['dimension'] },
+            { key: 'yAxis', label: 'Cell value', acceptTypes: ['dimension', 'measure'] },
+          ],
+          pairedDropZones,
+        },
+        loading: false,
+        loaded: true,
+      }))
+    }
+
+    const breakdown = (field: string): BreakdownItem => ({ id: field, field, isTimeDimension: false })
+    const metric = (field: string): MetricItem => ({ id: field, field, label: field })
+
+    function renderPivot(options: {
+      pairedDropZones?: [string, string]
+      chartConfig: ChartAxisConfig
+      metrics: string[]
+      breakdowns: string[]
+    }) {
+      mockPivotChart(options.pairedDropZones)
+      const onChartConfigChange = vi.fn()
+      render(
+        <AnalysisChartConfigPanel
+          {...defaultProps}
+          chartConfig={options.chartConfig}
+          metrics={options.metrics.map(metric)}
+          breakdowns={options.breakdowns.map(breakdown)}
+          onChartConfigChange={onChartConfigChange}
+        />
+      )
+      return onChartConfigChange
+    }
+
+    const twoPairs: ChartAxisConfig = {
+      series: ['Users.status', 'Users.name'],
+      yAxis: ['Users.count', 'Users.totalRevenue'],
+    }
+
+    it('removes the whole first pair when the query loses its pivot field', () => {
+      const onChartConfigChange = renderPivot({
+        pairedDropZones: ['series', 'yAxis'],
+        chartConfig: twoPairs,
+        metrics: ['Users.count', 'Users.totalRevenue'],
+        breakdowns: ['Users.name'],
+      })
+
+      expect(onChartConfigChange).toHaveBeenCalledExactlyOnceWith({
+        series: ['Users.name'],
+        yAxis: ['Users.totalRevenue'],
+      })
+    })
+
+    it('removes the whole last pair when the query loses its pivot field', () => {
+      const onChartConfigChange = renderPivot({
+        pairedDropZones: ['series', 'yAxis'],
+        chartConfig: twoPairs,
+        metrics: ['Users.count', 'Users.totalRevenue'],
+        breakdowns: ['Users.status'],
+      })
+
+      expect(onChartConfigChange).toHaveBeenCalledExactlyOnceWith({
+        series: ['Users.status'],
+        yAxis: ['Users.count'],
+      })
+    })
+
+    it('removes the whole pair when the query loses its cell value', () => {
+      const onChartConfigChange = renderPivot({
+        pairedDropZones: ['series', 'yAxis'],
+        chartConfig: twoPairs,
+        metrics: ['Users.totalRevenue'],
+        breakdowns: ['Users.status', 'Users.name'],
+      })
+
+      expect(onChartConfigChange).toHaveBeenCalledExactlyOnceWith({
+        series: ['Users.name'],
+        yAxis: ['Users.totalRevenue'],
+      })
+    })
+
+    it('removes only a trailing field that has no pair', () => {
+      const onChartConfigChange = renderPivot({
+        pairedDropZones: ['series', 'yAxis'],
+        chartConfig: { series: ['Users.status', 'Users.name'], yAxis: ['Users.count'] },
+        metrics: ['Users.count'],
+        breakdowns: ['Users.status'],
+      })
+
+      expect(onChartConfigChange).toHaveBeenCalledExactlyOnceWith({
+        series: ['Users.status'],
+        yAxis: ['Users.count'],
+      })
+    })
+
+    it('removes only the lost field when the chart pairs no drop zones', () => {
+      const onChartConfigChange = renderPivot({
+        chartConfig: twoPairs,
+        metrics: ['Users.count', 'Users.totalRevenue'],
+        breakdowns: ['Users.name'],
+      })
+
+      expect(onChartConfigChange).toHaveBeenCalledExactlyOnceWith({
+        series: ['Users.name'],
+        yAxis: ['Users.count', 'Users.totalRevenue'],
+      })
+    })
+
+    it('leaves the config as it is when the query holds every paired field', () => {
+      const onChartConfigChange = renderPivot({
+        pairedDropZones: ['series', 'yAxis'],
+        chartConfig: twoPairs,
+        metrics: ['Users.count', 'Users.totalRevenue'],
+        breakdowns: ['Users.status', 'Users.name'],
+      })
+
+      expect(onChartConfigChange).not.toHaveBeenCalled()
+    })
+  })
+
   describe('chart type specific configuration', () => {
     it('should show scatter-specific drop zones for scatter chart', () => {
       render(
