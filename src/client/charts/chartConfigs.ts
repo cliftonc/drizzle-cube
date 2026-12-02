@@ -281,6 +281,15 @@ export interface ChartTypeConfig {
   buildChartConfig?: (context: ChartConfigBuildContext) => ChartAxisConfig
 
   /**
+   * Two drop zones whose fields pair by position, such as the pivot field and
+   * the cell value of a pivot table. When a field leaves the query, the
+   * analysis builder also removes the field at the same position in the other
+   * zone, so the later pairs keep their fields. A trailing field that has no
+   * pair goes alone. Omit it to remove only the field that left the query.
+   */
+  pairedDropZones?: [string, string]
+
+  /**
    * The drop zone that gets each field the user adds to the query while this
    * chart type is selected, as the built-in tables do with their columns.
    * The builder adds a field only when it is new in the query, when no drop

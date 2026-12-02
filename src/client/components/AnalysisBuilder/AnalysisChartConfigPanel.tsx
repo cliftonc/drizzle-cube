@@ -122,10 +122,26 @@ export default function AnalysisChartConfigPanel({
     let hasChanges = false
     const newConfig = { ...chartConfig }
 
+    // Paired zones lose a whole pair, found from the positions before any
+    // field leaves, so the later pairs do not shift onto the next field.
+    const pairedFields: Record<string, string[]> = {}
+    if (chartTypeConfig.pairedDropZones) {
+      const zones = chartTypeConfig.pairedDropZones.map(getFieldsForDropZone)
+      const lostPositions = new Set(
+        zones.flatMap((fields) =>
+          fields.flatMap((field, index) => (allAvailableFields.includes(field) ? [] : [index]))
+        )
+      )
+      chartTypeConfig.pairedDropZones.forEach((key, zone) => {
+        pairedFields[key] = zones[zone].filter((_, index) => !lostPositions.has(index))
+      })
+    }
+
     // Check each axis and remove fields that are no longer available
     chartTypeConfig.dropZones.forEach((dropZone) => {
       const currentFields = getFieldsForDropZone(dropZone.key)
-      const validFields = currentFields.filter((field) => allAvailableFields.includes(field))
+      const validFields =
+        pairedFields[dropZone.key] ?? currentFields.filter((field) => allAvailableFields.includes(field))
 
       if (validFields.length !== currentFields.length) {
         hasChanges = true
@@ -145,7 +161,7 @@ export default function AnalysisChartConfigPanel({
     if (hasChanges) {
       onChartConfigChange(newConfig)
     }
-  }, [availableFields, chartConfig, chartTypeConfig.dropZones, onChartConfigChange, getFieldsForDropZone, chartConfigLoaded])
+  }, [availableFields, chartConfig, chartTypeConfig.dropZones, chartTypeConfig.pairedDropZones, onChartConfigChange, getFieldsForDropZone, chartConfigLoaded])
 
   // Helper to determine field type and styling
   const getFieldType = (field: string): 'dimension' | 'timeDimension' | 'measure' => {
