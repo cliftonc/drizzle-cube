@@ -7,55 +7,39 @@
  */
 
 import type { Cube, SemanticQuery } from '../types/index.js'
-import { safeKey } from '../cube-utils.js'
+import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { validateQueryAgainstCubes, QueryValidationError } from '../query-validator.js'
-import type { ComparisonQueryBuilder } from '../builders/comparison-query-builder.js'
+import { multipleQueryModesDiagnostic, refusal } from '../validation-diagnostic.js'
+import { getActiveQueryModes, type QueryMode } from '../query-modes.js'
 import type { FunnelQueryBuilder } from '../builders/funnel-query-builder.js'
 import type { FlowQueryBuilder } from '../builders/flow-query-builder.js'
 import type { RetentionQueryBuilder } from '../builders/retention-query-builder.js'
 import { t } from '../../i18n/runtime.js'
 
-export type QueryExecutionMode = 'regular' | 'comparison' | 'funnel' | 'flow' | 'retention'
+export type QueryExecutionMode = QueryMode
 
 export interface ModeRouterBuilders {
-  comparison: ComparisonQueryBuilder
   funnel: FunnelQueryBuilder
   flow: FlowQueryBuilder
   retention: RetentionQueryBuilder
 }
 
 export class ModeRouter {
-  constructor(private readonly builders: ModeRouterBuilders) {}
+  constructor(
+    private readonly builders: ModeRouterBuilders,
+    private readonly engineType?: ReturnType<DatabaseAdapter['getEngineType']>
+  ) {}
 
   /**
    * Resolve the single active execution mode for a query.
    * Throws if more than one analysis mode is present.
    */
   resolveMode(query: SemanticQuery): QueryExecutionMode {
-    const activeModes: QueryExecutionMode[] = []
-
-    if (this.builders.comparison.hasComparison(query)) {
-      activeModes.push('comparison')
-    }
-    if (this.builders.funnel.hasFunnel(query)) {
-      activeModes.push('funnel')
-    }
-    if (this.builders.flow.hasFlow(query)) {
-      activeModes.push('flow')
-    }
-    if (this.builders.retention.hasRetention(query)) {
-      activeModes.push('retention')
-    }
-
-    if (activeModes.length === 0) {
-      return 'regular'
-    }
-
+    const activeModes = getActiveQueryModes(query)
     if (activeModes.length > 1) {
-      throw new Error(t('server.errors.queryContainsMultipleModes', { modes: activeModes.join(', ') }))
+      throw refusal(multipleQueryModesDiagnostic(activeModes))
     }
-
-    return activeModes[0]
+    return activeModes[0] ?? 'regular'
   }
 
   /**
@@ -66,39 +50,31 @@ export class ModeRouter {
     cubes: Map<string, Cube>,
     query: SemanticQuery
   ): void {
-    const validateStandard = () => {
-      const validation = validateQueryAgainstCubes(cubes, query)
-      if (!validation.isValid) {
-        throw new QueryValidationError(
-          t('server.errors.queryValidationFailed', { errors: validation.errors.join(', ') }),
-          validation.issues
-        )
-      }
+    const shared = validateQueryAgainstCubes(cubes, query, this.engineType)
+    if (!shared.isValid) {
+      throw new QueryValidationError(
+        t('server.errors.queryValidationFailed', { errors: shared.errors.join(', ') }),
+        shared.issues,
+        shared.reasons
+      )
     }
 
-    const validators: Record<QueryExecutionMode, () => void> = {
-      regular: validateStandard,
-      comparison: validateStandard,
-      funnel: () => {
-        const validation = this.builders.funnel.validateConfig(query.funnel!, cubes)
-        if (!validation.isValid) {
-          throw new Error(t('server.errors.funnelValidationFailed', { errors: validation.errors.join(', ') }))
-        }
-      },
-      flow: () => {
-        const validation = this.builders.flow.validateConfig(query.flow!, cubes)
-        if (!validation.isValid) {
-          throw new Error(t('server.errors.flowValidationFailed', { errors: validation.errors.join(', ') }))
-        }
-      },
-      retention: () => {
-        const validation = this.builders.retention.validateConfig(query.retention!, cubes)
-        if (!validation.isValid) {
-          throw new Error(t('server.errors.retentionValidationFailed', { errors: validation.errors.join(', ') }))
-        }
+    switch (mode) {
+      case 'funnel': {
+        const config = this.builders.funnel.validateConfig(query.funnel!, cubes)
+        if (!config.isValid) throw refusal({ key: 'server.errors.funnelValidationFailed', params: { errors: config.errors.join(', ') } })
+        break
+      }
+      case 'flow': {
+        const config = this.builders.flow.validateConfig(query.flow!, cubes)
+        if (!config.isValid) throw refusal({ key: 'server.errors.flowValidationFailed', params: { errors: config.errors.join(', ') } })
+        break
+      }
+      case 'retention': {
+        const config = this.builders.retention.validateConfig(query.retention!, cubes)
+        if (!config.isValid) throw refusal({ key: 'server.errors.retentionValidationFailed', params: { errors: config.errors.join(', ') } })
+        break
       }
     }
-
-    validators[safeKey(mode) as QueryExecutionMode]()
   }
 }

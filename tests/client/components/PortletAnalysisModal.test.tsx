@@ -21,7 +21,7 @@ vi.mock('../../../src/client/components/AnalysisBuilderLazy', () => {
       ref: React.Ref<{ getAnalysisConfig: () => AnalysisConfig | null }>
     ) {
       ReactMock.useImperativeHandle(ref, () => ({
-        getAnalysisConfig: mockGetAnalysisConfig
+        getAnalysisConfig: () => mockGetAnalysisConfig(props.initialQuery)
       }))
       return ReactMock.createElement('div', { 'data-testid': 'analysis-builder' },
         ReactMock.createElement('div', { 'data-testid': 'initial-type' }, props.initialAnalysisType || 'query'),
@@ -149,6 +149,26 @@ describe('PortletAnalysisModal', () => {
       )
     })
 
+    it('should save the query without the filters the user has not finished', async () => {
+      const user = userEvent.setup()
+      const props = createDefaultProps()
+      props.portlet = null
+      const finished = { member: 'Sales.category', operator: 'equals' as const, values: ['Books'] }
+      mockGetAnalysisConfig.mockReturnValue(createMockAnalysisConfig({
+        query: {
+          measures: ['Sales.total'],
+          filters: [finished, { member: 'Sales.region', operator: 'contains', values: [] }]
+        }
+      }))
+
+      render(<PortletAnalysisModal {...props} />)
+      await user.type(screen.getByPlaceholderText(/enter portlet title/i), 'New Portlet')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+
+      const saved = (props.onSave as ReturnType<typeof vi.fn>).mock.calls[0][0]
+      expect(saved.analysisConfig.query).toEqual({ measures: ['Sales.total'], filters: [finished] })
+    })
+
     it('should show alert if title is empty on save', async () => {
       const user = userEvent.setup()
       const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
@@ -273,6 +293,23 @@ describe('PortletAnalysisModal', () => {
 
       const initialTypeEl = screen.getByTestId('initial-type')
       expect(initialTypeEl.textContent).toBe('funnel')
+    })
+
+    it('should keep the filters the portlet was saved with when only the title changes', async () => {
+      const user = userEvent.setup()
+      const props = createDefaultProps()
+      const query = { measures: ['Sales.total'], filters: [{ member: 'Sales.region', operator: 'equals' as const, values: [] }] }
+      props.portlet = createMockPortlet({ analysisConfig: createMockAnalysisConfig({ query }) })
+      mockGetAnalysisConfig.mockImplementation(initialQuery => createMockAnalysisConfig({ query: initialQuery }))
+
+      render(<PortletAnalysisModal {...props} />)
+      const titleInput = screen.getByPlaceholderText(/enter portlet title/i)
+      await user.clear(titleInput)
+      await user.type(titleInput, 'Renamed')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+
+      const saved = (props.onSave as ReturnType<typeof vi.fn>).mock.calls[0][0]
+      expect(saved.analysisConfig.query).toEqual(query)
     })
 
     it('should call onSave with modified config on save', async () => {

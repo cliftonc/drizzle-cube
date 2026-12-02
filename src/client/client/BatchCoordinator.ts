@@ -1,4 +1,4 @@
-import type { CubeQuery, CubeResultSet, CubeValidationIssue } from '../types.js'
+import type { CubeQuery, CubeResultSet, CubeValidationIssue, CubeValidationReason } from '../types.js'
 import { CubeQueryError } from './CubeClient.js'
 
 /**
@@ -117,8 +117,8 @@ export class BatchCoordinator {
         if (result && 'error' in result && result.error) {
           // Keep any structured validation detail the batch response carried,
           // so a caller can drop one dead member rather than fail the portlet.
-          const issues = (result as { issues?: CubeValidationIssue[] }).issues
-          item.reject(new CubeQueryError(result.error as string, 400, issues))
+          const { issues, reasons } = result as { issues?: CubeValidationIssue[], reasons?: CubeValidationReason[] }
+          item.reject(new CubeQueryError(result.error as string, 400, issues, reasons))
         } else {
           item.resolve(result)
         }

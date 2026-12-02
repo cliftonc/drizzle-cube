@@ -113,11 +113,10 @@ export class QueryExecutor {
     this.planOptimiser = planOptimiser ?? new IdentityOptimiser()
     this.rlsSetup = rlsSetup
     this.modeRouter = new ModeRouter({
-      comparison: this.comparisonQueryBuilder,
       funnel: this.funnelQueryBuilder,
       flow: this.flowQueryBuilder,
       retention: this.retentionQueryBuilder
-    })
+    }, this.databaseAdapter.getEngineType())
     this.resultCache = new QueryResultCache(cacheConfig)
     this.filterCachePreloader = new FilterCachePreloader(this.queryBuilder)
   }
@@ -752,27 +751,32 @@ export class QueryExecutor {
   }
 
   /**
-   * Generate raw SQL for debugging (without execution) - unified approach
+   * Generate the SQL of a query on one cube without executing it, as
+   * `dryRunSQL` does with that cube alone.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateSQL(
-    cube: Cube, 
-    query: SemanticQuery, 
+    cube: Cube,
+    query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
     const cubes = new Map<string, Cube>()
     cubes.set(cube.name, cube)
-    return this.generateUnifiedSQL(cubes, query, securityContext)
+    return this.dryRunSQL(cubes, query, securityContext)
   }
 
   /**
-   * Generate raw SQL for multi-cube queries without execution - unified approach
+   * Generate the SQL of a query without executing it, as `dryRunSQL` does.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateMultiCubeSQL(
     cubes: Map<string, Cube>,
-    query: SemanticQuery, 
+    query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
-    return this.generateUnifiedSQL(cubes, query, securityContext)
+    return this.dryRunSQL(cubes, query, securityContext)
   }
 
   /**
@@ -784,6 +788,14 @@ export class QueryExecutor {
     query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
+    return this.funnelSQL(cubes, query, securityContext)
+  }
+
+  private funnelSQL(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    securityContext: SecurityContext
+  ): { sql: string; params?: any[] } {
     return this.dryRunAnalysis(query, securityContext, {
       has: q => this.funnelQueryBuilder.hasFunnel(q),
       invalidConfigKey: 'server.errors.invalidFunnelConfig',
@@ -803,6 +815,14 @@ export class QueryExecutor {
     query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
+    return this.flowSQL(cubes, query, securityContext)
+  }
+
+  private flowSQL(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    securityContext: SecurityContext
+  ): { sql: string; params?: any[] } {
     return this.dryRunAnalysis(query, securityContext, {
       has: q => this.flowQueryBuilder.hasFlow(q),
       invalidConfigKey: 'server.errors.invalidFlowConfig',
@@ -822,6 +842,14 @@ export class QueryExecutor {
     query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
+    return this.retentionSQL(cubes, query, securityContext)
+  }
+
+  private retentionSQL(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    securityContext: SecurityContext
+  ): { sql: string; params?: any[] } {
     return this.dryRunAnalysis(query, securityContext, {
       has: q => this.retentionQueryBuilder.hasRetention(q),
       invalidConfigKey: 'server.errors.invalidRetentionConfig',
@@ -837,7 +865,7 @@ export class QueryExecutor {
    * The three modes share an identical shape (mode guard → config validation →
    * build query → toSQL()), differing only in which builder/config they use.
    */
-  private async dryRunAnalysis<TConfig>(
+  private dryRunAnalysis<TConfig>(
     query: SemanticQuery,
     securityContext: SecurityContext,
     handlers: {
@@ -848,7 +876,7 @@ export class QueryExecutor {
       validationFailedKey: TranslationKey
       build: (config: TConfig, context: QueryContext) => { toSQL(): { sql: string; params: unknown[] } }
     }
-  ): Promise<{ sql: string; params?: any[] }> {
+  ): { sql: string; params?: any[] } {
     // Validate the query has the expected analysis config
     if (!handlers.has(query)) {
       throw new Error(t(handlers.invalidConfigKey))
@@ -908,6 +936,20 @@ export class QueryExecutor {
     query: SemanticQuery,
     securityContext: SecurityContext
   ): Promise<{ sql: string; params?: any[] }> {
+    return this.buildSQL(cubes, query, securityContext)
+  }
+
+  /**
+   * What `dryRunSQL` returns, built synchronously: validating, planning and
+   * building a query wait on nothing.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
+   */
+  buildSQL(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    securityContext: SecurityContext
+  ): { sql: string; params?: any[] } {
     const mode = this.modeRouter.resolveMode(query)
     this.modeRouter.validateForMode(mode, cubes, query)
     return this.generateSqlForMode(mode, cubes, query, securityContext)
@@ -916,11 +958,11 @@ export class QueryExecutor {
   /**
    * Generate SQL using unified approach (works for both single and multi-cube)
    */
-  private async generateUnifiedSQL(
+  private generateUnifiedSQL(
     cubes: Map<string, Cube>,
     query: SemanticQuery, 
     securityContext: SecurityContext
-  ): Promise<{ sql: string; params?: any[] }> {
+  ): { sql: string; params?: any[] } {
     query = normalizeTimeDimensions(query)
     const filterCache = new FilterCacheManager()
     const context = this.createQueryContext(securityContext, filterCache, query)
@@ -967,28 +1009,28 @@ export class QueryExecutor {
     return executors[safeKey(mode) as QueryExecutionMode]()
   }
 
-  private async generateSqlForMode(
+  private generateSqlForMode(
     mode: QueryExecutionMode,
     cubes: Map<string, Cube>,
     query: SemanticQuery,
     securityContext: SecurityContext
-  ): Promise<{ sql: string; params?: any[] }> {
-    const sqlGenerators: Record<QueryExecutionMode, () => Promise<{ sql: string; params?: any[] }>> = {
+  ): { sql: string; params?: any[] } {
+    const sqlGenerators: Record<QueryExecutionMode, () => { sql: string; params?: any[] }> = {
       regular: () => this.generateUnifiedSQL(cubes, query, securityContext),
       comparison: () => this.generateComparisonSQL(cubes, query, securityContext),
-      funnel: () => this.dryRunFunnel(cubes, query, securityContext),
-      flow: () => this.dryRunFlow(cubes, query, securityContext),
-      retention: () => this.dryRunRetention(cubes, query, securityContext)
+      funnel: () => this.funnelSQL(cubes, query, securityContext),
+      flow: () => this.flowSQL(cubes, query, securityContext),
+      retention: () => this.retentionSQL(cubes, query, securityContext)
     }
 
     return sqlGenerators[safeKey(mode) as QueryExecutionMode]()
   }
 
-  private async generateComparisonSQL(
+  private generateComparisonSQL(
     cubes: Map<string, Cube>,
     query: SemanticQuery,
     securityContext: SecurityContext
-  ): Promise<{ sql: string; params?: any[] }> {
+  ): { sql: string; params?: any[] } {
     const comparisonPlan = this.buildComparisonExecutionPlan(query)
     const firstPeriodQuery = comparisonPlan.periodQueries[0]
     return this.generateUnifiedSQL(cubes, firstPeriodQuery, securityContext)

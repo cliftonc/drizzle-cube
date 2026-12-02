@@ -11,8 +11,7 @@ import type {
   QueryableRelation,
   SemanticQuery
 } from '../types/index.js'
-import { getMemberReferences } from '../template-substitution.js'
-import { getWindowBaseMeasure } from '../measure-classification.js'
+import { measureDependencies } from '../measure-classification.js'
 import { isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
 import { resolveCubeBase, resolveCubeReference } from '../cube-utils.js'
@@ -182,7 +181,8 @@ export function detachExistenceJoins(
   usedCubes: Set<string>,
   filtersByCube: Map<string, Filter[]>,
   preAggregations: PreAggregations,
-  context: QueryContext
+  context: QueryContext,
+  movedTargets: readonly string[]
 ): { joins: JoinRef[]; existenceJoins: ExistenceJoin[]; rowLevelFilters: Filter[] } | null {
   const joinsFrom = new Map<string, PlannedJoin[]>()
   for (const join of joins) {
@@ -195,7 +195,7 @@ export function detachExistenceJoins(
   ))
   const isolatedCubes = cubesNeedingRelationScope(primaryCube, joins, context)
   const needsExistence = (join: PlannedJoin): boolean =>
-    multipliesRows(join) || isolatedCubes.has(join.target.name) || measureRowTargets.has(join.target.name) ||
+    movedTargets.includes(join.target.name) || multipliesRows(join) || isolatedCubes.has(join.target.name) || measureRowTargets.has(join.target.name) ||
     (!needsRowLevelJoin(join) && join.joinDef.on.some(key => sqliteKeyCanMatchSeveralRows(key.source, key.target, true))) ||
     (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({
@@ -271,22 +271,6 @@ function dimensionNeedsRowLevel(condition: FilterCondition, cubes: Map<string, C
   } catch {
     return true
   }
-}
-
-function measureDependencies(cubes: Map<string, Cube>, measures: string[]): Set<string> {
-  const members = new Set<string>()
-  const visit = (member: string) => {
-    if (members.has(member)) return
-    members.add(member)
-    const [cubeName, field] = member.split('.')
-    const measure = cubes.get(cubeName)?.measures?.[field]
-    if (!measure) return
-    if (measure.calculatedSql) getMemberReferences(measure.calculatedSql, cubeName).forEach(visit)
-    const windowBase = getWindowBaseMeasure(measure, cubeName)
-    if (windowBase) visit(windowBase)
-  }
-  measures.forEach(visit)
-  return members
 }
 
 /** Pre-aggregations of a physical plan. */

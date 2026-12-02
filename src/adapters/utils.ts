@@ -11,6 +11,7 @@ import type {
   QuerySuggestion,
   AIValidationResult,
   QueryValidationIssue,
+  QueryValidationReason,
   ExecutionOptions
 } from '../server/index.js'
 import {
@@ -26,6 +27,7 @@ export { handleDiscover, handleLoad } from '../server/query-handlers.js'
 export type { DiscoverRequest, LoadRequest, DiscoverResponse } from '../server/query-handlers.js'
 export { formatSqlString } from '../server/sql-format.js'
 import { normalizeQueryFields } from '../server/query-handlers.js'
+import { multipleQueryModesDiagnostic, refusal } from '../server/validation-diagnostic.js'
 import { t } from '../i18n/runtime.js'
 export { normalizeQueryFields }
 import type {
@@ -147,7 +149,7 @@ function resolveDryRunMode(query: SemanticQuery): DryRunMode {
   }
 
   if (activeModes.length > 1) {
-    throw new Error(`Query contains multiple query modes: ${activeModes.join(', ')}`)
+    throw refusal(multipleQueryModesDiagnostic(activeModes))
   }
 
   return activeModes[0]
@@ -173,9 +175,13 @@ function validateDryRunQuery(
   semanticLayer: SemanticLayerCompiler,
   label: string
 ): void {
-  const validation = semanticLayer.validateQuery(query, securityContext)
+  const validation = semanticLayer.validateQuery(query, securityContext, { buildSQL: false })
   if (!validation.isValid) {
-    throw new Error(`${label} validation failed: ${validation.errors.join(', ')}`)
+    throw new QueryValidationError(
+      `${label} validation failed: ${validation.errors.join(', ')}`,
+      validation.issues,
+      validation.reasons
+    )
   }
 }
 
@@ -301,7 +307,7 @@ function buildDryRunResponse(options: DryRunResponseOptions) {
     },
     sql: {
       sql: [options.sqlResult.sql],
-      params: options.sqlResult.params || []
+      params: sqlParamsForJson(options.sqlResult.params)
     },
     complexity: options.complexity,
     valid: true,
@@ -468,9 +474,13 @@ export function formatSqlResponse(
 ) {
   return {
     sql: sqlResult.sql,
-    params: sqlResult.params || [],
+    params: sqlParamsForJson(sqlResult.params),
     query
   }
+}
+
+function sqlParamsForJson(params: unknown[] = []): unknown[] {
+  return params.map(value => typeof value === 'bigint' ? value.toString() : value)
 }
 
 /**
@@ -534,16 +544,22 @@ export function formatMetaResponse(metadata: any) {
  * a dashboard dropping the column for a deleted attribute, say — has something
  * structured to read. Splitting the joined string back apart is not reliable,
  * since the per-field hints contain the same separator.
+ *
+ * `reasons` is additive too: the fixed code, members and operator of each
+ * validation error, with no value the query sent, for a caller that counts or
+ * reports refused queries.
  */
 export function formatErrorResponse(
   error: string | Error,
   status: number = 500,
-  issues?: QueryValidationIssue[]
+  issues?: QueryValidationIssue[],
+  reasons?: QueryValidationReason[]
 ) {
   return {
     error: error instanceof Error ? error.message : error,
     status,
-    ...(issues?.length && { issues })
+    ...(issues?.length && { issues }),
+    ...(reasons?.length && { reasons })
   }
 }
 
@@ -601,6 +617,7 @@ export async function handleBatchRequest(
         // present as a key so both branches share a shape and callers can read
         // `.error` without narrowing the union first.
         issues: reason instanceof QueryValidationError ? reason.issues : undefined,
+        reasons: reason instanceof QueryValidationError ? reason.reasons : undefined,
         query: queries[index] // Include the query that failed for debugging
       }
     }

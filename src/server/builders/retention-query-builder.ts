@@ -37,6 +37,7 @@ import {
   combineWhere,
   resolveBindingKeyExpr,
   extractDimensionName,
+  withServerGroups,
   type BindingKeyErrors,
   type WithSubquery
 } from './analysis-utils.js'
@@ -408,7 +409,7 @@ export class RetentionQueryBuilder {
   ): SQL[] {
     if (!filters) return []
 
-    const filterArray = Array.isArray(filters) ? filters : [filters]
+    const filterArray = (Array.isArray(filters) ? filters : [filters]).map(withServerGroups)
     const conditions: SQL[] = []
 
     for (const filter of filterArray) {

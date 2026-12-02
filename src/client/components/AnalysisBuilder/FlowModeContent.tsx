@@ -5,10 +5,11 @@
  * Displays tabs for Flow Configuration and Display options.
  */
 
-import { memo, useState, useCallback } from 'react'
+import { memo, useState, useCallback, useMemo } from 'react'
 import type { CubeMeta, FunnelBindingKey, ChartType, ChartDisplayConfig, Filter } from '../../types.js'
 import type { ColorPalette } from '../../utils/colorPalettes.js'
 import type { FlowStartingStep } from '../../types/flow.js'
+import type { MetaResponse } from '../../shared/types.js'
 import FlowConfigPanel from './FlowConfigPanel.js'
 import AnalysisDisplayConfigPanel from './AnalysisDisplayConfigPanel.js'
 import AnalysisFilterSection from './AnalysisFilterSection.js'
@@ -110,6 +111,11 @@ const FlowModeContent = memo(function FlowModeContent({
   // Check if display tab is available
   const hasDisplayTab = displayConfig && onDisplayConfigChange
 
+  const startingStepSchema = useMemo((): MetaResponse | null => {
+    if (!schema || !flowCube) return schema as MetaResponse | null
+    return { ...schema, cubes: schema.cubes?.filter((cube) => cube.name === flowCube) || [] } as MetaResponse
+  }, [schema, flowCube])
+
   // Handler for filter changes from AnalysisFilterSection
   const handleFiltersChange = useCallback(
     (filters: Filter[]) => {
@@ -190,8 +196,9 @@ const FlowModeContent = memo(function FlowModeContent({
                 </label>
                 <AnalysisFilterSection
                   filters={startingStep.filters}
-                  schema={schema as unknown as import('../../shared/types.js').MetaResponse | null}
+                  schema={startingStepSchema}
                   onFiltersChange={handleFiltersChange}
+                  dimensionsOnly
                 />
               </div>
             </div>

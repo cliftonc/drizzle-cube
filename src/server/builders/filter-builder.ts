@@ -9,9 +9,11 @@
 import {
   and,
   or,
+  is,
   SQL,
   type AnyColumn
 } from 'drizzle-orm'
+import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 
 import type {
   FilterOperator,
@@ -21,7 +23,7 @@ import type {
   QueryContext
 } from '../types/index.js'
 
-import { parenthesizeExpression, resolveFilterFieldExpr } from '../cube-utils.js'
+import { isolateSqlExpression, parenthesizeExpression, resolveFilterFieldExpr } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { DateTimeBuilder } from './date-time-builder.js'
 import { applyFilterOperator } from './filter-operators.js'
@@ -48,7 +50,8 @@ export class FilterBuilder {
     // Every filter (regular, funnel, flow, retention; WHERE and HAVING) comes
     // through here, so a compound member expression is parenthesized once,
     // before any operator is applied to it.
-    const fieldExpr = parenthesizeExpression(memberExpr)
+    const timestampColumn = field?.type === 'time' && is(memberExpr, SQLiteTimestamp) ? memberExpr : undefined
+    const fieldExpr = timestampColumn ? parenthesizeExpression(isolateSqlExpression(timestampColumn)) : parenthesizeExpression(memberExpr)
     // `null` has always meant "not provided"; never let it reach the builders as a range.
     const dateRange = dateRangeInput ?? undefined
     if (operator === 'inDateRange') {
@@ -105,7 +108,9 @@ export class FilterBuilder {
 
     // Filter out empty/null values and values containing null bytes for security
     // For date operators, don't convert values yet - we'll normalize to Date first
-    const filteredValues = values.filter(v => !isDiscardedFilterValue(v)).map(this.databaseAdapter.convertFilterValue)
+    const filteredValues = values.filter(v => !isDiscardedFilterValue(v)).map(value =>
+      field?.type === 'time' && value instanceof Date ? value : this.databaseAdapter.convertFilterValue(value)
+    )
 
     // Every remaining operator needs at least one non-empty value
     if (filteredValues.length === 0) {
@@ -124,6 +129,7 @@ export class FilterBuilder {
       filteredValues,
       value,
       field,
+      sqliteTimestampMode: timestampColumn?.mode,
       databaseAdapter: this.databaseAdapter,
       dateTimeBuilder: this.dateTimeBuilder
     })

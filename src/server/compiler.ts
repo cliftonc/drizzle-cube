@@ -28,7 +28,7 @@ import {
   buildRelationshipMetadata,
   buildHierarchyMetadata
 } from './compiler-metadata.js'
-import { validateQueryAgainstCubes } from './query-validator.js'
+import { validateQueryAgainstCubes, QueryValidationError } from './query-validator.js'
 import type { QueryValidationResult } from './query-validator.js'
 import type { PlanOptimiser } from './logical-plan/index.js'
 import type { DatabaseCapabilities } from './adapters/base-adapter.js'
@@ -727,7 +727,10 @@ export class SemanticLayerCompiler {
   }
 
   /**
-   * Get SQL for a query without executing it (debugging)
+   * Get the SQL of a query on one cube without executing it, as `dryRun` does
+   * with that cube alone.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateSQL(
     cubeName: string, 
@@ -745,7 +748,9 @@ export class SemanticLayerCompiler {
   }
 
   /**
-   * Get SQL for a multi-cube query without executing it (debugging)
+   * Get the SQL of a query without executing it, as `dryRun` does.
+   *
+   * @throws QueryValidationError for a query that `execute` would refuse
    */
   async generateMultiCubeSQL(
     query: SemanticQuery, 
@@ -875,11 +880,44 @@ export class SemanticLayerCompiler {
   }
 
   /**
-   * Validate a query against registered cubes
-   * Ensures all referenced cubes and fields exist
+   * Validate a query against the caller's cubes, and refuse it as `execute`
+   * would before it reaches the database: with a database configured, the
+   * query's SQL is built as `dryRun` builds it, and a refusal raised while it
+   * is planned or built makes the query invalid.
+   * Callers that will plan or execute the query can skip the duplicate build.
    */
-  validateQuery(query: SemanticQuery, securityContext: SecurityContext): QueryValidationResult {
-    return validateQueryAgainstCubes(this.resolveCubes(securityContext), query)
+  validateQuery(
+    query: SemanticQuery,
+    securityContext: SecurityContext,
+    options: { buildSQL?: boolean } = {}
+  ): Required<QueryValidationResult> {
+    const cubes = this.resolveCubes(securityContext)
+    const validation = validateQueryAgainstCubes(cubes, query, this.resolveEngineType())
+    if (!validation.isValid || !this.db || options.buildSQL === false) return validation
+    try {
+      this.createQueryExecutor().buildSQL(cubes, query, securityContext)
+    } catch (error) {
+      if (error instanceof QueryValidationError) {
+        return { isValid: false, errors: [error.message], issues: error.issues, reasons: error.reasons }
+      }
+      const code = 'server.validation.ai.dryRunFailed'
+      return { isValid: false, errors: [t(code, { error: String(error) })], issues: [], reasons: [{ code, members: [] }] }
+    }
+    return validation
+  }
+
+  /**
+   * The engine queries run on: the configured one, or the one the database
+   * executor detects from the connection. Undefined when there is no
+   * connection or its engine cannot be detected; execution reports the latter.
+   */
+  private resolveEngineType(): ReturnType<DatabaseExecutor['getEngineType']> | undefined {
+    if (this.engineType || !this.db) return this.engineType
+    try {
+      return this.createDbExecutor().getEngineType()
+    } catch {
+      return undefined
+    }
   }
 
   /**

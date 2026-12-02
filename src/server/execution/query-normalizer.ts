@@ -50,3 +50,12 @@ export function normalizeTimeDimensions(query: SemanticQuery): SemanticQuery {
     filters: dateFilters.length > 0 ? [...(query.filters ?? []), ...dateFilters] : query.filters
   }
 }
+
+/** Replace the comparison ranges with the date filter used for a single period. */
+export function queryForComparisonPeriod(query: SemanticQuery, dateRange: string | string[]): SemanticQuery {
+  return {
+    ...query,
+    timeDimensions: query.timeDimensions?.map(td =>
+      td.compareDateRange ? { ...td, dateRange, compareDateRange: undefined } : td)
+  }
+}

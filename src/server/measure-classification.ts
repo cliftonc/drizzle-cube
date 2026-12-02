@@ -2,13 +2,15 @@
  * Measure window-function classification.
  *
  * Pure, SQL-free helpers for classifying measures (window vs aggregate,
- * post-aggregation windows, base-measure dependencies). These live outside the
- * `builders/` (SQL-generation) layer so the planning layer can classify measures
- * without depending on a SQL builder. `MeasureBuilder` re-exposes these as static
+ * post-aggregation windows, base-measure dependencies) and for walking the
+ * members a measure reads. These live outside the `builders/` (SQL-generation)
+ * layer so the planning layer and query validation can use them without
+ * depending on a SQL builder. `MeasureBuilder` re-exposes these as static
  * methods for the physical-plan/builder call sites.
  */
 
 import type { Cube } from './types/index.js'
+import { getMemberReferences } from './template-substitution.js'
 
 /**
  * Measure types that are window functions. Window functions require special
@@ -48,6 +50,30 @@ export function getWindowBaseMeasure(measure: any, cubeName: string): string | n
   }
   const ref = measure.windowConfig.measure
   return ref.includes('.') ? ref : `${cubeName}.${ref}`
+}
+
+/**
+ * The given measures and every member they read, directly or through a
+ * calculated or post-aggregation window measure.
+ *
+ * @param cubes - Every registered cube
+ * @param measures - Qualified measure names to start from
+ * @returns Qualified names of the given measures and of each member that a calculated measure's template or a window measure's base refers to, however deep
+ */
+export function measureDependencies(cubes: Map<string, Cube>, measures: string[]): Set<string> {
+  const members = new Set<string>()
+  const visit = (member: string) => {
+    if (members.has(member)) return
+    members.add(member)
+    const [cubeName, field] = member.split('.')
+    const measure = cubes.get(cubeName)?.measures?.[field]
+    if (!measure) return
+    if (measure.calculatedSql) getMemberReferences(measure.calculatedSql, cubeName).forEach(visit)
+    const windowBase = getWindowBaseMeasure(measure, cubeName)
+    if (windowBase) visit(windowBase)
+  }
+  measures.forEach(visit)
+  return members
 }
 
 /**

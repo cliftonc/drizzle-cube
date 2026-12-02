@@ -1573,30 +1573,28 @@ describe('FilterBuilder', () => {
       expect(result).toBeDefined()
     })
 
-    it('returns null for arrayContains on MySQL', () => {
+    it('rejects arrayContains on MySQL', () => {
       const mysqlDateTimeBuilder = new DateTimeBuilder(mysqlAdapter)
       const mysqlFilterBuilder = new FilterBuilder(mysqlAdapter, mysqlDateTimeBuilder)
 
       const fieldExpr = createMockColumn()
-      const result = mysqlFilterBuilder.buildFilterCondition(
+      expect(() => mysqlFilterBuilder.buildFilterCondition(
         fieldExpr,
         'arrayContains',
         ['value1', 'value2']
-      )
-      expect(result).toBeNull()
+      )).toThrow('arrayContains')
     })
 
-    it('returns null for arrayContains on SQLite', () => {
+    it('rejects arrayContains on SQLite', () => {
       const sqliteDateTimeBuilder = new DateTimeBuilder(sqliteAdapter)
       const sqliteFilterBuilder = new FilterBuilder(sqliteAdapter, sqliteDateTimeBuilder)
 
       const fieldExpr = createMockColumn()
-      const result = sqliteFilterBuilder.buildFilterCondition(
+      expect(() => sqliteFilterBuilder.buildFilterCondition(
         fieldExpr,
         'arrayContains',
         ['value1', 'value2']
-      )
-      expect(result).toBeNull()
+      )).toThrow('arrayContains')
     })
   })
 
@@ -2309,56 +2307,52 @@ describe('FilterBuilder', () => {
   })
 
   describe('Array Operators on Non-PostgreSQL', () => {
-    it('returns null for arrayOverlaps on MySQL', () => {
+    it('rejects arrayOverlaps on MySQL', () => {
       const mysqlDateTimeBuilder = new DateTimeBuilder(mysqlAdapter)
       const mysqlFilterBuilder = new FilterBuilder(mysqlAdapter, mysqlDateTimeBuilder)
 
       const fieldExpr = createMockColumn()
-      const result = mysqlFilterBuilder.buildFilterCondition(
+      expect(() => mysqlFilterBuilder.buildFilterCondition(
         fieldExpr,
         'arrayOverlaps',
         ['value1', 'value2']
-      )
-      expect(result).toBeNull()
+      )).toThrow('arrayOverlaps')
     })
 
-    it('returns null for arrayContained on MySQL', () => {
+    it('rejects arrayContained on MySQL', () => {
       const mysqlDateTimeBuilder = new DateTimeBuilder(mysqlAdapter)
       const mysqlFilterBuilder = new FilterBuilder(mysqlAdapter, mysqlDateTimeBuilder)
 
       const fieldExpr = createMockColumn()
-      const result = mysqlFilterBuilder.buildFilterCondition(
+      expect(() => mysqlFilterBuilder.buildFilterCondition(
         fieldExpr,
         'arrayContained',
         ['value1', 'value2']
-      )
-      expect(result).toBeNull()
+      )).toThrow('arrayContained')
     })
 
-    it('returns null for arrayOverlaps on SQLite', () => {
+    it('rejects arrayOverlaps on SQLite', () => {
       const sqliteDateTimeBuilder = new DateTimeBuilder(sqliteAdapter)
       const sqliteFilterBuilder = new FilterBuilder(sqliteAdapter, sqliteDateTimeBuilder)
 
       const fieldExpr = createMockColumn()
-      const result = sqliteFilterBuilder.buildFilterCondition(
+      expect(() => sqliteFilterBuilder.buildFilterCondition(
         fieldExpr,
         'arrayOverlaps',
         ['value1', 'value2']
-      )
-      expect(result).toBeNull()
+      )).toThrow('arrayOverlaps')
     })
 
-    it('returns null for arrayContained on SQLite', () => {
+    it('rejects arrayContained on SQLite', () => {
       const sqliteDateTimeBuilder = new DateTimeBuilder(sqliteAdapter)
       const sqliteFilterBuilder = new FilterBuilder(sqliteAdapter, sqliteDateTimeBuilder)
 
       const fieldExpr = createMockColumn()
-      const result = sqliteFilterBuilder.buildFilterCondition(
+      expect(() => sqliteFilterBuilder.buildFilterCondition(
         fieldExpr,
         'arrayContained',
         ['value1', 'value2']
-      )
-      expect(result).toBeNull()
+      )).toThrow('arrayContained')
     })
   })
 

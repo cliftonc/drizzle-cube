@@ -64,6 +64,48 @@ describe('Express Adapter', () => {
     expect(app).toBeDefined()
   })
 
+  it.skipIf(getTestDatabaseType() !== 'sqlite')('preserves exact integer parameters in SQL previews', async () => {
+    const id = '9007199254740993'
+    const query = {
+      measures: ['Employees.count'],
+      filters: [{ member: 'Employees.id', operator: 'equals', values: [id] }]
+    }
+    const sql = await request(app).post('/cubejs-api/v1/sql').send(query).expect(200)
+    expect(sql.body.params).toContain(id)
+    const dryRun = await request(app).post('/cubejs-api/v1/dry-run').send(query).expect(200)
+    expect(dryRun.body.sql.params).toContain(id)
+  })
+
+  it('returns the same mixed-mode reason for execution and SQL previews', async () => {
+    const query = {
+      measures: ['Employees.count'],
+      funnel: { steps: [{ name: 'Start' }, { name: 'Finish' }] },
+      timeDimensions: [{
+        dimension: 'Employees.createdAt',
+        granularity: 'day',
+        compareDateRange: [['2024-01-01', '2024-01-07'], ['2024-01-08', '2024-01-14']]
+      }]
+    }
+    const reasons = [{ code: 'server.validation.query.multipleQueryModes', members: [] }]
+    for (const endpoint of ['load', 'sql', 'dry-run']) {
+      const response = await request(app).post(`/cubejs-api/v1/${endpoint}`).send(query).expect(400)
+      expect(response.body.reasons).toEqual(reasons)
+    }
+    const batch = await request(app).post('/cubejs-api/v1/batch').send({ queries: [query] }).expect(200)
+    expect(batch.body.results[0].reasons).toEqual(reasons)
+  })
+
+  it('returns a server error when the cube SQL callback fails during explain', async () => {
+    const brokenCube = {
+      ...dynamicEmployeesCube,
+      sql: () => { throw new Error('Failed to resolve the cube source') }
+    }
+    const brokenApp = createCubeApp(createRouterOptions({ cubes: [brokenCube] }))
+    const response = await request(brokenApp).post('/cubejs-api/v1/explain')
+      .send({ measures: ['Employees.count'] }).expect(500)
+    expect(response.body.error).toContain('Failed to resolve the cube source')
+  })
+
   it('should handle POST /cubejs-api/v1/load', async () => {
     const response = await request(app)
       .post('/cubejs-api/v1/load')
@@ -539,5 +581,35 @@ describe('Express Adapter — per-tenant cube sets', () => {
 
     // /meta varies per tenant, so it must not be publicly cacheable.
     expect(tenantOne.headers['cache-control']).toBe('private, no-store')
+  })
+})
+
+describe('Express Adapter — SQL of a query on two cubes', () => {
+  let closeFn: (() => void) | null = null
+
+  afterAll(() => { closeFn?.() })
+
+  it('should return the SQL of a measure of one cube by a dimension of another', async () => {
+    const { semanticLayer, db, close } = await createTestSemanticLayer()
+    closeFn = close
+    const { schema } = await getTestSchema()
+    const { testEmployeesCube, testDepartmentsCube } = await createTestCubesForCurrentDatabase()
+    semanticLayer.registerCube(testEmployeesCube)
+    semanticLayer.registerCube(testDepartmentsCube)
+    const app = express()
+    app.use('/', createCubeRouter({
+      semanticLayer,
+      drizzle: db,
+      schema,
+      extractSecurityContext: async () => testSecurityContexts.org1,
+      engineType: getTestDatabaseType() as 'postgres' | 'mysql' | 'sqlite'
+    }))
+
+    const response = await request(app)
+      .post('/cubejs-api/v1/sql')
+      .send({ measures: ['Employees.count'], dimensions: ['Departments.name'] })
+
+    expect(response.status).toBe(200)
+    expect(response.body.sql).toMatch(/join\W+departments\W/i)
   })
 })

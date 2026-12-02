@@ -24,7 +24,7 @@ import {
   type PreferredPathCandidateScore,
   type PreferredPathSelection
 } from '../resolvers/join-path-resolver.js'
-import { ResolverCache, analyzeCubeUsage } from './planner-utils.js'
+import { ResolverCache, analyzeCubeUsage, measuredCubes } from './planner-utils.js'
 
 export class PlanAnalysisReporter {
   constructor(private readonly resolverCache: ResolverCache) {}
@@ -155,13 +155,14 @@ export class PlanAnalysisReporter {
     cubes: Map<string, Cube>,
     fromCube: string,
     toCube: string,
-    query?: SemanticQuery
+    query?: SemanticQuery,
+    existenceCubes: Set<string> = new Set()
   ): JoinPathAnalysis {
     // Use the resolver for BFS path finding (cached, optimized)
     const resolver = this.resolverCache.get(cubes)
     const preferredPathCubes = query ? analyzeCubeUsage(query) : new Set<string>()
     const preferredSelection: PreferredPathSelection | null = preferredPathCubes.size > 0
-      ? resolver.findPathPreferringDetailed(fromCube, toCube, preferredPathCubes)
+      ? resolver.findPathPreferringDetailed(fromCube, toCube, preferredPathCubes, new Set(), measuredCubes(query ?? {}), existenceCubes)
       : null
     const internalPath = preferredSelection?.selectedPath ?? resolver.findPath(fromCube, toCube)
 

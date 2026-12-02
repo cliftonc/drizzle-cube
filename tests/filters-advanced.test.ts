@@ -12,7 +12,7 @@ import {
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
 import { QueryExecutor } from '../src/server/executor'
-import type { Cube } from '../src/server/types'
+import type { Cube, Filter, SemanticQuery } from '../src/server/types'
 
 import { 
   TestQueryBuilder, 
@@ -77,7 +77,7 @@ describe('Advanced Filter Operations', () => {
       expect(result.data[0]['Employees.count']).toBeGreaterThanOrEqual(0)
     })
 
-    it('should handle between with insufficient values gracefully', async () => {
+    it('should reject between with insufficient values', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([{
@@ -87,9 +87,7 @@ describe('Advanced Filter Operations', () => {
         }])
         .build()
 
-      // Should not throw error, filter should be ignored
-      const result = await testExecutor.executeQuery(query as any)
-      expect(result.data).toBeDefined()
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.salary')
     })
   })
 
@@ -186,7 +184,7 @@ describe('Advanced Filter Operations', () => {
       expect(result.data[0]['Employees.count']).toEqual(biggestDept['Employees.count']) // Should match exactly
     })
 
-    it('should handle in operator with empty array gracefully', async () => {
+    it('should reject in operator with empty array', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([{
@@ -196,18 +194,7 @@ describe('Advanced Filter Operations', () => {
         }])
         .build()
 
-      // Should not throw error, filter should be ignored (returns all employees)
-      const result = await testExecutor.executeQuery(query as any)
-      expect(result.data).toBeDefined()
-      
-      // Compare to unfiltered query to ensure empty array is ignored
-      const unfilteredQuery = TestQueryBuilder.create()
-        .measures(['Employees.count'])
-        .build()
-      const unfilteredResult = await testExecutor.executeQuery(unfilteredQuery)
-      
-      // Empty array filter should be ignored, so should return same count as unfiltered
-      expect(result.data[0]['Employees.count']).toEqual(unfilteredResult.data[0]['Employees.count'])
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.departmentId')
     })
   })
 
@@ -1125,6 +1112,37 @@ describe('Advanced Filter Operations', () => {
       await expect(async () => {
         await testExecutor.executeQuery(query as any)
       }).rejects.toThrow()
+    })
+  })
+
+  describe('OR groups with measures and with empty branches', () => {
+    const alex: Filter = { member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] }
+    const names = async (filters: Filter[], extra: Partial<SemanticQuery> = {}) =>
+      (await testExecutor.executeQuery({ measures: ['Employees.totalSalary'], dimensions: ['Employees.name'], filters, ...extra }))
+        .data.map(row => row['Employees.name']).sort()
+
+    it('should keep the groups that match either measure filter of an OR', async () => {
+      const all = (await testExecutor.executeQuery({ measures: ['Employees.totalSalary'], dimensions: ['Employees.name'] })).data
+      const expected = all
+        .filter(row => row['Employees.totalSalary'] !== null && (Number(row['Employees.totalSalary']) > 120000 || Number(row['Employees.totalSalary']) < 60000))
+        .map(row => row['Employees.name']).sort()
+
+      expect(expected.length).toBeGreaterThan(0)
+      expect(expected.length).toBeLessThan(all.length)
+      expect(await names([{ or: [
+        { member: 'Employees.totalSalary', operator: 'gt', values: [120000] },
+        { member: 'Employees.totalSalary', operator: 'lt', values: [60000] }
+      ] }])).toEqual(expected)
+    })
+
+    it('should drop an empty branch of an OR rather than let it match every row', async () => {
+      expect(await names([{ and: [{ and: [{ or: [{ and: [alex] }, { and: [] }] }] }] }])).toEqual(['Alex Chen'])
+    })
+
+    it('should apply no condition for an OR whose branches are all empty', async () => {
+      const everyone = await names([])
+      expect(everyone.length).toBeGreaterThan(1)
+      expect(await names([{ and: [{ or: [{ and: [] }, { and: [] }] }] }])).toEqual(everyone)
     })
   })
 })

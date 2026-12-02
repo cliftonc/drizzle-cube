@@ -1,4 +1,5 @@
 import { t } from '../../i18n/runtime.js'
+import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 import { isDateOnlyString, parseRelativeDateRangeValue, toValidDate } from './date-time-helpers.js'
 
 export type DateRangeReason = 'missing' | 'shape' | 'invalidDate' | 'invalidRelative' | 'reverseOrder' | 'conflict'
@@ -88,20 +89,26 @@ export function dateRangeInputDiagnostic(result: DateRangeValidation): string {
   return t('server.validation.query.invalidDateRangeInput', { reason: dateRangeReason(result) })
 }
 
-export function timeDimensionDateRangeDiagnostic(member: string, result: DateRangeValidation): string {
+export function timeDimensionDateRangeDiagnostic(member: string, result: DateRangeValidation): ValidationDiagnostic {
   if (result.valid) throw new Error('Expected invalid date range')
-  return t('server.validation.query.invalidTimeDimensionDateRange', { member, reason: dateRangeReason(result) })
+  return {
+    key: 'server.validation.query.invalidTimeDimensionDateRange',
+    params: { member, reason: dateRangeReason(result) }
+  }
 }
 
 function dateRangeReason(result: Extract<DateRangeValidation, { valid: false }>): string {
   return t(`server.validation.query.inDateRangeReason.${result.reason}`, { value: result.value ?? '' })
 }
 
-export function inDateRangeDiagnostic(member: string, result: DateRangeValidation): string {
+export function inDateRangeDiagnostic(member: string, result: DateRangeValidation): ValidationDiagnostic {
   if (result.valid) throw new Error('Expected invalid date range')
-  const reason = dateRangeReason(result)
-  if (result.reason === 'conflict') return t('server.validation.query.inDateRangeConflictingInputs', { member, reason })
-  return t(result.input === 'values'
-    ? 'server.validation.query.invalidInDateRangeValues'
-    : 'server.validation.query.invalidInDateRangeDateRange', { member, reason })
+  const params = { member, operator: 'inDateRange', reason: dateRangeReason(result) }
+  if (result.reason === 'conflict') return { key: 'server.validation.query.inDateRangeConflictingInputs', params }
+  return {
+    key: result.input === 'values'
+      ? 'server.validation.query.invalidInDateRangeValues'
+      : 'server.validation.query.invalidInDateRangeDateRange',
+    params
+  }
 }

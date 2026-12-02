@@ -205,6 +205,14 @@ export interface DatabaseAdapter {
   isTimestampInteger(): boolean
 
   /**
+   * The parameter a filter compares a number member with. Engines that convert
+   * a text parameter to a number themselves return the value as given.
+   * @param value - one filter value, usually a string from the query
+   * @returns the value to bind as the parameter
+   */
+  numberFilterValue(value: unknown): unknown
+
+  /**
    * Convert time dimension result values back to Date objects for consistency
    * @param value - The time dimension value from query results
    * @returns Date object or original value if not a time dimension
@@ -352,6 +360,8 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
    * Case-insensitive LIKE matching for (not)contains/(not)startsWith/(not)endsWith/ilike.
    * Default uses native ILIKE (PostgreSQL/DuckDB/Snowflake); engines without ILIKE
    * (MySQL/SQLite/Databend) override with LOWER()+LIKE.
+   * The returned condition must end with the pattern operand, so that `literalMatch`
+   * can follow it with an ESCAPE clause.
    * @param pattern - the LIKE pattern in its original case (already wrapped with % as needed)
    */
   protected caseInsensitiveLike(fieldExpr: AnyColumn | SQL, pattern: string, negated: boolean): SQL {
@@ -371,9 +381,22 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
   }
 
   /**
-   * Build a string matching condition. The case-insensitive and regex families are
-   * delegated to the caseInsensitiveLike()/regexCondition() hooks; plain LIKE/NOT LIKE
-   * are identical across all engines.
+   * Case-insensitive match of `value` as literal text, so `%`, `_` and `!` in it match
+   * only themselves, as Cube.js does. They are escaped with `!`, which no engine treats
+   * as special inside a string literal, and the condition names it in an ESCAPE clause.
+   * @param wrap - builds the LIKE pattern from the escaped value
+   */
+  private literalMatch(fieldExpr: AnyColumn | SQL, value: string, wrap: (escaped: string) => string, negated: boolean): SQL {
+    const escaped = String(value).replace(/[!%_]/g, char => `!${char}`)
+    return sql`${this.caseInsensitiveLike(fieldExpr, wrap(escaped), negated)} ESCAPE '!'`
+  }
+
+  /**
+   * Build a string matching condition. The contains/startsWith/endsWith families match
+   * their value literally (see literalMatch); `like`, `notLike` and `ilike` take the value
+   * as a LIKE pattern. The case-insensitive and regex families are delegated to the
+   * caseInsensitiveLike()/regexCondition() hooks; plain LIKE/NOT LIKE are identical
+   * across all engines.
    */
   buildStringCondition(
     fieldExpr: AnyColumn | SQL,
@@ -382,17 +405,17 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
   ): SQL {
     switch (operator) {
       case 'contains':
-        return this.caseInsensitiveLike(fieldExpr, `%${value}%`, false)
+        return this.literalMatch(fieldExpr, value, v => `%${v}%`, false)
       case 'notContains':
-        return this.caseInsensitiveLike(fieldExpr, `%${value}%`, true)
+        return this.literalMatch(fieldExpr, value, v => `%${v}%`, true)
       case 'startsWith':
-        return this.caseInsensitiveLike(fieldExpr, `${value}%`, false)
+        return this.literalMatch(fieldExpr, value, v => `${v}%`, false)
       case 'notStartsWith':
-        return this.caseInsensitiveLike(fieldExpr, `${value}%`, true)
+        return this.literalMatch(fieldExpr, value, v => `${v}%`, true)
       case 'endsWith':
-        return this.caseInsensitiveLike(fieldExpr, `%${value}`, false)
+        return this.literalMatch(fieldExpr, value, v => `%${v}`, false)
       case 'notEndsWith':
-        return this.caseInsensitiveLike(fieldExpr, `%${value}`, true)
+        return this.literalMatch(fieldExpr, value, v => `%${v}`, true)
       case 'like':
         return sql`${fieldExpr} LIKE ${value}`
       case 'notLike':
@@ -472,6 +495,33 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
    */
   isTimestampInteger(): boolean {
     return false
+  }
+
+  /**
+   * The parameter a filter compares a number member with. Default: the value as
+   * given, which the database converts to the member's type.
+   */
+  numberFilterValue(value: unknown): unknown {
+    return value
+  }
+
+  /**
+   * A string that is a number, as a number: an integer within 2^53 or beyond
+   * int64 a JavaScript number, any other integer a BigInt so it stays exact, a
+   * decimal a number. Any other value is returned as given.
+   */
+  protected exactNumber(value: unknown): unknown {
+    if (typeof value !== 'string') return value
+    const text = value.trim()
+    if (/^[+-]?\d+$/.test(text)) {
+      const number = Number(text)
+      if (Number.isSafeInteger(number)) return number
+      const digits = text.replace(/^[+-]?0*/, '')
+      if (digits.length > 19) return number
+      const integer = BigInt(text.startsWith('-') ? `-${digits}` : digits)
+      return integer >= -(2n ** 63n) && integer < 2n ** 63n ? integer : number
+    }
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i.test(text) ? Number(text) : value
   }
 
   /**

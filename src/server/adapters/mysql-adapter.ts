@@ -144,6 +144,18 @@ export class MySQLAdapter extends BaseDatabaseAdapter {
   }
 
   /**
+   * MySQL compares a string with a number as two doubles, so beyond 2^53 a
+   * BIGINT member equals its neighbours and misorders against them. An integer
+   * string within BIGINT is bound as a number instead (see `exactNumber`). Any
+   * other numeric string stays a string, since a JavaScript number would drop
+   * the digits a DECIMAL member keeps beyond a double.
+   */
+  numberFilterValue(value: unknown): unknown {
+    const number = typeof value === 'string' && /^[+-]?\d+$/.test(value.trim()) ? this.exactNumber(value) : value
+    return typeof number === 'number' && !Number.isSafeInteger(number) ? value : number
+  }
+
+  /**
    * Build MySQL type casting using CAST() function
    * MySQL equivalent to PostgreSQL's :: casting syntax
    */

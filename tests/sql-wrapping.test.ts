@@ -100,7 +100,7 @@ describe('SQL Wrapping Pattern - Prevention of SQL Object Mutation', () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .dimensions(['Employees.name'])
-        .filter('Employees.name', 'notEquals', [''])
+        .filter('Employees.name', 'isNotEmpty', [])
         .order({ 'Employees.name': 'asc' })
         .build()
 
@@ -145,7 +145,7 @@ describe('SQL Wrapping Pattern - Prevention of SQL Object Mutation', () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count', 'Productivity.totalLinesOfCode'])
         .dimensions(['Employees.name'])
-        .filter('Employees.name', 'notEquals', [''])
+        .filter('Employees.name', 'isNotEmpty', [])
         .order({ 'Employees.name': 'desc' })
         .build()
 

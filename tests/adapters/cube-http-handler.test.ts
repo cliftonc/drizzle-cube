@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createCubeHttpHandler } from '../../src/adapters/core'
 import type { HttpPort } from '../../src/adapters/core'
+import { QueryValidationError } from '../../src/server'
 
 /**
  * Unit tests for the framework-agnostic REST /load core.
@@ -273,4 +274,92 @@ describe('createCubeHttpHandler — x-cache-max-age', () => {
       })
     })
   }
+})
+
+describe('createCubeHttpHandler — the reasons of a refused query', () => {
+  const getBaseSC = async () => ({ organisationId: 'org1' })
+  const query = { measures: ['Employees.count'], filters: [{ member: 'Employees.name', operator: 'equals', values: [] }] }
+  const reasons = [{ code: 'server.validation.query.filterValuesRequired', members: ['Employees.name'], operator: 'equals' }]
+  const message = "Filter on 'Employees.name' needs a value"
+
+  function createRefusingHandler() {
+    return createCubeHttpHandler({
+      semanticLayer: createStubSemanticLayer({
+        validateQuery: vi.fn(() => ({ isValid: false, errors: [message], issues: [], reasons })),
+        executeMultiCubeQuery: vi.fn(async () => {
+          throw new QueryValidationError(`Query validation failed: ${message}`, [], reasons)
+        })
+      }),
+      onError: vi.fn()
+    })
+  }
+
+  it.each<[string, 'handleLoadPost' | 'handleSqlPost' | 'handleDryRunPost' | 'handleExplainPost']>([
+    ['/load', 'handleLoadPost'],
+    ['/sql', 'handleSqlPost'],
+    ['/dry-run', 'handleDryRunPost'],
+    ['/explain', 'handleExplainPost']
+  ])('should answer 400 on %s with the reasons beside the message', async (_endpoint, handle) => {
+    const port = createFakePort({ body: query })
+
+    await createRefusingHandler()[handle](port, getBaseSC)
+
+    expect(port.sent).toHaveLength(1)
+    expect(port.sent[0].status).toBe(400)
+    expect(port.sent[0].body).toMatchObject({ error: expect.stringContaining(message), reasons })
+  })
+
+  it('should put the reasons on the refused entry of a batch', async () => {
+    const port = createFakePort({ body: { queries: [query] } })
+
+    await createRefusingHandler().handleBatchPost(port, getBaseSC)
+
+    expect(port.sent[0].status).toBe(200)
+    expect((port.sent[0].body as { results: unknown[] }).results).toEqual([
+      expect.objectContaining({ success: false, reasons })
+    ])
+  })
+
+  it('should send no reasons with an error that is not a refused query', async () => {
+    const port = createFakePort({ queryParams: {} })
+
+    await createRefusingHandler().handleLoadGet(port, getBaseSC)
+
+    expect(port.sent[0].status).toBe(400)
+    expect(port.sent[0].body).not.toHaveProperty('reasons')
+  })
+})
+
+describe('createCubeHttpHandler — a query the planner refuses', () => {
+  const getBaseSC = async () => ({ organisationId: 'org1' })
+  const query = { measures: ['Departments.totalBudget', 'Employees.count'], dimensions: ['Missing.name'] }
+  const reasons = [{ code: 'server.errors.noJoinPath', members: [] }]
+  const refuse = async () => {
+    throw new QueryValidationError("No join path to Missing", [], reasons)
+  }
+
+  it.each<[string, 'handleLoadPost' | 'handleSqlPost' | 'handleExplainPost']>([
+    ['/load', 'handleLoadPost'],
+    ['/sql', 'handleSqlPost'],
+    ['/explain', 'handleExplainPost']
+  ])('should answer 400 on %s with the reasons, not 500', async (_endpoint, handle) => {
+    const onError = vi.fn()
+    const handler = createCubeHttpHandler({
+      semanticLayer: createStubSemanticLayer({
+        validateQuery: vi.fn(() => ({ isValid: true, errors: [], issues: [], reasons: [] })),
+        executeMultiCubeQuery: vi.fn(refuse),
+        generateMultiCubeSQL: vi.fn(refuse),
+        explainQuery: vi.fn(refuse)
+      }),
+      onError
+    })
+    const port = createFakePort({ body: query })
+
+    await handler[handle](port, getBaseSC)
+
+    expect(port.sent).toHaveLength(1)
+    expect(port.sent[0].status).toBe(400)
+    expect(port.sent[0].body).toMatchObject({ error: expect.stringContaining('Missing'), reasons })
+    expect(onError).not.toHaveBeenCalled()
+  })
 })

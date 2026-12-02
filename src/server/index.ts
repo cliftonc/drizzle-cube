@@ -8,7 +8,7 @@ export { SemanticLayerCompiler, BASE_CUBE_SET_ID, SINGLE_TENANT_CONTEXT } from '
 export type { DatabaseCapabilities } from './adapters/base-adapter.js'
 export type { CubeSetRegistrationInfo, CubeSetStats } from './compiler.js'
 export { QueryValidationError } from './query-validator.js'
-export type { QueryValidationIssue, QueryValidationResult } from './query-validator.js'
+export type { QueryValidationIssue, QueryValidationReason, QueryValidationResult } from './query-validator.js'
 export { buildAttributeDimensions } from './attribute-dimensions.js'
 export type {
   AttributeDefinition,

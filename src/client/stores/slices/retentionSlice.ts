@@ -24,6 +24,7 @@ import {
   RETENTION_MIN_PERIODS,
   RETENTION_MAX_PERIODS,
 } from '../../types/retention.js'
+import { removeUnfinishedFilters } from '../../shared/filters/index.js'
 
 // ============================================================================
 // Types
@@ -243,19 +244,15 @@ export const createRetentionSlice: StateCreator<
     }
 
     // Add cohort filters if present
-    if (state.retentionCohortFilters.length > 0) {
-      query.retention.cohortFilters =
-        state.retentionCohortFilters.length === 1
-          ? state.retentionCohortFilters[0]
-          : state.retentionCohortFilters
+    const cohortFilters = removeUnfinishedFilters(state.retentionCohortFilters)
+    if (cohortFilters.length > 0) {
+      query.retention.cohortFilters = cohortFilters.length === 1 ? cohortFilters[0] : cohortFilters
     }
 
     // Add activity filters if present
-    if (state.retentionActivityFilters.length > 0) {
-      query.retention.activityFilters =
-        state.retentionActivityFilters.length === 1
-          ? state.retentionActivityFilters[0]
-          : state.retentionActivityFilters
+    const activityFilters = removeUnfinishedFilters(state.retentionActivityFilters)
+    if (activityFilters.length > 0) {
+      query.retention.activityFilters = activityFilters.length === 1 ? activityFilters[0] : activityFilters
     }
 
     // Add breakdown dimensions if present

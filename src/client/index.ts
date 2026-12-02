@@ -265,6 +265,7 @@ export type {
   CubeQueryOptions,
   CubeApiOptions,
   CubeValidationIssue,
+  CubeValidationReason,
   ChartPagination,
   ColumnFormatConfig,
   ColumnFormatKind,

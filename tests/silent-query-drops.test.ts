@@ -9,13 +9,16 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { sql } from 'drizzle-orm'
-import { createTestDatabaseExecutor, getTestSchema, skipIfDatabend } from './helpers/test-database'
+import { eq, sql } from 'drizzle-orm'
+import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { QueryExecutor } from '../src/server/executor'
+import { SemanticLayerCompiler } from '../src/server/compiler'
 import { validateQueryAgainstCubes } from '../src/server/query-validator'
-import type { Cube, SemanticQuery, Filter } from '../src/server/types'
+import { SUPPORTED_FILTER_OPERATORS } from '../src/server/builders/filter-operators'
+import { NO_VALUE_FILTER_OPERATORS } from '../src/server/filter-values'
+import type { Cube, SemanticQuery, Filter, FilterCondition, FilterOperator } from '../src/server/types'
 
 describe('Silent query drops', () => {
   let executor: QueryExecutor
@@ -342,6 +345,19 @@ describe('Silent query drops', () => {
         expect(generated.toLowerCase()).toContain('is not null')
       })
     }
+
+    it('accepts values on these operators and runs as if there were none', async () => {
+      for (const operator of NO_VALUE_FILTER_OPERATORS) {
+        const count = (values: unknown[]) => countOf({
+          measures: ['Employees.count'],
+          filters: [{ member: 'Employees.email', operator, values } as Filter]
+        }, 'Employees.count')
+        const withoutValues = await count([])
+        for (const values of [[null], ['x'], [null, 'x']]) {
+          expect(await count(values), `${operator} ${JSON.stringify(values)}`).toBe(withoutValues)
+        }
+      }
+    })
   })
 
   describe('bug 4: notStartsWith / notEndsWith and unknown operators', () => {
@@ -591,5 +607,676 @@ describe('Silent query drops', () => {
         { member: 'Productivity.linesOfCode', operator: 'gt', values: ['100'] }
       ])).errors).toEqual([])
     })
+  })
+
+  const valueOperators: Array<[string, FilterOperator[]]> = [
+    ['Employees.name', [
+      'equals', 'notEquals', 'in', 'notIn',
+      'contains', 'notContains', 'startsWith', 'notStartsWith', 'endsWith', 'notEndsWith',
+      'like', 'notLike', 'ilike', 'regex', 'notRegex'
+    ]],
+    ['Employees.salary', ['gt', 'gte', 'lt', 'lte', 'between', 'notBetween']],
+    ['Employees.createdAt', ['beforeDate', 'afterDate']],
+    ['Employees.tags', ['arrayContains', 'arrayOverlaps', 'arrayContained']]
+  ]
+  const valueFilters = (values: unknown): FilterCondition[] => valueOperators.flatMap(([member, operators]) =>
+    operators.map(operator => ({ member, operator, values }) as FilterCondition))
+  const employeeCount = (filters: Filter[]): SemanticQuery => ({ measures: ['Employees.count'], filters })
+  const rejection = (filter: Filter) => {
+    const result = validate(employeeCount([filter]))
+    return { isValid: result.isValid, message: result.errors.join(' ') }
+  }
+
+  describe('bug 9: a filter that needs values and has none', () => {
+    it('covers every operator that takes values', () => {
+      const covered = [...valueOperators.flatMap(([, operators]) => operators), ...NO_VALUE_FILTER_OPERATORS, 'inDateRange']
+      expect(covered.sort()).toEqual([...SUPPORTED_FILTER_OPERATORS].sort())
+    })
+
+    it('rejects every value operator given an empty or missing values list, but an empty equals list', () => {
+      const empty = valueFilters([]).filter(filter => filter.operator !== 'equals')
+      for (const filter of [...empty, ...valueFilters(undefined)]) {
+        const label = JSON.stringify(filter)
+        const { isValid, message } = rejection(filter)
+        expect(isValid, label).toBe(false)
+        expect(message, label).toContain(filter.member)
+        expect(message, label).toContain(`'${filter.operator}'`)
+      }
+    })
+
+    it('refuses to run the query instead of returning unfiltered rows', async () => {
+      await expect(run(employeeCount([{ member: 'Employees.name', operator: 'in', values: [] }])))
+        .rejects.toThrow('Employees.name')
+    })
+
+    it('rejects a measure filter with no values', () => {
+      expect(rejection({ member: 'Employees.count', operator: 'gt', values: [] }).isValid).toBe(false)
+    })
+
+    it('rejects a filter with no values nested in a logical group', () => {
+      const { isValid, message } = rejection({ or: [
+        { member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] },
+        { and: [{ member: 'Employees.email', operator: 'notIn', values: [] }] }
+      ] })
+      expect(isValid).toBe(false)
+      expect(message).toContain('Employees.email')
+    })
+
+    it('refuses a filter with no values on a cube joined only for that filter', async () => {
+      const allCubes = await getTestCubes()
+      await expect(executor.execute(allCubes, {
+        measures: ['Productivity.totalLinesOfCode'],
+        filters: [{ member: 'EmployeeTeams.role', operator: 'in', values: [] }]
+      }, testSecurityContexts.org1)).rejects.toThrow('EmployeeTeams.role')
+    })
+  })
+
+  describe('bug 10: values the SQL layer does not compare against', () => {
+    const discarded: Array<[string, unknown]> = [
+      ['null', null], ['undefined', undefined], ['an empty string', ''], ['a null byte', 'a\x00b']
+    ]
+
+    for (const [label, value] of discarded) {
+      it(`rejects ${label} as the only value`, () => {
+        for (const filter of valueFilters([value])) {
+          const { isValid, message } = rejection(filter)
+          expect(isValid, filter.operator).toBe(false)
+          expect(message, filter.operator).toContain(filter.member)
+        }
+      })
+    }
+
+    it('rejects a list that mixes such a value with usable ones', () => {
+      const mixed: Filter[] = [
+        { member: 'Employees.name', operator: 'equals', values: ['Alex Chen', ''] },
+        { member: 'Employees.name', operator: 'notIn', values: ['Alex Chen', null] },
+        { member: 'Employees.salary', operator: 'between', values: ['', 80000] }
+      ]
+      for (const filter of mixed) {
+        expect(rejection(filter).isValid, JSON.stringify(filter)).toBe(false)
+      }
+    })
+
+    it('rejects a value that is not a string, a number, a boolean or a date', () => {
+      for (const value of [{}, ['Alex', 'Chen']]) {
+        for (const filter of valueFilters([value])) {
+          expect(rejection(filter).isValid, `${filter.operator} ${JSON.stringify(value)}`).toBe(false)
+        }
+      }
+    })
+
+    it('rejects a values list with a hole in it', () => {
+      const values: unknown[] = [50000]
+      values.length = 2
+      expect(rejection({ member: 'Employees.salary', operator: 'between', values } as Filter).isValid).toBe(false)
+    })
+
+    it('keeps accepting zero, false and strings that only look empty', () => {
+      expect(rejection({ member: 'Employees.salary', operator: 'gt', values: [0] }).isValid).toBe(true)
+      expect(rejection({ member: 'Employees.isActive', operator: 'equals', values: [false] }).isValid).toBe(true)
+      expect(rejection({ member: 'Employees.name', operator: 'in', values: [' ', '0'] }).isValid).toBe(true)
+    })
+
+    it('names the operators that test for missing and empty values', () => {
+      const { message } = rejection({ member: 'Employees.email', operator: 'equals', values: [null] })
+      expect(message).toContain('notSet')
+      expect(message).toContain('isEmpty')
+    })
+  })
+
+  describe('bug 11: operators that read a fixed number of values', () => {
+    it('rejects between and notBetween without exactly two values', () => {
+      for (const operator of ['between', 'notBetween'] as const) {
+        for (const values of [[50000], [50000, 80000, 100000]]) {
+          const { isValid, message } = rejection({ member: 'Employees.salary', operator, values })
+          expect(isValid, `${operator} ${values.length}`).toBe(false)
+          expect(message, `${operator} ${values.length}`).toContain('Employees.salary')
+        }
+      }
+    })
+
+    it('rejects a comparison given more than one value', () => {
+      for (const operator of ['gt', 'gte', 'lt', 'lte'] as const) {
+        const { isValid, message } = rejection({ member: 'Employees.salary', operator, values: [1, 1000000] })
+        expect(isValid, operator).toBe(false)
+        expect(message, operator).toContain(`'${operator}'`)
+      }
+    })
+
+    it('rejects beforeDate and afterDate given more than one date', () => {
+      for (const operator of ['beforeDate', 'afterDate'] as const) {
+        const { isValid } = rejection({ member: 'Employees.createdAt', operator, values: ['2020-01-01', '2030-01-01'] })
+        expect(isValid, operator).toBe(false)
+      }
+    })
+
+    it('rejects a dateRange on an operator other than inDateRange', () => {
+      const { isValid, message } = rejection(
+        { member: 'Employees.salary', operator: 'gt', values: [], dateRange: 'last 7 days' }
+      )
+      expect(isValid).toBe(false)
+      expect(message).toContain("dateRange can only be used with 'inDateRange' operator")
+    })
+
+    it('reads a null dateRange on another operator as not given', async () => {
+      const withNull: Filter = JSON.parse('{"member":"Employees.salary","operator":"gt","values":[0],"dateRange":null}')
+      const without: Filter = { member: 'Employees.salary', operator: 'gt', values: [0] }
+      expect(rejection(withNull).isValid).toBe(true)
+      expect(await countOf(employeeCount([withNull]), 'Employees.count'))
+        .toBe(await countOf(employeeCount([without]), 'Employees.count'))
+    })
+
+    it('keeps accepting inDateRange with empty values and its range in dateRange', async () => {
+      const count = (filter: Filter) =>
+        countOf({ measures: ['Productivity.recordCount'], filters: [filter] }, 'Productivity.recordCount')
+      const range = ['2024-01-01', '2024-01-31']
+      const viaValues = await count({ member: 'Productivity.date', operator: 'inDateRange', values: range })
+      expect(viaValues).toBeGreaterThan(0)
+      expect(await count({ member: 'Productivity.date', operator: 'inDateRange', values: [], dateRange: range }))
+        .toBe(viaValues)
+    })
+  })
+
+  describe('bug 12: array operators on an engine other than PostgreSQL', () => {
+    const arrayFilters = (['arrayContains', 'arrayOverlaps', 'arrayContained'] as const)
+      .map((operator): FilterCondition => ({ member: 'Employees.tags', operator, values: ['senior'] }))
+
+    it.skipIf(getTestDatabaseType() === 'postgres')('refuses to run the query instead of ignoring the filter', async () => {
+      for (const filter of arrayFilters) {
+        await expect(run(employeeCount([filter]))).rejects.toThrow(`Query validation failed: Filter operator '${filter.operator}'`)
+      }
+    })
+
+    it('rejects them at validation when told the engine, except on PostgreSQL', () => {
+      for (const filter of arrayFilters) {
+        const query = employeeCount([{ or: [filter] }])
+        expect(validateQueryAgainstCubes(cubes, query, 'mysql').errors.join(' ')).toContain(filter.operator)
+        expect(validateQueryAgainstCubes(cubes, query, 'postgres').isValid).toBe(true)
+      }
+    })
+
+    it.skipIf(getTestDatabaseType() !== 'sqlite')('rejects them in validateQuery when the engine is detected from the connection', async () => {
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const compiler = new SemanticLayerCompiler({ drizzle: database.db, schema: database.schema })
+      for (const cube of cubes.values()) compiler.registerCube(cube)
+      const result = compiler.validateQuery(employeeCount([arrayFilters[0]]), testSecurityContexts.org1)
+      closeDatabase()
+      expect(result.errors.join(' ')).toContain("'arrayContains' is supported only on PostgreSQL")
+    })
+  })
+
+  describe('bug 13: a filter that is a group and something else at once', () => {
+    const containsA: Filter = { member: 'Employees.name', operator: 'contains', values: ['a'] }
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+
+    it('rejects a group with both an and list and an or list', async () => {
+      const group = { and: [containsA], or: [nobody] }
+      const { isValid, message } = rejection(group)
+      expect(isValid).toBe(false)
+      expect(message).toContain("'and'")
+      expect(message).toContain("'or'")
+      await expect(run(employeeCount([group]))).rejects.toThrow("'or'")
+    })
+
+    it('rejects a group that also carries a condition', () => {
+      const { isValid, message } = rejection({ ...nobody, and: [containsA] } as Filter)
+      expect(isValid).toBe(false)
+      expect(message).toContain("'member'")
+    })
+
+    it('rejects a condition that carries an empty and key', () => {
+      const { isValid, message } = rejection(
+        { and: null, member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] } as unknown as Filter
+      )
+      expect(isValid).toBe(false)
+      expect(message).toContain("'and'")
+    })
+
+    it('rejects a group that is not a list of filters', () => {
+      for (const group of [{ and: {} }, { or: 'Employees.name' }, { and: undefined }, { or: [{ and: {} }] }]) {
+        expect(rejection(group as unknown as Filter).isValid, JSON.stringify(group)).toBe(false)
+      }
+    })
+
+    it('rejects a group that is not a list in an ungrouped query', () => {
+      const result = validate({
+        dimensions: ['Employees.name'],
+        ungrouped: true,
+        filters: [{ and: {} } as unknown as Filter]
+      })
+      expect(result.errors.join(' ')).toContain("'and' must be a list of filters")
+    })
+
+    it('rejects a group that is not a list in an ungrouped query on two cubes', () => {
+      const result = validate({
+        dimensions: ['Employees.name', 'Departments.name'],
+        ungrouped: true,
+        filters: [{ and: {} } as unknown as Filter]
+      })
+      expect(result.errors.join(' ')).toContain("'and' must be a list of filters")
+    })
+  })
+
+  describe('bug 16: a date operator on a member that is not a time', () => {
+    it('rejects inDateRange, beforeDate and afterDate on a string dimension', () => {
+      const filters: Filter[] = [
+        { member: 'Employees.name', operator: 'inDateRange', values: ['2024-01-01', '2024-12-31'] },
+        { member: 'Employees.name', operator: 'inDateRange', values: [], dateRange: 'last 30 days' },
+        { member: 'Employees.name', operator: 'beforeDate', values: ['2024-01-01'] },
+        { member: 'Employees.name', operator: 'afterDate', values: ['2024-01-01'] }
+      ]
+      for (const filter of filters) {
+        const { isValid, message } = rejection(filter)
+        expect(isValid, JSON.stringify(filter)).toBe(false)
+        expect(message).toContain('Employees.name')
+        expect(message).toContain('time dimension')
+      }
+    })
+
+    it('keeps accepting them on a time dimension', () => {
+      for (const operator of ['beforeDate', 'afterDate'] as const) {
+        expect(rejection({ member: 'Employees.createdAt', operator, values: ['2024-01-01'] }).isValid).toBe(true)
+      }
+      expect(rejection({ member: 'Employees.createdAt', operator: 'inDateRange', values: [], dateRange: 'last 30 days' }).isValid).toBe(true)
+    })
+  })
+
+  describe('bug 17: filters on funnel, flow and retention steps', () => {
+    type Mode = [string, (filter: Filter | Filter[]) => SemanticQuery]
+    const modesOn = (events: { bindingKey: string, timeDimension: string }, eventDimension: string): Mode[] => {
+      const retention = {
+        ...events,
+        dateRange: { start: '2023-01-01', end: '2025-12-31' },
+        granularity: 'month' as const,
+        periods: 1,
+        retentionType: 'classic' as const
+      }
+      return [
+        ['funnel step', filter => ({ funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter }] } })],
+        ['flow starting step', filter => ({
+          flow: { ...events, eventDimension, startingStep: { name: 'Start', filter }, stepsBefore: 0, stepsAfter: 1 }
+        })],
+        ['retention cohort filters', filter => ({ retention: { ...retention, cohortFilters: filter } })],
+        ['retention activity filters', filter => ({ retention: { ...retention, activityFilters: filter } })]
+      ]
+    }
+    const modes = modesOn(
+      { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' },
+      'Productivity.happinessLevel'
+    )
+    const busy: Filter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [100] }
+    const uiGroup = (filters: unknown) => ({ type: 'and', filters }) as unknown as Filter
+
+    it('accepts a finished filter alone, in a list and in a group of either format', () => {
+      for (const [mode, query] of modes) {
+        for (const filter of [busy, [busy, busy], { or: [busy] }, uiGroup([busy])]) {
+          expect(validate(query(filter)).errors, `${mode} ${JSON.stringify(filter)}`).toEqual([])
+        }
+      }
+    })
+
+    it('rejects what a query filter is rejected for, at any depth', () => {
+      const refused: Array<[unknown, string]> = [
+        [{ member: 'Productivity.linesOfCode', operator: 'in', values: [] }, "'in'"],
+        [{ member: 'Productivity.linesOfCode', operator: 'gt' }, "'gt'"],
+        [{ member: 'Productivity.linesOfCode', operator: 'between', values: [5] }, "'between'"],
+        [{ member: 'Productivity.linesOfCode', operator: 'fuzzy', values: [1] }, 'fuzzy'],
+        [{ and: [busy], or: [busy] }, "'or'"],
+        [{ and: {} }, "'and' must be a list of filters"],
+        [uiGroup({}), "'and' must be a list of filters"],
+        [{ member: 'Productivity.nope', operator: 'gt', values: [1] }, 'nope'],
+        [{ member: 'Nope.linesOfCode', operator: 'gt', values: [1] }, 'Nope'],
+        [{ member: 'Productivity.linesOfCode', operator: 'beforeDate', values: ['2024-01-01'] }, 'time dimension']
+      ]
+      for (const [mode, query] of modes) {
+        for (const [filter, text] of refused) {
+          for (const placed of [filter, [busy, filter], { and: [filter] }, uiGroup([filter])]) {
+            const label = `${mode} ${JSON.stringify(placed)}`
+            const result = validate(query(placed as Filter))
+            expect(result.isValid, label).toBe(false)
+            expect(result.errors.join(' '), label).toContain(text)
+          }
+        }
+      }
+    })
+
+    it('rejects a filter on a measure, at any depth', () => {
+      const onMeasure: Filter = { member: 'Productivity.recordCount', operator: 'gt', values: [1] }
+      for (const [mode, query] of modes) {
+        for (const placed of [onMeasure, { and: [onMeasure] }, uiGroup([busy, onMeasure])]) {
+          const label = `${mode} ${JSON.stringify(placed)}`
+          const result = validate(query(placed))
+          expect(result.isValid, label).toBe(false)
+          expect(result.errors.join(' '), label).toContain("'Productivity.recordCount' is a measure")
+        }
+      }
+    })
+
+    it('rejects a flow or retention filter on a cube the query does not read', () => {
+      const onEmployees: Filter = { member: 'Employees.name', operator: 'equals', values: ['Alex Chen'] }
+      const [funnel, ...singleCube] = modes
+      for (const [mode, query] of singleCube) {
+        for (const placed of [onEmployees, { or: [busy, onEmployees] }, uiGroup([onEmployees])]) {
+          const label = `${mode} ${JSON.stringify(placed)}`
+          const errors = validate(query(placed)).errors.join(' ')
+          expect(errors, label).toContain('Employees.name')
+          expect(errors, label).toContain("'Productivity'")
+        }
+      }
+      expect(validate(funnel[1](onEmployees)).errors).toEqual([])
+    })
+
+    it('rejects the array operators when told an engine other than PostgreSQL', () => {
+      const tagged: Filter = { member: 'Employees.tags', operator: 'arrayContains', values: ['senior'] }
+      const onEmployees = modesOn({ bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt' }, 'Employees.name')
+      for (const [mode, query] of onEmployees) {
+        expect(validateQueryAgainstCubes(cubes, query(uiGroup([tagged])), 'mysql').errors.join(' '), mode).toContain('arrayContains')
+        expect(validateQueryAgainstCubes(cubes, query(tagged), 'postgres').isValid, mode).toBe(true)
+      }
+    })
+
+    it('refuses to run a funnel instead of counting the step unfiltered', async () => {
+      const [, funnel] = modes[0]
+      await expect(run(funnel({ member: 'Productivity.linesOfCode', operator: 'in', values: [] })))
+        .rejects.toThrow('Productivity.linesOfCode')
+    })
+
+    it('counts no one at a funnel step whose equals list is empty', async () => {
+      const [, funnel] = modes[0]
+      const { data } = await run(funnel({ member: 'Productivity.linesOfCode', operator: 'equals', values: [] }))
+      expect(Number(data[0].count)).toBeGreaterThan(0)
+      expect(Number(data[1].count)).toBe(0)
+    })
+  })
+
+  describe('bug 19: a filter on a third cube in a query that merges two fact cubes', () => {
+    const merged: SemanticQuery = {
+      measures: ['Productivity.recordCount', 'TimeEntries.totalHours'],
+      dimensions: ['Employees.name']
+    }
+    const inEngineering: Filter = { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+    const org1 = testSecurityContexts.org1
+    let allCubes: Map<string, Cube>
+
+    beforeAll(async () => {
+      allCubes = await getTestCubes()
+    })
+
+    it('rejects the filter by name, at the top level and inside a group', () => {
+      for (const filters of [[inEngineering], [{ or: [nobody, { and: [inEngineering] }] }]]) {
+        const result = validateQueryAgainstCubes(allCubes, { ...merged, filters })
+        expect(result.isValid, JSON.stringify(filters)).toBe(false)
+        expect(result.errors.join(' ')).toContain('Departments.name')
+      }
+    })
+
+    it('refuses to run the query instead of returning every employee', async () => {
+      await expect(executor.execute(allCubes, { ...merged, filters: [inEngineering] }, org1))
+        .rejects.toThrow('Departments.name')
+    })
+
+    it('refuses to generate SQL that leaves the filter out', async () => {
+      await expect(executor.generateMultiCubeSQL(allCubes, { ...merged, filters: [inEngineering] }, org1))
+        .rejects.toThrow('Departments.name')
+    })
+
+    it('names every filter member the merge would leave out', async () => {
+      const filters: Filter[] = [inEngineering, { member: 'Teams.name', operator: 'notSet', values: [] }]
+
+      const errors = validateQueryAgainstCubes(allCubes, { ...merged, filters }).errors.join(' ')
+      expect(errors).toContain('Departments.name')
+      expect(errors).toContain('Teams.name')
+      await expect(executor.generateMultiCubeSQL(allCubes, { ...merged, filters }, org1))
+        .rejects.toThrow(/Departments\.name.*Teams\.name/)
+    })
+
+    it('still merges the fact cubes with filters on a fact cube and on the shared cube', async () => {
+      const query: SemanticQuery = { ...merged, filters: [
+        { member: 'Employees.name', operator: 'contains', values: ['a'] },
+        { member: 'Productivity.linesOfCode', operator: 'gte', values: [0] }
+      ] }
+
+      expect(validateQueryAgainstCubes(allCubes, query).errors).toEqual([])
+      expect(executor.analyzeQuery(allCubes, query, org1).querySummary.measureStrategy).toBe('multiFactMerge')
+      expect((await executor.execute(allCubes, query, org1)).data.length).toBeGreaterThan(0)
+    })
+
+    it('still applies the filter when the query reads one fact cube', async () => {
+      const oneFact = (filters?: Filter[]): SemanticQuery =>
+        ({ measures: ['Productivity.recordCount'], dimensions: ['Employees.name'], filters })
+      const everyone = (await executor.execute(allCubes, oneFact(), org1)).data.length
+      const engineers = (await executor.execute(allCubes, oneFact([inEngineering]), org1)).data.length
+
+      expect(engineers).toBeGreaterThan(0)
+      expect(engineers).toBeLessThan(everyone)
+    })
+  })
+
+  describe('bug 20: an or group across cubes in a query that merges two fact cubes', () => {
+    const merged: SemanticQuery = {
+      measures: ['Productivity.recordCount', 'TimeEntries.totalHours'],
+      dimensions: ['Employees.name']
+    }
+    const anyLines: Filter = { member: 'Productivity.linesOfCode', operator: 'gte', values: [0] }
+    const anyHappiness: Filter = { member: 'Productivity.happinessIndex', operator: 'gte', values: [0] }
+    const allocated: Filter = { member: 'TimeEntries.allocationType', operator: 'set', values: [] }
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+    const active: Filter = { member: 'Employees.isActive', operator: 'equals', values: [true] }
+    const org1 = testSecurityContexts.org1
+    let allCubes: Map<string, Cube>
+
+    beforeAll(async () => {
+      allCubes = await getTestCubes()
+    })
+
+    it('rejects a group on a fact cube and the shared cube, or on two fact cubes, at any depth', () => {
+      const refused: Array<[Filter, string[]]> = [
+        [{ or: [anyLines, nobody] }, ['Productivity.linesOfCode', 'Employees.name']],
+        [{ or: [anyLines, allocated] }, ['Productivity.linesOfCode', 'TimeEntries.allocationType']],
+        [{ and: [active, { or: [{ and: [anyLines, anyHappiness] }, nobody] }] }, ['Productivity.happinessIndex', 'Employees.name']]
+      ]
+      for (const [filter, members] of refused) {
+        const result = validateQueryAgainstCubes(allCubes, { ...merged, filters: [filter] })
+        expect(result.isValid, JSON.stringify(filter)).toBe(false)
+        for (const member of members) {
+          expect(result.errors.join(' '), JSON.stringify(filter)).toContain(`'${member}'`)
+        }
+        expect(result.errors.join(' '), JSON.stringify(filter)).not.toContain('Employees.isActive')
+      }
+    })
+
+    it('refuses to run the query instead of zeroing the other fact cube', async () => {
+      const filters: Filter[] = [{ or: [anyLines, nobody] }]
+
+      await expect(executor.execute(allCubes, { ...merged, filters }, org1)).rejects.toThrow('Employees.name')
+      await expect(executor.generateMultiCubeSQL(allCubes, { ...merged, filters }, org1)).rejects.toThrow('Employees.name')
+    })
+
+    it('still merges with an or group on one cube and an and group across cubes', async () => {
+      const everyone = (await executor.execute(allCubes, merged, org1)).data
+      const hours = (rows: Array<Record<string, unknown>>) =>
+        rows.reduce((total, row) => total + Number(row['TimeEntries.totalHours'] ?? 0), 0)
+      const accepted: Filter[][] = [
+        [{ or: [anyLines, anyHappiness] }],
+        [{ or: [active, { and: [active, nobody] }] }],
+        [{ and: [anyLines, allocated, { or: [active, nobody] }] }]
+      ]
+
+      for (const filters of accepted) {
+        const query = { ...merged, filters }
+        expect(validateQueryAgainstCubes(allCubes, query).errors, JSON.stringify(filters)).toEqual([])
+        expect(executor.analyzeQuery(allCubes, query, org1).querySummary.measureStrategy).toBe('multiFactMerge')
+      }
+      expect(hours((await executor.execute(allCubes, { ...merged, filters: accepted[0] }, org1)).data))
+        .toBe(hours(everyone))
+    })
+
+    it('keeps an OR with an empty fact selection and a shared predicate', async () => {
+      const empty: Filter = { member: 'Productivity.linesOfCode', operator: 'equals', values: [] }
+      const order: SemanticQuery['order'] = { 'Employees.name': 'asc' }
+      const expected = await executor.execute(allCubes, { ...merged, filters: [active], order }, org1)
+      const result = await executor.execute(allCubes, { ...merged, filters: [{ or: [empty, active] }], order }, org1)
+      expect(expected.data.length).toBeGreaterThan(0)
+      expect(result.data).toEqual(expected.data)
+
+      const otherEmpty: Filter = { member: 'TimeEntries.allocationType', operator: 'equals', values: [] }
+      const allFalse = { ...merged, filters: [{ or: [empty, otherEmpty] }] }
+      expect(validateQueryAgainstCubes(allCubes, allFalse).reasons).toContainEqual({
+        code: 'server.errors.multiFactOrGroupAcrossCubes',
+        members: ['Productivity.linesOfCode', 'TimeEntries.allocationType']
+      })
+    })
+  })
+
+  describe('bug 21: a measure filter in a query that counts a joined cube once per row', () => {
+    const gt = (member: string, value: number): Filter => ({ member, operator: 'gt', values: [value] })
+    const strategyOf = (query: SemanticQuery) =>
+      executor.analyzeQuery(cubes, query, testSecurityContexts.org1).querySummary.measureStrategy
+    const budgetAndSalary: SemanticQuery = {
+      measures: ['Departments.totalBudget', 'Employees.totalSalary'],
+      dimensions: ['Employees.id'],
+      order: { 'Employees.id': 'asc' }
+    }
+
+    it('accepts a nonnegative employee count on the existing keys plan', async () => {
+      const baseline = await run(budgetAndSalary)
+      const query = { ...budgetAndSalary, filters: [{ member: 'Employees.count', operator: 'gte' as const, values: [0] }] }
+      expect((await run(query)).data).toEqual(baseline.data)
+    })
+
+    it('answers the same query without the measure filter', async () => {
+      expect(strategyOf(budgetAndSalary)).toBe('keysDeduplication')
+      expect((await run(budgetAndSalary)).data.length).toBeGreaterThan(0)
+    })
+
+    it('applies a filter on a measure of the joined cube, which plans without keys deduplication', async () => {
+      const filtered = { ...budgetAndSalary, filters: [gt('Departments.totalBudget', 200000)] }
+      const { employees, departments } = await getTestSchema()
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const organisationId = testSecurityContexts.org1.organisationId
+      const staff: Array<{ id: number, departmentId: number | null, salary: number | null }> = await database.db
+        .select({ id: employees.id, departmentId: employees.departmentId, salary: employees.salary })
+        .from(employees)
+        .where(eq(employees.organisationId, organisationId))
+      const departmentRows: Array<{ id: number, budget: number | null }> = await database.db
+        .select({ id: departments.id, budget: departments.budget })
+        .from(departments)
+        .where(eq(departments.organisationId, organisationId))
+      closeDatabase()
+      const budgets = new Map(departmentRows.map(department => [Number(department.id), Number(department.budget)]))
+      const expected = staff
+        .map(employee => [Number(employee.id), budgets.get(Number(employee.departmentId)) ?? 0, Number(employee.salary)])
+        .filter(([, budget]) => budget > 200000)
+        .sort(([a], [b]) => a - b)
+
+      expect(strategyOf(filtered)).toBe('ctePreAggregateFallback')
+      const rows = (await run(filtered)).data
+      expect(expected.length).toBeGreaterThan(0)
+      expect(rows.map(row => [
+        Number(row['Employees.id']),
+        Number(row['Departments.totalBudget']),
+        Number(row['Employees.totalSalary'])
+      ])).toEqual(expected)
+    })
+  })
+
+  describe('bug 22: an or group across cubes that the plan cannot put in one WHERE', () => {
+    const salaryOrEngineering: Filter = {
+      or: [
+        { member: 'Employees.salary', operator: 'gt', values: [100000] },
+        { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
+      ]
+    }
+
+    it.each([
+      ['counts a joined cube once per row', 'Departments.totalBudget'],
+      ['pre-aggregates a joined cube', 'Departments.maxBudget']
+    ])('refuses it in a query that %s, with the reason of a refused query', async (_label, measure) => {
+      const query: SemanticQuery = { measures: [measure], filters: [salaryOrEngineering] }
+      const refused = {
+        name: 'QueryValidationError',
+        reasons: [{ code: 'server.errors.crossCubeOrFilterUnsupported', members: ['Employees.salary'], operator: 'gt' }]
+      }
+
+      await expect(run(query)).rejects.toMatchObject(refused)
+      await expect(dryRun(query)).rejects.toMatchObject(refused)
+    })
+  })
+
+  describe('bug 15: a date that normalises to zero', () => {
+    it('applies beforeDate for the first day of 1970', async () => {
+      const filter: Filter = { member: 'Employees.createdAt', operator: 'beforeDate', values: ['1970-01-01'] }
+      expect(await countOf(employeeCount([filter]), 'Employees.count')).toBe(0)
+    })
+  })
+
+  describe('bug 18: comparing a time member with a date', () => {
+    const created = (operator: FilterOperator, ...values: Array<string | Date>) =>
+      countOf(employeeCount([{ member: 'Employees.createdAt', operator, values }]), 'Employees.count')
+    const expectSplit = async (date: string | Date) => {
+      const after = await created('afterDate', '2022-06-15')
+      const before = await created('beforeDate', '2022-06-15')
+      expect(after).toBeGreaterThan(0)
+      expect(before).toBeGreaterThan(0)
+      expect(await created('gt', date)).toBe(after)
+      expect(await created('gte', date)).toBe(after)
+      expect(await created('lt', date)).toBe(before)
+      expect(await created('lte', date)).toBe(before)
+    }
+
+    it('applies gt, gte, lt and lte as afterDate and beforeDate apply the same date', async () => {
+      await expectSplit('2022-06-15')
+    })
+
+    it.skipIf(getTestDatabaseType() !== 'sqlite')('compares a Date object in the unit SQLite stores', async () => {
+      await expectSplit(new Date('2022-06-15T00:00:00Z'))
+    })
+
+    it('applies between and notBetween to two dates', async () => {
+      const after = await created('afterDate', '2022-06-15')
+      const before = await created('beforeDate', '2022-06-15')
+
+      expect(await created('between', '2022-06-15', '2100-01-01')).toBe(after)
+      expect(await created('notBetween', '2022-06-15', '2100-01-01')).toBe(before)
+    })
+  })
+
+  describe('bug 14: string operators with several values', () => {
+    const nameFilter = (operator: FilterOperator, values: string[]): Filter =>
+      ({ member: 'Employees.name', operator, values })
+    const nameCount = (filter: Filter) => countOf(employeeCount([filter]), 'Employees.count')
+    const regexPatterns: [string, string] = getTestDatabaseType() === 'sqlite' ? ['A*', 'J*'] : ['^A', '^J']
+
+    const matching: Array<[FilterOperator, [string, string]]> = [
+      ['contains', ['a', 'z']],
+      ['startsWith', ['a', 'j']],
+      ['endsWith', ['n', 'e']],
+      ['like', ['A%', 'J%']],
+      ['ilike', ['a%', 'j%']],
+      ['regex', regexPatterns]
+    ]
+    for (const [operator, [first, second]] of matching) {
+      it(`${operator} keeps a row that matches any of its values`, async () => {
+        const either = await nameCount({ or: [nameFilter(operator, [first]), nameFilter(operator, [second])] })
+        expect(await nameCount(nameFilter(operator, [first, second]))).toBe(either)
+        expect(await nameCount(nameFilter(operator, [second, first]))).toBe(either)
+      })
+    }
+
+    const excluding: Array<[FilterOperator, [string, string]]> = [
+      ['notContains', ['a', 'z']],
+      ['notStartsWith', ['a', 'j']],
+      ['notEndsWith', ['n', 'e']],
+      ['notLike', ['A%', 'J%']],
+      ['notRegex', regexPatterns]
+    ]
+    for (const [operator, [first, second]] of excluding) {
+      it(`${operator} drops a row that matches any of its values`, async () => {
+        const neither = await nameCount({ and: [nameFilter(operator, [first]), nameFilter(operator, [second])] })
+        expect(await nameCount(nameFilter(operator, [first, second]))).toBe(neither)
+        expect(await nameCount(nameFilter(operator, [second, first]))).toBe(neither)
+      })
+    }
   })
 })

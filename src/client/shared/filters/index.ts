@@ -38,6 +38,8 @@ export {
   // server-format transforms
   transformFiltersForServer,
   transformFiltersFromServer,
+  isFinishedFilter,
+  removeUnfinishedFilters,
   // cube validation
   validateFilterForCube
 } from './filterOperations.js'

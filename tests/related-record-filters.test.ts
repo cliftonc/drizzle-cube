@@ -371,12 +371,6 @@ describe('Filters on cubes used only for filtering', () => {
     ])).toBe(expected)
   })
 
-  it('should not require a related row when a filter on a filter-only cube has no values', async () => {
-    const allEmployees = await distinctValues('Employees.id')
-
-    expect(await measure('Employees.count', [{ member: 'EmployeeTeams.role', operator: 'in', values: [] }])).toBe(allEmployees.length)
-  })
-
   it('should keep only the rows of the joined cube that meet the filter when the join fans out', async () => {
     const memberships = (await testExecutor.executeQuery({ dimensions: ['EmployeeTeams.teamId', 'EmployeeTeams.employeeId'] })).data
     const employeeId = memberships[0]['EmployeeTeams.employeeId'] as number
@@ -408,50 +402,29 @@ describe('Filters on cubes used only for filtering', () => {
     expect(await measure('Employees.count', [noRole])).toBe(joined)
   })
 
-  it('should require a team for a filter on the team cube that has no values, as the inner join does', async () => {
-    const noTeamNames: Filter = { member: 'Teams.name', operator: 'in', values: [] }
-    const allEmployees = await distinctValues('Employees.id')
-
-    const joined = await measure('Employees.count', [{ or: [noTeamNames] }])
-    expect(joined).toBeLessThan(allEmployees.length)
-    expect(await measure('Employees.count', [noTeamNames])).toBe(joined)
-  })
-
-  it('should retain junction restrictions when a filter has no effective predicate', async () => {
-    const cubes = await staffSquadsAndDays()
-    const execute = (query: SemanticQuery) => new QueryExecutor(dbExecutor).execute(cubes, query, testSecurityContexts.org1)
-    const staffIds = async (filters: Filter[]) => (await execute({ dimensions: ['Staff.id'], filters, order: { 'Staff.id': 'asc' } })).data
-    const everyone = await staffIds([])
-
-    const filters: Filter[] = [
-      ...[[], [''], ['\x00']].map(values => ({ member: 'Squads.name', operator: 'in' as const, values })),
-      { member: 'Squads.name', operator: 'between', values: ['A', ''] }
-    ]
-    for (const filter of filters) {
-      const joined = await staffIds([{ or: [filter] }])
-      expect(joined.length).toBeGreaterThan(0)
-      expect(joined.length).toBeLessThan(everyone.length)
-      expect(await staffIds([filter])).toEqual(joined)
-    }
-  })
-
-  it('should generate the SQL of the row-level join for a filter on a filter-only cube that has no values or only dropped values', async () => {
+  it('should refuse an invalid filter on a filter-only cube before SQL generation or execution', async () => {
     const executor = new QueryExecutor(dbExecutor)
-    const sqlOf = (cubes: Map<string, Cube>, query: SemanticQuery) => executor.generateMultiCubeSQL(cubes, query, testSecurityContexts.org1)
-    const shared = await getTestCubes()
-    const staffCubes = await staffSquadsAndDays()
-    const queries: Array<[Map<string, Cube>, SemanticQuery, string]> = [
-      [shared, { measures: ['Employees.totalSalary'] }, 'EmployeeTeams.role'],
-      [shared, { measures: ['Employees.count'] }, 'Teams.name'],
-      [staffCubes, { dimensions: ['Staff.id'] }, 'Squads.name']
+    const cubes = await staffSquadsAndDays()
+    const context = testSecurityContexts.org1
+    const member = 'Squads.name'
+    const cases: Array<{ filter: Filter; code: string }> = [
+      { filter: { member, operator: 'in', values: [] }, code: 'filterValuesRequired' },
+      { filter: { member, operator: 'in', values: [''] }, code: 'filterValueNotComparable' },
+      { filter: { member, operator: 'in', values: ['\x00'] }, code: 'filterValueNotComparable' },
+      { filter: { member, operator: 'between', values: ['A', ''] }, code: 'filterValueNotComparable' }
     ]
 
-    for (const values of [[], [''], ['\x00']]) {
-      for (const [cubes, query, member] of queries) {
-        const noValues: Filter = { member, operator: 'in', values }
-        const joined = await sqlOf(cubes, { ...query, filters: [{ or: [noValues] }] })
-        expect(joined.sql).toMatch(/ join /i)
-        expect(await sqlOf(cubes, { ...query, filters: [noValues] })).toEqual(joined)
+    for (const { filter, code } of cases) {
+      for (const condition of [filter, { or: [filter] }]) {
+        const query: SemanticQuery = { dimensions: ['Staff.id'], filters: [condition] }
+        const refusal = {
+          reasons: expect.arrayContaining([expect.objectContaining({
+            code: `server.validation.query.${code}`,
+            members: [member]
+          })])
+        }
+        await expect(executor.execute(cubes, query, context)).rejects.toMatchObject(refusal)
+        await expect(executor.generateMultiCubeSQL(cubes, query, context)).rejects.toMatchObject(refusal)
       }
     }
   })

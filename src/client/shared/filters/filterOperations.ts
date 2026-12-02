@@ -9,6 +9,7 @@
 
 import type { CubeQuery, Filter, SimpleFilter, GroupFilter, CubeMeta } from '../../types.js'
 import { transformFilterFromServer } from '../queryTransforms.js'
+import { FILTER_OPERATORS } from './operators.js'
 
 // ============================================================================
 // Filter type guards
@@ -297,6 +298,82 @@ export function transformFiltersForServer(filters: Filter[]): any[] {
   }
 
   return filters.map(transformFilter)
+}
+
+function hasOperand(value: unknown): boolean {
+  return value !== null && value !== undefined && value !== ''
+}
+
+/**
+ * Whether the user has filled in a simple filter far enough to send it. A
+ * filter that needs values and has none yet, or a between / notBetween
+ * without both bounds, is still a draft, and the server would reject it.
+ */
+export function isFinishedFilter(filter: SimpleFilter): boolean {
+  if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return true
+  if (filter.operator === 'inDateRange' && filter.dateRange) return true
+  const usableValues = (filter.values ?? []).filter(hasOperand)
+  const needed = filter.operator === 'between' || filter.operator === 'notBetween' ? 2 : 1
+  return usableValues.length >= needed
+}
+
+// The editor keeps loaded filter leaves by reference. A new blank filter
+// can have the same values as a stored empty selection.
+const loadedEmptySelections = new WeakMap<SimpleFilter, SimpleFilter>()
+
+export function restoreStoredFilters(filters: Filter[], source: 'portlet' | 'savedFunnel' = 'portlet'): Filter[] {
+  return removeUnfinishedFilters(filters, source === 'savedFunnel' ? 'funnelEditor' : 'portletEditor')
+}
+
+/**
+ * Remove the filters a user has not finished filling in, inside groups too,
+ * along with the groups this leaves empty. The server rejects an unfinished
+ * filter, so a draft must not reach it.
+ */
+export function removeUnfinishedFilters(
+  filters: Filter[],
+  source: 'draft' | 'portlet' | 'savedFunnel' | 'portletEditor' | 'funnelEditor' | 'funnelSave' = 'draft'
+): Filter[] {
+  const loadingEditor = source === 'portletEditor' || source === 'funnelEditor'
+  return filters.flatMap((filter): Filter[] => {
+    if (isSimpleFilter(filter)) {
+      if (FILTER_OPERATORS[filter.operator]?.requiresValues === false) return [filter]
+      // Saved funnels skipped a missing first operand or an empty string before building the predicate.
+      // A null first operand went through the equality builder along with the rest of the list.
+      const skippedByFunnel = filter.dateRange === undefined &&
+        (filter.values?.[0] === undefined || filter.values[0] === '')
+      if (source === 'savedFunnel' && skippedByFunnel) return []
+      if (source === 'funnelEditor' && skippedByFunnel) return [{ ...filter, values: [] }]
+      if (!isFinishedFilter(filter)) {
+        if (filter.operator !== 'equals') return loadingEditor ? [filter] : []
+        if (source === 'draft' || source === 'funnelSave') {
+          const stored = loadedEmptySelections.get(filter)
+          if (!stored) return []
+          // A stored funnel [] is a legacy draft. Keep the original operand so
+          // the dashboard can distinguish a saved selection that matches nobody.
+          return [source === 'funnelSave' ? stored : filter]
+        }
+        const emptySelection = { ...filter, values: [] }
+        if (loadingEditor) loadedEmptySelections.set(emptySelection, filter)
+        return [emptySelection]
+      }
+      const values = filter.values?.filter(hasOperand)
+      return values && values.length !== filter.values.length ? [{ ...filter, values }] : [filter]
+    }
+    if (isGroupFilter(filter)) {
+      const finished = removeUnfinishedFilters(filter.filters, source)
+      return finished.length ? [{ ...filter, filters: finished }] : []
+    }
+    // Portlets can store the server representation directly.
+    for (const key of ['and', 'or'] as const) {
+      const group = filter as Partial<Record<typeof key, Filter[]>>
+      if (Array.isArray(group[key])) {
+        const finished = removeUnfinishedFilters(group[key], source)
+        return finished.length ? [{ ...group, [key]: finished } as unknown as Filter] : []
+      }
+    }
+    return [filter]
+  })
 }
 
 /**

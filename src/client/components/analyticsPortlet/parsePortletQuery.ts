@@ -28,6 +28,7 @@ import {
   applyUniversalTimeFilters,
   getTimeDimensionUniversalFilters
 } from '../../utils/filterUtils.js'
+import { removeUnfinishedFilters } from '../../shared/filters/filterOperations.js'
 import { applyAutoGranularity } from '../../utils/autoGranularity.js'
 
 export interface ParsedPortletQuery {
@@ -145,6 +146,18 @@ function applyUniversalTimeToFunnel(
   modifiedFunnel.funnel.steps[0] = step0
 }
 
+// A saved empty equals is an explicit empty selection in the query API.
+function storedFilters(filters: Filter[] | undefined) {
+  return filters && removeUnfinishedFilters(filters, 'portlet')
+}
+
+function storedStepFilter(filter: Filter | Filter[] | undefined, source: 'portlet' | 'savedFunnel' = 'portlet') {
+  if (!filter) return undefined
+  const finished = removeUnfinishedFilters(Array.isArray(filter) ? filter : [filter], source)
+  if (!finished.length) return undefined
+  return Array.isArray(filter) ? finished : finished[0]
+}
+
 /**
  * Apply dashboard filters to a ServerFunnelQuery, returning a new (cloned) funnel.
  */
@@ -155,7 +168,9 @@ function applyFiltersToFunnel(
   dashboardFilterMapping: DashboardFilterMapping | undefined
 ): ServerFunnelQuery {
   // Clone the funnel query to avoid mutating the original
-  const modifiedFunnel = { ...funnelQuery, funnel: { ...funnelQuery.funnel, steps: [...funnelQuery.funnel.steps] } }
+  const modifiedFunnel = { ...funnelQuery, funnel: { ...funnelQuery.funnel, steps: funnelQuery.funnel.steps.map(step => ({
+    ...step, filter: storedStepFilter(step.filter as Filter | Filter[] | undefined, 'savedFunnel')
+  })) } }
 
   // Regular filters → merge into step 0's filter
   if (applicableFilters.length > 0 && modifiedFunnel.funnel.steps.length > 0) {
@@ -196,13 +211,18 @@ export function parsePortletQuery(params: ParsePortletQueryParams): ParsedPortle
     // ServerRetentionQuery format { retention: {...} }
     // Retention queries don't have dashboard filter merging yet (could be added later)
     if (isServerRetentionQuery(parsed)) {
-      return { ...EMPTY_RESULT, serverRetentionQuery: parsed as ServerRetentionQuery }
+      return { ...EMPTY_RESULT, serverRetentionQuery: { ...parsed, retention: {
+        ...parsed.retention, cohortFilters: storedStepFilter(parsed.retention.cohortFilters),
+        activityFilters: storedStepFilter(parsed.retention.activityFilters)
+      } } }
     }
 
     // ServerFlowQuery format { flow: {...} }
     // Flow queries don't have dashboard filter merging yet (could be added later)
     if (isServerFlowQuery(parsed)) {
-      return { ...EMPTY_RESULT, serverFlowQuery: parsed as ServerFlowQuery }
+      return { ...EMPTY_RESULT, serverFlowQuery: { ...parsed, flow: {
+        ...parsed.flow, startingStep: { ...parsed.flow.startingStep, filter: storedStepFilter(parsed.flow.startingStep?.filter) }
+      } } }
     }
 
     // ServerFunnelQuery format { funnel: {...} }
@@ -222,7 +242,7 @@ export function parsePortletQuery(params: ParsePortletQueryParams): ParsedPortle
         ...parsed,
         queries: parsed.queries.map(q => withGranularity({
           ...q,
-          filters: mergeDashboardAndPortletFilters(applicableFilters, q.filters),
+          filters: mergeDashboardAndPortletFilters(applicableFilters, storedFilters(q.filters)),
           timeDimensions: applyUniversalTimeFilters(dashboardFilters, dashboardFilterMapping, q.timeDimensions)
         }))
       }
@@ -230,7 +250,7 @@ export function parsePortletQuery(params: ParsePortletQueryParams): ParsedPortle
     }
 
     // Single query: existing behavior
-    const mergedFilters = mergeDashboardAndPortletFilters(applicableFilters, parsed.filters)
+    const mergedFilters = mergeDashboardAndPortletFilters(applicableFilters, storedFilters(parsed.filters))
     const mergedTimeDimensions = applyUniversalTimeFilters(
       dashboardFilters,
       dashboardFilterMapping,

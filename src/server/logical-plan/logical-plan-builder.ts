@@ -18,7 +18,6 @@ import type { QueryAnalysis, PreAggregationAnalysis, PrimaryCubeAnalysis, JoinPa
 import type { SemanticQuery } from '../types/query.js'
 import type { LogicalPlanner } from './logical-planner.js'
 import { hasPostAggregationWindows } from '../measure-classification.js'
-import { resolveCubeReference } from '../cube-utils.js'
 import { t } from '../../i18n/runtime.js'
 import {
   buildMeasureRefs,
@@ -39,9 +38,27 @@ import type {
   OrderByRef,
   JoinRef,
   LogicalSchema,
-  ColumnRef
+  ColumnRef,
+  PlannedJoin
 } from './types.js'
+import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-merge.js'
+import { refusal } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
+import { measuredCubes } from './planner-utils.js'
+
+/** The joins that lead from the primary cube to a cube in a join plan, in order. */
+function routeTo(joins: PlannedJoin[], cubeName: string): PlannedJoin[] {
+  const join = joins.find(candidate => candidate.target.name === cubeName)
+  return join ? [...routeTo(joins, join.sourceCubeName), join] : []
+}
+
+/** True when two routes use the same join definitions in the same direction. */
+function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
+  return route.length === other.length && route.every((join, index) =>
+    join.joinDef === other[index].joinDef && join.reversed === other[index].reversed &&
+    join.sourceCubeName === other[index].sourceCubeName && join.target.name === other[index].target.name
+  )
+}
 
 export interface LogicalPlanWithAnalysis {
   plan: QueryNode
@@ -85,8 +102,24 @@ export class LogicalPlanBuilder {
     query: SemanticQuery,
     ctx: QueryContext
   ): LogicalPlanWithAnalysis {
+    const unappliedFilter = multiFactFilterDiagnostic(query, cubes)
+    if (unappliedFilter) {
+      throw refusal(unappliedFilter)
+    }
+
     const split = splitExistenceFilters(cubes, query, ctx)
-    return (split && this.planWithExistenceJoins(cubes, query, ctx, split)) ?? this.planRowLevel(cubes, query, ctx)
+    if (!split) {
+      return this.planRowLevel(cubes, query, ctx)
+    }
+    // A measured cube's own route to a filter-only cube applies only where that cube becomes an
+    // existence check; otherwise the plan uses the routes it would use without that preference.
+    const measured = Array.from(measuredCubes(query))
+    const routeTargets = new Set(Array.from(split.filtersByCube.keys()).filter(target => measured.some(name =>
+      Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
+    )))
+    return (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets) : null) ??
+      this.planWithExistenceJoins(cubes, query, ctx, split, new Set()) ??
+      this.planRowLevel(cubes, query, ctx)
   }
 
   /**
@@ -138,13 +171,15 @@ export class LogicalPlanBuilder {
    * @param requestedQuery - Query as the caller sent it
    * @param ctx - Query context
    * @param split - Filters on filter-only cubes taken out of the query
+   * @param existenceCubes - Filter-only cubes a measured cube may reach by its own preferred route
    * @returns The plan and its decision trace, or null when the query names no used cube, the row-level plan starts from another cube, a filter-only cube is unreachable, needs a row-level join or would lose a restriction of a row-level pre-aggregation, or the plan reads a pre-aggregated, keys-deduplicated or multi-fact source
    */
   private planWithExistenceJoins(
     cubes: Map<string, Cube>,
     requestedQuery: SemanticQuery,
     ctx: QueryContext,
-    split: ExistenceSplit
+    split: ExistenceSplit,
+    existenceCubes: Set<string>
   ): LogicalPlanWithAnalysis | null {
     const usedCubes = Array.from(this.queryPlanner.analyzeCubeUsage(split.query))
     if (usedCubes.length === 0) {
@@ -163,27 +198,50 @@ export class LogicalPlanBuilder {
     if (rowLevelPrimary.selectedCube !== primaryCubeName) {
       return null
     }
-    const joinPaths = cubeNames
+    const analyzeJoinPaths = (routeCubes: Set<string>) => cubeNames
       .filter(name => name !== primaryCubeName)
-      .map(targetCube => this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, requestedQuery))
+      .map(targetCube => this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, requestedQuery, routeCubes))
+    const joinPaths = analyzeJoinPaths(existenceCubes)
     if (joinPaths.some(path => !path.pathFound)) {
       return null
     }
 
-    const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
-    const preAggregate = () => this.queryPlanner.buildPreAggregationCTEs(
-      cubes, primaryCube, plannedJoins, requestedQuery, ctx
+    const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery, existenceCubes)
+    const legacyJoins = existenceCubes.size > 0
+      ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
+      : plannedJoins
+    // A measured cube's own route to a filter-only cube applies only when every cube whose route
+    // changes is such a target. Every other cube, including cubes that measures read, keeps its
+    // route, so nothing row-level hangs below a moved target and it becomes an existence check.
+    let moved: string[] = []
+    if (existenceCubes.size > 0) {
+      const routedCubes = new Set([...cubeNames, ...split.usedCubes])
+      moved = Array.from(routedCubes).filter(name => !sameRoute(routeTo(plannedJoins, name), routeTo(legacyJoins, name)))
+      const measured = measuredCubes(requestedQuery)
+      const followsMeasuredRoute = (name: string) => existenceCubes.has(name) && routeTo(plannedJoins, name).some(join =>
+        !join.reversed && measured.has(join.sourceCubeName) && (join.joinDef.preferredFor?.includes(name) ?? false)
+      )
+      if (moved.length === 0 || !moved.every(followsMeasuredRoute)) {
+        return null
+      }
+    }
+    const preAggregate = (joins: PlannedJoin[]) => this.queryPlanner.buildPreAggregationCTEs(
+      cubes, primaryCube, joins, requestedQuery, ctx
     ) ?? []
     const multiplying = plannedJoins.some(multipliesRows)
-    const rowLevelPreAggregations = multiplying ? preAggregate() : []
-    const detached = detachExistenceJoins(primaryCube, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations, ctx)
+    const rowLevelPreAggregations = multiplying ? preAggregate(plannedJoins) : []
+    const detached = detachExistenceJoins(primaryCube, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations, ctx, moved)
     if (!detached) {
+      if (existenceCubes.size > 0) return null
       return this.assemblePlan(cubes, requestedQuery, ctx, {
         cubeNames, primaryCubeSelection: rowLevelPrimary, primaryCube, joinPaths, joinCubes: plannedJoins
       })
     }
+    const detachedJoins = listExistenceJoins(detached.existenceJoins)
+    if (moved.some(name => !detachedJoins.some(join => join.cube.name === name))) return null
     const existenceJoins = followPreAggregations(
-      cubes, plannedJoins, detached.existenceJoins, multiplying ? rowLevelPreAggregations : preAggregate()
+      cubes, legacyJoins, detached.existenceJoins,
+      multiplying && plannedJoins === legacyJoins ? rowLevelPreAggregations : preAggregate(legacyJoins)
     )
     if (!existenceJoins) return null
 
@@ -454,50 +512,11 @@ export class LogicalPlanBuilder {
     cubes: Map<string, Cube>,
     ctx: QueryContext
   ): MultiFactMerge | null {
-    if (!query.measures || query.measures.length < 2) {
+    const merge = detectMultiFactMerge(query, cubes)
+    if (!merge) {
       return null
     }
-
-    const measureCubes = new Set<string>()
-    for (const measure of query.measures) {
-      const [cubeName] = measure.split('.')
-      if (cubeName) measureCubes.add(cubeName)
-    }
-    if (measureCubes.size < 2) {
-      return null
-    }
-
-    const sharedDimensionCubeNames = new Set<string>()
-    for (const dimension of query.dimensions ?? []) {
-      const [cubeName] = dimension.split('.')
-      if (cubeName) sharedDimensionCubeNames.add(cubeName)
-    }
-    for (const timeDimension of query.timeDimensions ?? []) {
-      const [cubeName] = timeDimension.dimension.split('.')
-      if (cubeName) sharedDimensionCubeNames.add(cubeName)
-    }
-
-    if (sharedDimensionCubeNames.size !== 1) {
-      return null
-    }
-
-    const sharedDimensionCubeName = Array.from(sharedDimensionCubeNames)[0]
-    if (measureCubes.has(sharedDimensionCubeName)) {
-      return null
-    }
-
-    const sharedDimensionCube = cubes.get(sharedDimensionCubeName)
-    if (!sharedDimensionCube) {
-      return null
-    }
-
-    const measureCubeNames = Array.from(measureCubes)
-    const hasDirectSharedJoin = measureCubeNames.every(cubeName =>
-      this.hasDirectJoinToSharedDimension(cubes.get(cubeName), sharedDimensionCubeName, cubes)
-    )
-    if (!hasDirectSharedJoin) {
-      return null
-    }
+    const { measureCubeNames, sharedDimensionCubeName } = merge
 
     const sharedDimensions = buildDimensionRefs(query, cubes)
     const sharedTimeDimensions = buildTimeDimensionRefs(query, cubes)
@@ -539,29 +558,6 @@ export class LogicalPlanBuilder {
       sharedDimensions,
       mergeStrategy: 'fullJoin'
     }
-  }
-
-  private hasDirectJoinToSharedDimension(
-    cube: Cube | undefined,
-    sharedDimensionCubeName: string,
-    cubes: Map<string, Cube>
-  ): boolean {
-    if (!cube?.joins) {
-      return false
-    }
-
-    for (const [, joinDef] of Object.entries(cube.joins)) {
-      const targetCube = resolveCubeReference(joinDef.targetCube, cubes)
-      if (!targetCube || targetCube.name !== sharedDimensionCubeName) {
-        continue
-      }
-
-      if (joinDef.relationship === 'belongsTo' || joinDef.relationship === 'hasOne') {
-        return true
-      }
-    }
-
-    return false
   }
 
   private buildGroupQueryNode(

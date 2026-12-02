@@ -585,6 +585,30 @@ describe('Server-Side Retention Queries', () => {
       expect(Array.isArray(result.data)).toBe(true)
     })
 
+    it('should apply cohort and activity filters given as groups in the analysis UI format', async () => {
+      const cubes = new Map<string, Cube>()
+      cubes.set('Events', eventsCube)
+      const noEvents = { member: 'Events.linesOfCode', operator: 'gt' as const, values: [100000000] }
+      const retention = (filters: object): SemanticQuery => ({
+        retention: {
+          timeDimension: 'Events.timestamp',
+          bindingKey: 'Events.userId',
+          dateRange: defaultDateRange,
+          granularity: 'month',
+          periods: 3,
+          retentionType: 'classic',
+          ...filters
+        }
+      })
+      const rows = async (filters: object) =>
+        (await executor.execute(cubes, retention(filters), testSecurityContexts.org1)).data
+
+      expect((await rows({})).length).toBeGreaterThan(0)
+      expect(await rows({ cohortFilters: { type: 'and', filters: [noEvents] } })).toEqual([])
+      expect(await rows({ activityFilters: { type: 'or', filters: [noEvents] } }))
+        .toEqual(await rows({ activityFilters: { or: [noEvents] } }))
+    })
+
     it('should verify retention metrics are valid', async () => {
       const cubes = new Map<string, Cube>()
       cubes.set('Events', eventsCube)

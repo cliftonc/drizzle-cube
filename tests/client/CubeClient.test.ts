@@ -107,12 +107,28 @@ describe('CubeClient', () => {
         client.load({ measures: ['Users.count'] })
       ).rejects.toThrow('Cube query failed: 500')
     })
+
+    it('should carry the reasons of a refused query on the error', async () => {
+      const reasons = [
+        { code: 'server.validation.query.filterValuesRequired', members: ['Users.name'], operator: 'equals' }
+      ]
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        text: () => Promise.resolve(JSON.stringify({ error: 'Query validation failed', status: 400, reasons }))
+      })
+
+      await expect(
+        client.load({ measures: ['Users.count'], filters: [{ member: 'Users.name', operator: 'equals', values: [] }] })
+      ).rejects.toMatchObject({ name: 'CubeQueryError', status: 400, reasons })
+    })
   })
 
   describe('batchLoad method', () => {
     const issues = [
       { source: 'dimension', member: 'Users.removed', message: "Dimension 'Users.removed' not found" }
     ]
+    const reasons = [{ code: 'server.validation.query.dimensionNotFound', members: ['Users.removed'] }]
 
     function mockBatchResponse() {
       mockFetch.mockResolvedValueOnce({
@@ -124,6 +140,7 @@ describe('CubeClient', () => {
               success: false,
               error: "Dimension 'Users.removed' not found",
               issues,
+              reasons,
               query: { dimensions: ['Users.removed'] }
             }
           ]
@@ -152,6 +169,24 @@ describe('CubeClient', () => {
 
       await expect(failed).rejects.toMatchObject({ name: 'CubeQueryError', status: 400, issues })
       await expect(succeeded.then(result => result.rawData())).resolves.toEqual([{ 'Users.count': 5 }])
+    })
+
+    it('should keep the reasons of a refused query', async () => {
+      mockBatchResponse()
+
+      const [, failed] = await client.batchLoad([{ measures: ['Users.count'] }, { dimensions: ['Users.removed'] }])
+
+      expect(failed).toMatchObject({ reasons })
+    })
+
+    it('should reject a batched query with the reasons of its refused result', async () => {
+      mockBatchResponse()
+      const coordinator = new BatchCoordinator(queries => client.batchLoad(queries), 0)
+
+      coordinator.register({ measures: ['Users.count'] }).catch(() => undefined)
+      const failed = coordinator.register({ dimensions: ['Users.removed'] })
+
+      await expect(failed).rejects.toMatchObject({ name: 'CubeQueryError', reasons })
     })
   })
 

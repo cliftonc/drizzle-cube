@@ -500,6 +500,7 @@ export class MeasureBuilder {
       case 'count':
         return count(baseExpr)
       case 'countDistinct':
+      case 'countDistinctApprox':
         return countDistinct(baseExpr)
       case 'sum':
         return sum(baseExpr)

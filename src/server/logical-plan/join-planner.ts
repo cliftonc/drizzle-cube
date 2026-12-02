@@ -17,6 +17,7 @@ import {
   reverseRelationship
 } from '../cube-utils.js'
 import { t } from '../../i18n/runtime.js'
+import { refusal } from '../validation-diagnostic.js'
 import { ResolverCache, analyzeCubeUsage } from './planner-utils.js'
 import type { PlannedJoin } from './types.js'
 
@@ -36,7 +37,8 @@ export class JoinPlanner {
     primaryCube: Cube,
     cubeNames: string[],
     _ctx: unknown,
-    query: SemanticQuery
+    query: SemanticQuery,
+    existenceCubes: Set<string> = new Set()
   ): PlannedJoin[] {
     const resolver = this.resolverCache.get(cubes)
     const joinCubes: PlannedJoin[] = []
@@ -93,10 +95,12 @@ export class JoinPlanner {
         primaryCube.name,
         cubeName,
         preferredPathCubes,
-        effectiveProcessed
+        effectiveProcessed,
+        cubesWithMeasures,
+        existenceCubes
       )
       if (!joinPath || joinPath.length === 0) {
-        throw new Error(t('server.errors.noJoinPath', { fromCube: primaryCube.name, toCube: cubeName }))
+        throw refusal({ key: 'server.errors.noJoinPath', params: { fromCube: primaryCube.name, toCube: cubeName } })
       }
 
       // Add all cubes in the join path

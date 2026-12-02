@@ -322,6 +322,16 @@ export class SQLiteAdapter extends BaseDatabaseAdapter {
     return true
   }
 
+  /**
+   * SQLite compares a text parameter with a number member as text unless the
+   * member is a column with numeric affinity, so a number member defined by an
+   * SQL expression never equals '3' and sorts below '1'. A numeric string is
+   * bound as a number instead (see `exactNumber`).
+   */
+  numberFilterValue(value: unknown): unknown {
+    return this.exactNumber(value)
+  }
+
   // ============================================
   // Statistical & Window Function Methods
   // ============================================

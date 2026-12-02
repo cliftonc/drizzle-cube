@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
+import { removeUnfinishedFilters } from '../../src/client/shared/filters/filterOperations'
 import {
   getApplicableDashboardFilters,
   mergeDashboardAndPortletFilters,
@@ -73,6 +74,71 @@ describe('filterUtils', () => {
 
       expect(result).toHaveLength(1)
       expect(result[0]).toMatchObject({ member: 'Sales.category' })
+    })
+
+    it('should keep only the finished filters of a group', () => {
+      const group: Filter = { type: 'and', filters: [
+        createSimpleFilter('Sales.category', ['A']),
+        createSimpleFilter('Sales.region', ['']),
+        { type: 'or', filters: [createSimpleFilter('Sales.owner', [])] }
+      ] }
+      const dashboardFilters: DashboardFilter[] = [{ id: 'filter-1', label: 'Filter 1', filter: group }]
+
+      expect(getApplicableDashboardFilters(dashboardFilters, ['filter-1'])).toEqual([
+        { type: 'and', filters: [createSimpleFilter('Sales.category', ['A'])] }
+      ])
+    })
+
+    it('should keep filters whose value is zero or false', () => {
+      const dashboardFilters: DashboardFilter[] = [
+        { id: 'filter-1', label: 'Filter 1', filter: { member: 'Sales.amount', operator: 'gt', values: [0] } },
+        { id: 'filter-2', label: 'Filter 2', filter: { member: 'Sales.isPaid', operator: 'equals', values: [false] } }
+      ]
+
+      expect(getApplicableDashboardFilters(dashboardFilters, ['filter-1', 'filter-2'])).toHaveLength(2)
+    })
+
+    it('should exclude filters whose values are blank, null or too few for the operator', () => {
+      const dashboardFilters: DashboardFilter[] = [
+        createDashboardFilter('filter-1', 'Sales.category', ['A']),
+        createDashboardFilter('filter-2', 'Sales.region', ['']),
+        { id: 'filter-3', label: 'Filter 3', filter: { member: 'Sales.owner', operator: 'equals', values: [null] } },
+        { id: 'filter-4', label: 'Filter 4', filter: { member: 'Sales.amount', operator: 'between', values: [5] } }
+      ]
+      const result = getApplicableDashboardFilters(dashboardFilters, ['filter-1', 'filter-2', 'filter-3', 'filter-4'])
+
+      expect(result).toEqual([{ member: 'Sales.category', operator: 'equals', values: ['A'] }])
+    })
+
+    it('should leave out a filter with nothing selected, for any operator, inside a group too', () => {
+      const nothingSelected: SimpleFilter[] = [
+        { member: 'Sales.category', operator: 'equals', values: [] },
+        { member: 'Sales.name', operator: 'contains', values: [] },
+        { member: 'Sales.date', operator: 'afterDate', values: [] }
+      ]
+      const dashboardFilters: DashboardFilter[] = [
+        ...nothingSelected.map((filter, index) => ({ id: `filter-${index}`, label: `Filter ${index}`, filter })),
+        { id: 'group', label: 'Group', filter: { type: 'or', filters: nothingSelected } }
+      ]
+
+      expect(getApplicableDashboardFilters(dashboardFilters, dashboardFilters.map(df => df.id))).toEqual([])
+    })
+
+    it('should pass on a filter in a shape it does not recognise', () => {
+      const serverGroup = { or: [createSimpleFilter('Sales.category', ['A']), createSimpleFilter('Sales.region', ['B'])] } as unknown as Filter
+      const dashboardFilters: DashboardFilter[] = [{ id: 'filter-1', label: 'Filter 1', filter: serverGroup }]
+
+      expect(getApplicableDashboardFilters(dashboardFilters, ['filter-1'])).toEqual([serverGroup])
+    })
+
+    it('should keep a filter whose operator takes no values, whatever its values hold', () => {
+      const dashboardFilters: DashboardFilter[] = [
+        { id: 'filter-1', label: 'Filter 1', filter: { member: 'Sales.discount', operator: 'set', values: [null] } },
+        { id: 'filter-2', label: 'Filter 2', filter: { member: 'Sales.discount', operator: 'notSet', values: ['x'] } }
+      ]
+
+      expect(getApplicableDashboardFilters(dashboardFilters, ['filter-1', 'filter-2']))
+        .toEqual(dashboardFilters.map(df => df.filter))
     })
 
     it('should include filters with set/notSet operators even without values', () => {
@@ -675,5 +741,13 @@ describe('filterUtils', () => {
         expect(getUnreachableUniversalTimeFilters('not json', [universal], ['date'])).toEqual([])
       })
     })
+  })
+})
+
+describe('cleaning filter operands', () => {
+  it('keeps usable operands and leaves extra bounds for validation', () => {
+    const make = (operator: 'in' | 'gt', values: unknown[]) => ({ member: 'Employees.id', operator, values })
+    const filters = [make('in', ['', null, undefined, 0, 'Anna']), make('gt', [1, '', 2]), make('in', ['', null])]
+    expect(removeUnfinishedFilters(filters)).toEqual([make('in', [0, 'Anna']), make('gt', [1, 2])])
   })
 })

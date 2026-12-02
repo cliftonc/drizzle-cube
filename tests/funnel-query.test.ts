@@ -621,6 +621,14 @@ describe('Server-Side Funnel Queries', () => {
       // Should fail validation because no join path exists
       expect(result.isValid).toBe(false)
       expect(result.errors.some(e => e.includes('no join path was found'))).toBe(true)
+
+      const usersActive = { member: 'Users.active', operator: 'equals' as const, values: [true] }
+      const groups = [{ and: [usersActive] }, { or: [{ and: [usersActive] }] }, { type: 'and', filters: [usersActive] }]
+      for (const group of groups) {
+        const steps = [{ name: 'Step 1', filter: group as FunnelQueryConfig['steps'][number]['filter'] }, { name: 'Step 2' }]
+        const grouped = builder.validateConfig({ ...config, steps }, cubes)
+        expect(grouped.errors.some(e => e.includes('no join path was found')), JSON.stringify(group)).toBe(true)
+      }
     })
 
     it('should accept cross-cube filter with valid join path', async () => {

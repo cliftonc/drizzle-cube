@@ -5,7 +5,7 @@
  * - arrayOverlaps: field contains ANY of specified values (&&)
  * - arrayContained: field values are all within specified values (<@)
  *
- * These operators only work with PostgreSQL. For MySQL/SQLite, they silently return null (no-op).
+ * These operators only work with PostgreSQL. On other engines a query that uses them is rejected.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
@@ -39,7 +39,7 @@ describe('Array Operators (PostgreSQL-only)', () => {
   describe('arrayContains operator', () => {
     it('should filter employees whose tags contain ALL specified values', async () => {
       if (dbType !== 'postgres') {
-        // Skip for non-PostgreSQL databases - filter should be ignored (no-op)
+        // Non-PostgreSQL databases - the query is rejected
         const query = TestQueryBuilder.create()
           .measures(['Employees.count'])
           .filters([{
@@ -49,8 +49,7 @@ describe('Array Operators (PostgreSQL-only)', () => {
           }])
           .build()
 
-        const result = await testExecutor.executeQuery(query)
-        expect(result.data).toBeDefined()
+        await expect(testExecutor.executeQuery(query)).rejects.toThrow(/array/)
         return
       }
 
@@ -123,8 +122,7 @@ describe('Array Operators (PostgreSQL-only)', () => {
           }])
           .build()
 
-        const result = await testExecutor.executeQuery(query)
-        expect(result.data).toBeDefined()
+        await expect(testExecutor.executeQuery(query)).rejects.toThrow(/array/)
         return
       }
 
@@ -194,8 +192,7 @@ describe('Array Operators (PostgreSQL-only)', () => {
           }])
           .build()
 
-        const result = await testExecutor.executeQuery(query)
-        expect(result.data).toBeDefined()
+        await expect(testExecutor.executeQuery(query)).rejects.toThrow(/array/)
         return
       }
 
@@ -225,8 +222,7 @@ describe('Array Operators (PostgreSQL-only)', () => {
   })
 
   describe('edge cases', () => {
-    it('should handle empty array values gracefully', async () => {
-      // Empty values should result in no filter being applied (returns null)
+    it('should reject empty array values', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([{
@@ -236,9 +232,7 @@ describe('Array Operators (PostgreSQL-only)', () => {
         }])
         .build()
 
-      const result = await testExecutor.executeQuery(query)
-      expect(result.data).toBeDefined()
-      // With empty filter values, the filter should be skipped
+      await expect(testExecutor.executeQuery(query)).rejects.toThrow('Employees.tags')
     })
 
     it('should work with other filters combined', async () => {
@@ -320,10 +314,7 @@ describe('Array Operators (PostgreSQL-only)', () => {
   })
 
   describe('non-PostgreSQL behavior', () => {
-    it('should silently skip array operators on non-PostgreSQL databases', async () => {
-      // This test validates that array operators don't cause errors on MySQL/SQLite
-      // The filter should be silently ignored (return null from buildFilterCondition)
-
+    it('should reject array operators on non-PostgreSQL databases', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .filters([{
@@ -333,16 +324,15 @@ describe('Array Operators (PostgreSQL-only)', () => {
         }])
         .build()
 
+      if (dbType !== 'postgres') {
+        await expect(testExecutor.executeQuery(query)).rejects.toThrow('arrayContains')
+        return
+      }
+
       const result = await testExecutor.executeQuery(query)
 
       expect(result.data).toBeDefined()
       expect(result.data.length).toBeGreaterThan(0)
-
-      if (dbType !== 'postgres') {
-        // On non-PostgreSQL, the filter is skipped, so we get all employees
-        // This is the expected "silent no-op" behavior
-        expect(result.data[0]?.['Employees.count']).toBeGreaterThan(0)
-      }
     })
   })
 })

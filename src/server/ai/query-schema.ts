@@ -44,12 +44,12 @@ export const QUERY_PARAMS_SCHEMA = {
             'arrayContains', 'arrayOverlaps', 'arrayContained'
           ]
         },
-        values: { type: 'array', items: { type: ['string', 'number', 'boolean'] }, description: 'Filter values. Omit for set/notSet/isEmpty/isNotEmpty. inDateRange accepts ONLY a flat two-date array (strings or finite numeric timestamps): ["2024-01-01", "2024-03-31"], or a one-item array holding one relative expression or one date (that whole day): ["last 3 months"], ["2024-01-15"]. Never nest the two-date array.' },
+        values: { type: 'array', items: { type: ['string', 'number', 'boolean'] }, description: 'Filter values. Omit for set/notSet/isEmpty/isNotEmpty, and for inDateRange when dateRange is given. Every other operator needs at least one value, never null or an empty string; between/notBetween take exactly two, and gt/gte/lt/lte/beforeDate/afterDate exactly one. Several values on contains/startsWith/endsWith/like/ilike/regex match any of them, and on their not- forms none of them. arrayContains/arrayOverlaps/arrayContained work only on PostgreSQL. inDateRange accepts ONLY a flat two-date array (strings or finite numeric timestamps): ["2024-01-01", "2024-03-31"], or a one-item array holding one relative expression or one date (that whole day): ["last 3 months"], ["2024-01-15"]. Never nest the two-date array.' },
         dateRange: { description: 'inDateRange only: alternative to values. A supported relative string, one absolute date string, or flat two-date array. Prefer values: [] when using dateRange; if values are also given they must hold the same range.' }
       },
       required: ['member', 'operator']
     },
-    description: 'Filter conditions. Flat array — for AND/OR logic use { "and": [...] } or { "or": [...] } wrappers.'
+    description: 'Filter conditions. Flat array — for AND/OR logic use { "and": [...] } or { "or": [...] } wrappers. A wrapper holds one list only: never "and" with "or", and no member/operator/values beside it.'
   },
   timeDimensions: {
     type: 'array',
@@ -195,13 +195,16 @@ type FilterCondition = {
   member: string                // "CubeName.fieldName"
   operator: FilterOperator
   values?: (string | number | boolean)[]  // omit for set/notSet/isEmpty/isNotEmpty
+                                // every other operator (inDateRange with a dateRange aside): at least one value, never null or ''
+                                // between/notBetween: exactly two; gt/gte/lt/lte/beforeDate/afterDate: exactly one
+                                // inDateRange/beforeDate/afterDate: time dimensions only
                                 // inDateRange ONLY: ["last 3 months"] | ["2024-01-15"] | ["2024-01-01", "2024-03-31"]
                                 // flat, never [[start, end]]; only strings/numbers for dates
   dateRange?: string | [string, string]  // inDateRange only; prefer values: [] with this
                                 // relative string, single absolute day, or flat pair; values may only repeat it
 }
 
-type LogicalFilter = { and: Filter[] } | { or: Filter[] }
+type LogicalFilter = { and: Filter[] } | { or: Filter[] }  // one key only: never both, never beside member
 
 type FilterOperator =
   // String

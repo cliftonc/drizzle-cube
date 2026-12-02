@@ -11,6 +11,7 @@ tests/
 │   ├── test-utilities.ts        TestQueryBuilder, TestExecutor, QueryValidator, SecurityTestUtils
 │   ├── test-cubes.ts            Test cube definitions (Employees, Departments, Productivity)
 │   ├── enhanced-test-data.ts    Sample datasets for all entity types
+│   ├── seeded-random.ts         Seeded random source for the generated data (TEST_DATA_SEED)
 │   ├── schema.ts                Shared schema references
 │   └── databases/               Per-engine schema + setup
 │       ├── postgres/             schema.ts, setup.ts, migrations/
@@ -94,7 +95,8 @@ tests/
 | `helpers/test-database.ts` | `getTestSchema`, `createTestDatabaseExecutor`, `createTestSemanticLayer`, `createTestDatabaseWithData`, `getTestDatabaseType`, `skipIfDuckDB`, `skipIfDatabend`, `skipIfSnowflake`, `DATABASE_CONFIGS` | Unified multi-engine test database interface |
 | `helpers/test-utilities.ts` | `TestQueryBuilder`, `TestExecutor`, `QueryValidator`, `PerformanceMeasurer`, `SecurityTestUtils`, `TestDataGenerator` | Query building, execution, validation, and performance measurement |
 | `helpers/test-cubes.ts` | `createTestCubesForCurrentDatabase`, `getTestCubes` | Creates Employees/Departments/Productivity cubes with security context filtering |
-| `helpers/enhanced-test-data.ts` | `enhancedEmployees`, `enhancedDepartments`, `generateComprehensiveProductivityData`, `testSecurityContexts`, `edgeCaseTestData` | Sample datasets with multi-org isolation |
+| `helpers/enhanced-test-data.ts` | `enhancedEmployees`, `enhancedDepartments`, `generateComprehensiveProductivityData`, `generateComprehensiveTimeEntriesData`, `testSecurityContexts`, `edgeCaseTestData` | Sample datasets with multi-org isolation |
+| `helpers/seeded-random.ts` | `createTestDataRandom` | Seeded random source for the generated data (`TEST_DATA_SEED`) |
 | `client-setup/test-utils.tsx` | `renderWithProviders`, `createHookWrapper`, `createQueryClientWrapper`, `server` (MSW) | React Testing Library wrappers with CubeProvider |
 | `client-setup/msw-handlers.ts` | `handlers`, `createLoadHandler`, `createErrorHandler`, `mockMeta`, `mockQueryData` | MSW request handlers for Cube API mocking |
 
@@ -143,3 +145,4 @@ tests/
 7. **DuckDB limitations** — single-user OLAP engine; concurrency tests skipped; no `QUANTILE_CONT` in scalar subqueries; non-deterministic row ordering without `ORDER BY`
 8. **Naming** — test files use `*.test.ts` (server) / `*.test.tsx` (client) / `*.spec.ts` (Playwright)
 9. **i18n key coverage** — `tests/i18n/locales.test.ts` automatically validates that all chart config translation keys exist in `en.json`. Adding a new chart config with missing keys will fail this test. See `src/i18n/CLAUDE.md`.
+10. **Deterministic generated data** — the productivity and time-entry generators draw from `seeded-random.ts`, never `Math.random`, so every run gets the same rows. Set `TEST_DATA_SEED` to an integer from 0 to 4294967295 (default 1) to run against different data, and quote the seed when reporting a failure.
