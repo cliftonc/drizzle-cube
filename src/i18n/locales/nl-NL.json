@@ -382,6 +382,7 @@
   "chart.recordsTable.rowLink.target.self": "Zelfde tabblad",
   "chart.recordsTable.rowLink.target.blank": "Nieuw tabblad",
   "chart.recordsTable.columnFormats.noColumns": "Wijs eerst kolommen toe — elke kolom kan hier daarna worden opgemaakt",
+  "chart.recordsTable.columnFormats.kind.default": "Standaard",
   "chart.recordsTable.columnFormats.kind.text": "Tekst",
   "chart.recordsTable.columnFormats.kind.number": "Getal",
   "chart.recordsTable.columnFormats.kind.date": "Datum",

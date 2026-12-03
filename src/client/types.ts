@@ -172,8 +172,12 @@ export interface ChartAxisConfig {
  * How a records-table column renders its value. Chosen per column in the chart
  * editor — never inferred from the data, so the same field can be a badge in one
  * dashboard and plain text in another.
+ *
+ * `default` is offered only by a `columnFormats` option that sets
+ * `defaultKind`: it keeps the chart's own rendering of a column without a
+ * format, so that `text` can mean something else for that chart.
  */
-export type ColumnFormatKind = 'text' | 'number' | 'date' | 'badge' | 'progress' | 'link'
+export type ColumnFormatKind = 'default' | 'text' | 'number' | 'date' | 'badge' | 'progress' | 'link'
 
 export interface ColumnFormatConfig {
   kind: ColumnFormatKind
