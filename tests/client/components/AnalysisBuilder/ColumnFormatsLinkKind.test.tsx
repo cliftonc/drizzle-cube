@@ -103,6 +103,24 @@ describe('ColumnFormatsOption — link columns', () => {
     expect(formatOf(onDisplayConfigChange)).toEqual({ kind: 'link', linkTemplate: '/people/{Employees.id}' })
   })
 
+  it('shows the records table help under the URL template', () => {
+    renderNameColumn({ kind: 'link' })
+
+    expect(screen.getByText(/Relative paths and http\(s\) URLs only\./)).toBeInTheDocument()
+  })
+
+  it('shows the help the option names under the URL template', () => {
+    renderOption({
+      columnFormatsOption: { ...option, linkTemplateHelp: 'Paths, http(s) and mailto URLs link.' },
+      chartConfig,
+      displayConfig: { columnFormats: { 'Employees.name': { kind: 'link' } } }
+    })
+    fireEvent.click(screen.getByText('Name'))
+
+    expect(screen.getByText('Paths, http(s) and mailto URLs link.')).toBeInTheDocument()
+    expect(screen.queryByText(/Relative paths and http\(s\) URLs only\./)).not.toBeInTheDocument()
+  })
+
   it('drops the URL template when the field is cleared', () => {
     const { onDisplayConfigChange } = renderNameColumn({ kind: 'link', linkTemplate: '/employees/{Employees.id}' })
 
