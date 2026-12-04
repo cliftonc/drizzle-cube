@@ -1,5 +1,5 @@
 import type { ChartTypeConfig } from '../../charts/chartConfigs.js'
-import { valueFormatDisplayOption } from '../../charts/chartConfigHelpers.js'
+import { valueFormatDisplayOption, sortSeriesDisplayOption } from '../../charts/chartConfigHelpers.js'
 
 /**
  * Configuration for the radar chart type.
@@ -38,6 +38,7 @@ export const radarChartConfig: ChartTypeConfig = {
   ],
   displayOptions: ['showLegend', 'showGrid', 'showTooltip', 'hideHeader'],
   displayOptionsConfig: [
+    sortSeriesDisplayOption,
     valueFormatDisplayOption()
   ]
 }

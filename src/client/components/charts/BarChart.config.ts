@@ -5,7 +5,8 @@ import {
   leftYAxisFormatDisplayOption,
   rightYAxisFormatDisplayOption,
   fillMissingDatesDisplayOption,
-  xAxisLabelsDisplayOption
+  xAxisLabelsDisplayOption,
+  sortSeriesDisplayOption
 } from '../../charts/chartConfigHelpers.js'
 
 /**
@@ -49,6 +50,7 @@ export const barChartConfig: ChartTypeConfig = {
   displayOptionsConfig: [
     xAxisLabelsDisplayOption,
     stackTypeDisplayOption('chart.configText.how_to_stack_multiple_bar_series'),
+    sortSeriesDisplayOption,
     targetDisplayOption,
     fillMissingDatesDisplayOption,
     leftYAxisFormatDisplayOption,

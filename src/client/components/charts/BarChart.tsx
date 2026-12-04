@@ -21,6 +21,7 @@ import { BarSeries } from './BarSeries.js'
 import { makeTimeAxisTickFormatter } from './cartesianChartHelpers.js'
 import { transformChartDataWithSeries } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps } from '../../types.js'
 
 const BarChart = React.memo(function BarChart({
@@ -37,6 +38,7 @@ const BarChart = React.memo(function BarChart({
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
+  const sortSeries = useSortSeries(displayConfig)
 
   // Determine stacking from stackType (new) or stacked (legacy)
   const { shouldStack, isPercentStack } = resolveStackMode(displayConfig)
@@ -70,9 +72,10 @@ const BarChart = React.memo(function BarChart({
       yAxisFields,
       queryObject,
       seriesFields,
-      getFieldLabel
+      getFieldLabel,
+      { sortSeries }
     )
-  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode])
+  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode, sortSeries])
 
   // Dual Y-axis support: extract yAxisAssignment from chartConfig (memoized to prevent object recreation)
   const yAxisAssignment = useMemo(() =>
@@ -188,7 +191,8 @@ const BarChart = React.memo(function BarChart({
             iconType: 'rect',
             paddingTop: getLegendPaddingTop(xAxisProps.orientation, 25),
             onHover: setHoveredLegend,
-            onLeave: () => setHoveredLegend(null)
+            onLeave: () => setHoveredLegend(null),
+            keepSeriesOrder: sortSeries
           })}
           {seriesKeys.map((seriesKey, index) => {
             // Look up the original field name to get its axis assignment

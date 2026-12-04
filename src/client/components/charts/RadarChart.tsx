@@ -7,6 +7,7 @@ import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStat
 import { buildRadarData } from './radarChartHelpers.js'
 import { CHART_COLORS } from '../../utils/chartConstants.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps } from '../../types.js'
 
 const RadarChart = React.memo(function RadarChart({
@@ -19,6 +20,7 @@ const RadarChart = React.memo(function RadarChart({
 }: ChartProps) {
   const { t } = useTranslation()
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
+  const sortSeries = useSortSeries(displayConfig)
 
   try {
     const safeDisplayConfig = {
@@ -32,7 +34,7 @@ const RadarChart = React.memo(function RadarChart({
       return <ChartEmptyState height={height} hint={t('chart.runtime.noDataHint.radar')} />
     }
 
-    const { radarData, seriesKeys, noNumericFields } = buildRadarData(data, chartConfig, queryObject)
+    const { radarData, seriesKeys, noNumericFields } = buildRadarData(data, chartConfig, queryObject, sortSeries)
 
     if (noNumericFields) {
       return <ChartConfigError height={height} hint={t('chart.runtime.configErrorHint.radarNumeric')} />
@@ -79,6 +81,7 @@ const RadarChart = React.memo(function RadarChart({
           )}
           {(safeDisplayConfig.showLegend && seriesKeys.length > 1) && (
             <Legend
+              {...(sortSeries ? { itemSorter: null } : {})}
               wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }}
               iconType="rect"
               iconSize={8}

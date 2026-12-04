@@ -1747,6 +1747,8 @@
   "chart.option.showPercentages.description": "Toon het aandeel van elk segment als percentage onder de balk",
   "chart.option.sortSegments.label": "Segmenten sorteren",
   "chart.option.sortSegments.description": "Sorteer segmenten van groot naar klein in plaats van de queryvolgorde aan te houden",
+  "chart.option.sortSeries.label": "Grootste reeks eerst",
+  "chart.option.sortSeries.description": "Sorteer reeksen op hun totaal van groot naar klein, in de legenda en het palet, in plaats van de queryvolgorde aan te houden",
   "chart.option.proportionBarLabels.description": "Toon de categorienaam boven het aandeel van elk segment",
   "chart.option.proportionBarDecimals.description": "Aantal decimalen dat op elk percentage wordt getoond",
   "chart.runtime.noDataHint.proportionBar": "Geen gegevenspunten om te verdelen",

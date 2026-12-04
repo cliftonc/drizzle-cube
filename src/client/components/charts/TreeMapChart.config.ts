@@ -1,5 +1,5 @@
 import type { ChartTypeConfig } from '../../charts/chartConfigs.js'
-import { valueFormatDisplayOption } from '../../charts/chartConfigHelpers.js'
+import { valueFormatDisplayOption, sortSeriesDisplayOption } from '../../charts/chartConfigHelpers.js'
 
 /**
  * Configuration for the treemap chart type.
@@ -40,6 +40,7 @@ export const treemapChartConfig: ChartTypeConfig = {
   ],
   displayOptions: ['showLegend', 'showTooltip', 'hideHeader'],
   displayOptionsConfig: [
+    sortSeriesDisplayOption,
     valueFormatDisplayOption('chart.configText.number_formatting_for_size_values')
   ],
   clickableElements: { cell: true }

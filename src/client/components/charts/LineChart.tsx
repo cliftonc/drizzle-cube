@@ -31,6 +31,7 @@ import {
 } from './cartesianChartHelpers.js'
 import ChartSummaryHeader from './ChartSummaryHeader.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps } from '../../types.js'
 
 const LineChart = React.memo(function LineChart({
@@ -47,6 +48,7 @@ const LineChart = React.memo(function LineChart({
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
+  const sortSeries = useSortSeries(displayConfig)
 
   // Resolve + validate axis fields (hooks-first to satisfy React rules).
   // xAxisField is aliased; it is narrowed to a definite string after the
@@ -101,7 +103,7 @@ const LineChart = React.memo(function LineChart({
 
     // Shape data (comparison overlay vs standard transform) via shared helper.
     const { chartData, seriesKeys, effectiveXAxisKey, hasComparisonData, periodLabels } =
-      buildTimeSeriesData({ data, xAxisField, yAxisFields, seriesFields, queryObject, getFieldLabel })
+      buildTimeSeriesData({ data, xAxisField, yAxisFields, seriesFields, queryObject, getFieldLabel, sortSeries })
 
     // Resolve series key → measure field, handling comparison suffixes
     // ("(Current)"/"(Prior)") and dimension prefixes ("DimValue - Label").
@@ -215,7 +217,8 @@ const LineChart = React.memo(function LineChart({
             iconType: 'line',
             paddingTop: getLegendPaddingTop(xAxisProps.orientation, 25),
             onHover: setHoveredLegend,
-            onLeave: () => setHoveredLegend(null)
+            onLeave: () => setHoveredLegend(null),
+            keepSeriesOrder: sortSeries
           })}
           {renderLineSeries({
             seriesKeys,

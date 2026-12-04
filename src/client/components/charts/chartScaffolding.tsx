@@ -363,17 +363,21 @@ export function renderHoverLegend({
   iconType,
   paddingTop,
   onHover,
-  onLeave
+  onLeave,
+  keepSeriesOrder = false
 }: {
   show: boolean
   iconType: 'rect' | 'line' | 'circle'
   paddingTop: number
   onHover: (dataKey: string) => void
   onLeave: () => void
+  /** List items in series order rather than recharts' default A–Z order */
+  keepSeriesOrder?: boolean
 }) {
   if (!show) return null
   return (
     <Legend
+      {...(keepSeriesOrder ? { itemSorter: null } : {})}
       wrapperStyle={{ fontSize: '12px', paddingTop: `${paddingTop}px` }}
       iconType={iconType}
       iconSize={8}
