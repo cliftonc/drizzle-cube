@@ -17,6 +17,7 @@ import type {
   MultiFactMerge,
   JoinRef
 } from '../logical-plan/index.js'
+import { deduplicationRowSource } from '../logical-plan/planner-utils.js'
 import { buildRegularJoinCondition, expandBelongsToManyJoin, resolveCubeBase } from '../cube-utils.js'
 import {
   buildCTEState,
@@ -243,28 +244,12 @@ export class DrizzlePlanBuilder {
       case 'simpleSource':
         return source as SimpleSource
       case 'keysDeduplication':
-        return this.resolvePhysicalSimpleSourceFromKeysDedup(source as KeysDeduplication)
+        return deduplicationRowSource(source)
       default:
         throw new Error(
           `Current SQL builder does not support logical node '${source.type}' in physical conversion`
         )
     }
-  }
-
-  private resolvePhysicalSimpleSourceFromKeysDedup(source: KeysDeduplication): SimpleSource {
-    const measureSource = source.measureSource
-    if (measureSource.type === 'simpleSource') {
-      return measureSource as SimpleSource
-    }
-
-    const keysSource = source.keysSource
-    if (keysSource.type === 'simpleSource') {
-      return keysSource as SimpleSource
-    }
-
-    throw new Error(
-      'keysDeduplication requires at least one simpleSource child for SQL physical conversion'
-    )
   }
 
   private resolveKeysDeduplicationMeta(

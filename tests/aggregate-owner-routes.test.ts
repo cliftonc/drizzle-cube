@@ -82,6 +82,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('Owner grain across alternat
       INSERT INTO teams VALUES (1, 'home', 1), (2, 'project', 1);
       INSERT INTO owners VALUES (1, 10, 1, 1), (2, 40, 1, 1);
       INSERT INTO workdays VALUES (1, 1, 2, 'X', 1), (2, 1, 2, 'X', 1), (3, 1, 2, 'X', 1), (4, 2, 2, 'X', 1);
+      INSERT INTO workdays VALUES (5, NULL, NULL, 'unassigned', 2);
       INSERT INTO eligibility VALUES (1, 1, 'active', 1), (2, 2, 'active', 1);
     `)
   })
@@ -119,6 +120,35 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('Owner grain across alternat
     const query = { dimensions: ['Workdays.id'], measures: ['Owners.distinctCount'] }
     const { sql } = executor.buildSQL(new Map([owner, workday].map(c => [c.name, c])), query, { organisationId: 1 })
     expect(sql).toContain('owners_agg')
+  })
+
+  it('keeps unmatched workdays when an optimiser changes the measure source to a left join and regroups', async () => {
+    const owner = cube('Owners', owners, {
+      dimensions: { id: ownerId }, measures: { distinctCount, total: { name: 'total', type: 'sum', sql: owners.amount } }
+    })
+    const workday = cube('Workdays', workdays, {
+      dimensions: {
+        id: { name: 'id', type: 'number', sql: workdays.id, primaryKey: true },
+        kind: { name: 'kind', type: 'string', sql: workdays.kind }
+      },
+      joins: { Owners: link(owner, 'belongsTo', { source: workdays.ownerId, target: owners.id }) }
+    })
+    const regroup = new QueryExecutor(createSQLiteExecutor(drizzle(client)), undefined, undefined, {
+      name: 'include-unmatched-workdays',
+      optimise(node) {
+        if (node.type !== 'query' || node.source.type !== 'keysDeduplication' || !node.source.joinBack ||
+            node.source.measureSource.type !== 'simpleSource') throw new Error('Expected owner record aggregation')
+        const rows = node.source.measureSource
+        return {
+          ...node, dimensions: node.dimensions.filter(dimension => dimension.name === 'Workdays.kind'),
+          source: { ...node.source, measureSource: { ...rows, joins: rows.joins.map(join => ({ ...join, joinType: 'left' })) } }
+        }
+      }
+    })
+    const { data } = await regroup.execute(new Map([owner, workday].map(c => [c.name, c])), {
+      dimensions: ['Workdays.id', 'Workdays.kind'], measures: ['Owners.total', 'Owners.distinctCount']
+    }, { organisationId: 2 })
+    expect(data).toEqual([{ 'Workdays.kind': 'unassigned', 'Owners.total': null, 'Owners.distinctCount': 0 }])
   })
 
   it('averages eligible owners once when their event counts differ', async () => {

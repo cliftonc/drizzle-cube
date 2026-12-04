@@ -44,7 +44,7 @@ import type {
 import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-merge.js'
 import { refusal } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
-import { measuredCubes } from './planner-utils.js'
+import { deduplicationRowSource, measuredCubes } from './planner-utils.js'
 import type { OptimiserEngineType } from './optimiser.js'
 import { planRecordDeduplication, supportsRecordAggregation } from './record-key-deduplication.js'
 import { planRelatedSums } from './related-sums.js'
@@ -96,8 +96,8 @@ export class LogicalPlanBuilder {
     const carriesRecordGrain = (source.type === 'keysDeduplication' && source.joinBack) ||
       (source.type === 'simpleSource' && source.relatedSums)
     if (source !== original.source && !carriesRecordGrain) return optimised
-    const rows = source.type === 'keysDeduplication' && source.joinBack ? source.keysSource : source
-    if (rows.type !== 'simpleSource' || !rows.joins.length) return optimised
+    const rows = source.type === 'keysDeduplication' && source.joinBack ? deduplicationRowSource(source) : source
+    if (rows.type !== 'simpleSource' || (!rows.joins.length && !carriesRecordGrain)) return optimised
     const primary = rows.primaryCube.cube
     const ctes = this.queryPlanner.buildPreAggregationCTEs(cubes, primary, rows.joins, query, ctx) ?? []
     const hasExistenceJoins = Boolean(optimised.existenceJoins?.length)
