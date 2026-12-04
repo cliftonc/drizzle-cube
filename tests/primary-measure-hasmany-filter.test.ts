@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import type { Cube } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
-import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { TestQueryBuilder, TestExecutor } from './helpers/test-utilities'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
@@ -26,7 +26,7 @@ describe('Primary-cube measures with a filter-only hasMany cube', () => {
   let cubes: Map<string, Cube>
   let close: () => void
 
-  const productivityFilter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [0] }
+  const productivityFilter = { member: 'Productivity.linesOfCode', operator: 'gt' as const, values: [0] }
 
   let qualifyingEmployees: Array<{ id: number; departmentId: number | null; salary: number }>
 
@@ -144,6 +144,62 @@ describe('Primary-cube measures with a filter-only hasMany cube', () => {
     expect(result.data).toHaveLength(1)
     expect(Number(result.data[0]['Employees.totalSalary'])).toBe(expectedTotal)
   })
+
+  it.skipIf(!['postgres', 'mysql', 'sqlite', 'duckdb'].includes(getTestDatabaseType()))(
+    'sums qualifying employees and departments once in each output group', async () => {
+      const budgets = await testExecutor.executeQuery({ measures: ['Departments.totalBudget'], dimensions: ['Departments.id'] })
+      const budgetsById = new Map(budgets.data.map(row => [
+        Number(row['Departments.id']), Number(row['Departments.totalBudget'])
+      ]))
+      const matchingEmployees = qualifyingEmployees.filter(employee =>
+        employee.departmentId !== null && budgetsById.has(employee.departmentId)
+      )
+      expect(matchingEmployees.length).toBeGreaterThan(new Set(matchingEmployees.map(employee => employee.departmentId)).size)
+
+      const linesByEmployee = new Map<number, Set<number>>()
+      const productivity = await testExecutor.executeQuery({
+        dimensions: ['Productivity.employeeId', 'Productivity.linesOfCode'],
+        filters: [productivityFilter]
+      })
+      for (const row of productivity.data) {
+        const id = Number(row['Productivity.employeeId'])
+        const lines = linesByEmployee.get(id) ?? new Set<number>()
+        lines.add(Number(row['Productivity.linesOfCode']))
+        linesByEmployee.set(id, lines)
+      }
+      expect([...linesByEmployee.values()].some(lines => lines.size > 1)).toBe(true)
+
+      for (const group of [undefined, 'Employees.departmentId', 'Productivity.linesOfCode']) {
+        const membersByGroup = new Map<number | null, typeof matchingEmployees>()
+        for (const employee of matchingEmployees) {
+          const values = group === 'Productivity.linesOfCode' ? linesByEmployee.get(employee.id) ?? []
+            : [group ? employee.departmentId : null]
+          for (const value of values) {
+            const members = membersByGroup.get(value) ?? []
+            members.push(employee)
+            membersByGroup.set(value, members)
+          }
+        }
+        const expected = new Map([...membersByGroup].map(([value, members]) => {
+          const departments = new Set(members.map(employee => employee.departmentId))
+          return [value, [
+            members.reduce((total, employee) => total + employee.salary, 0),
+            [...budgetsById].reduce((total, [id, budget]) => total + (departments.has(id) ? budget : 0), 0)
+          ]]
+        }))
+        const { data } = await testExecutor.executeQuery({
+          measures: ['Employees.totalSalary', 'Departments.totalBudget'],
+          dimensions: group ? [group] : [],
+          filters: [productivityFilter]
+        })
+        const actual = new Map(data.map(row => [group ? Number(row[group]) : null, [
+          Number(row['Employees.totalSalary']), Number(row['Departments.totalBudget'])
+        ]]))
+        expect(data).toHaveLength(expected.size)
+        expect(actual).toEqual(expected)
+      }
+    }
+  )
 
   it('should not inflate a primary sum measure grouped by a primary dimension', async () => {
     const result = await testExecutor.executeQuery(
