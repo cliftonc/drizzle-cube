@@ -56,6 +56,33 @@ function validateMandatoryZones(
   }
 }
 
+/**
+ * Collect errors for drop zones that hold more fields than their `maxItems`.
+ * The editor never lets a zone take more, so the agent must not either: a
+ * chart may read only the first fields, or a host chart's server may refuse
+ * the config.
+ */
+function validateZoneItemLimits(
+  config: ChartTypeConfig,
+  chartType: string,
+  chartConfig: Record<string, unknown> | undefined,
+  errors: string[]
+): void {
+  for (const zone of config.dropZones) {
+    if (zone.maxItems === undefined) continue
+    if (!hasConfigValue(chartConfig?.[zone.key])) continue
+    const fields = toFieldArray(chartConfig?.[zone.key])
+    if (fields.length <= zone.maxItems) continue
+    errors.push(t('server.validation.chart.dropZoneTooManyItems', {
+      key: zone.key,
+      chartType,
+      maxItems: zone.maxItems,
+      count: fields.length,
+      fields: fields.join(', ')
+    }))
+  }
+}
+
 /** Collect the bar-chart xAxis requirement error, if applicable. */
 function validateBarXAxis(
   chartConfig: Record<string, unknown> | undefined,
@@ -130,6 +157,7 @@ export function validateChartConfig(
   const errors: string[] = []
 
   validateMandatoryZones(config, chartType, chartConfig, errors)
+  validateZoneItemLimits(config, chartType, chartConfig, errors)
 
   // Listing charts need row-level data, not aggregates
   validateRecordGrainQuery(config, chartType, query, errors)
