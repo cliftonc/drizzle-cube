@@ -36,8 +36,11 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
 
   const [preAggregation] = preAggregations
   const owner = preAggregation?.cube ?? primaryCube
+  // A CTE joins by equality. A custom comparator on the direct join can
+  // select a different population when the CTE is removed.
+  const ownerJoin = joins.find(join => join.target.name === owner.name)
   if (preAggregation
-    ? preAggregations.length !== 1 || preAggregation.cteReason !== 'fanOutPrevention' || !joins.some(join => join.target.name === owner.name)
+    ? preAggregations.length !== 1 || preAggregation.cteReason !== 'fanOutPrevention' || !ownerJoin || ownerJoin.joinDef.on.some(key => key.as)
     : !joins.some(join => join.relationship === 'hasMany' || join.relationship === 'belongsToMany')) return
   // A downstream entry for the primary FROM relation is never joined.
   // Other downstream or absorbed joins must retain their planned route.

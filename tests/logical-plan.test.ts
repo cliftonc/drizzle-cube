@@ -306,7 +306,7 @@ describe(`Logical Plan Pipeline (${dbType})`, () => {
         const grouped = { ...scalar, dimensions: ['Productivity.linesOfCode'] }
         const collapseGroups: PlanOptimiser = {
           name: 'collapse-groups',
-          optimise: node => node.type === 'query' ? { ...node, dimensions: [] } : node
+          optimise: node => node.type === 'query' ? { ...node, source: { ...node.source }, dimensions: [] } : node
         }
         const expected = await new QueryExecutor(dbExecutor).execute(cubes, scalar, securityContext)
         const actual = await new QueryExecutor(dbExecutor, undefined, undefined, collapseGroups).execute(cubes, grouped, securityContext)

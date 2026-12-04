@@ -216,6 +216,14 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres'].includes(engine))('Aggregate t
     expect(work.data).toEqual([{ 'Productivity.linesOfCode': 10, 'Productivity.recordCount': 3 }])
   })
 
+  it('evaluates a hidden calculated HAVING predicate on the contributing employees', async () => {
+    const result = await layer.execute({
+      dimensions: ['Productivity.linesOfCode'], measures: ['Employees.totalSalary'],
+      filters: [...filters, { member: 'Employees.salaryPerEmployee', operator: 'gt', values: [300] }]
+    }, { organisationId: 5 })
+    expect(result.data).toEqual([{ 'Productivity.linesOfCode': 10, 'Employees.totalSalary': 1300 }])
+  })
+
   it('keeps groups whose optional employee fails an employee filter', async () => {
     const result = await optionalEmployeeLayer.execute({
       dimensions: ['Productivity.linesOfCode'],

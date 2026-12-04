@@ -88,11 +88,14 @@ export class LogicalPlanBuilder {
 
   /** Rebind measure grain when an optimiser changes the query but retains its joined population. */
   rebindAggregateSource(original: QueryNode, optimised: QueryNode, query: SemanticQuery, cubes: Map<string, Cube>, ctx: QueryContext): QueryNode {
-    if (optimised.source !== original.source || (original.measures === optimised.measures &&
+    if (original.measures === optimised.measures &&
       original.dimensions === optimised.dimensions && original.timeDimensions === optimised.timeDimensions &&
-      original.filters === optimised.filters && original.ungrouped === optimised.ungrouped)) return optimised
+      original.filters === optimised.filters && original.ungrouped === optimised.ungrouped) return optimised
 
-    const source = original.source
+    const source = optimised.source
+    const carriesRecordGrain = (source.type === 'keysDeduplication' && source.joinBack) ||
+      (source.type === 'simpleSource' && source.relatedSums)
+    if (source !== original.source && !carriesRecordGrain) return optimised
     const rows = source.type === 'keysDeduplication' && source.joinBack ? source.keysSource : source
     if (rows.type !== 'simpleSource' || !rows.joins.length) return optimised
     const primary = rows.primaryCube.cube
