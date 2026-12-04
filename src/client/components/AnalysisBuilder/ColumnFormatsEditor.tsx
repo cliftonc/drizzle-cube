@@ -42,8 +42,8 @@ interface ColumnFormatsEditorProps {
   colorPalette?: ColorPalette
   /** Shows the colour band picker on progress columns — see `DisplayOptionConfig.progressBands`. */
   progressBands?: boolean
-  /** Lists a Default kind before Text — see `DisplayOptionConfig.defaultKind`. */
-  defaultKind?: boolean
+  /** Lists a Plain kind after Text — see `DisplayOptionConfig.plainKind`. */
+  plainKind?: boolean
   onChange: (value: Record<string, ColumnFormatConfig> | undefined) => void
   t: (key: string, params?: Record<string, string | number>) => string
 }
@@ -55,7 +55,7 @@ export default function ColumnFormatsEditor({
   columns: resolveColumns,
   colorPalette,
   progressBands = false,
-  defaultKind = false,
+  plainKind = false,
   onChange,
   t
 }: ColumnFormatsEditorProps) {
@@ -75,14 +75,15 @@ export default function ColumnFormatsEditor({
     )
   }
 
-  // The kind a column without an entry renders as. Saving it with nothing else
-  // set would only add noise to the saved config, so it removes the entry.
-  const baseKind: ColumnFormatKind = defaultKind ? 'default' : 'text'
-  const kinds = defaultKind ? ['default' as const, ...KINDS] : KINDS
+  const kinds = plainKind
+    ? KINDS.flatMap((kind): ColumnFormatKind[] => (kind === 'text' ? ['text', 'plain'] : [kind]))
+    : KINDS
 
   const commit = (column: string, format: ColumnFormatConfig | undefined) => {
     const next = { ...value }
-    if (!format || (format.kind === baseKind && !format.label && !format.align)) {
+    // 'text' is the default, so an explicit text format is just noise in the
+    // saved config.
+    if (!format || (format.kind === 'text' && !format.label && !format.align)) {
       delete next[column]
     } else {
       next[column] = format
@@ -96,7 +97,7 @@ export default function ColumnFormatsEditor({
         <ColumnFormatRow
           key={column}
           column={column}
-          format={value[column] ?? { kind: baseKind }}
+          format={value[column] ?? { kind: 'text' }}
           kinds={kinds}
           fallbackLabel={getFieldLabel(column)}
           isOpen={expanded === column}
@@ -179,7 +180,7 @@ function ColumnFormatRow({
   )
 }
 
-/** The controls specific to a format kind. `default` and `text` need none. */
+/** The controls specific to a format kind. `text` and `plain` need none. */
 function KindControls({
   format,
   colorPalette,

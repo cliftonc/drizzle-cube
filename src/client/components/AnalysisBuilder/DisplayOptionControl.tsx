@@ -401,7 +401,7 @@ function ColumnFormatsOption({ option, displayConfig, chartConfig, colorPalette,
         columns={option.columns}
         colorPalette={colorPalette}
         progressBands={option.progressBands}
-        defaultKind={option.defaultKind}
+        plainKind={option.plainKind}
         onChange={setValue}
         t={t}
       />

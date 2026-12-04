@@ -141,8 +141,8 @@ export function renderCellValue(
 type CellRenderer = (value: unknown, format: ColumnFormatConfig | undefined) => RenderedCell
 
 const RENDERERS: Record<ColumnFormatKind, CellRenderer> = {
-  default: renderText,
   text: renderText,
+  plain: renderText,
   number: renderNumber,
   date: renderDate,
   badge: renderBadge,
