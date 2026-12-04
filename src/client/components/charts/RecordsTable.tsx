@@ -17,6 +17,7 @@ import { useCubeMeta } from '../../providers/CubeProvider.js'
 import { ChartEmptyState } from './ChartStates.js'
 import { getIcon } from '../../icons/index.js'
 import { buildRowUrl } from '../../utils/rowLinkUtils.js'
+import { getDimensionCategories, getCategory, type CategoryEntries } from '../../utils/dimensionCategories.js'
 import { DEFAULT_COLUMN_WIDTH, renderCellValue, type RenderedCell } from '../../utils/recordsTableUtils.js'
 import { useColumnWidths, useRecordsColumns, useRecordsPaging } from './recordsTableHooks.js'
 import type { ChartProps, ColumnFormatConfig } from '../../types.js'
@@ -36,7 +37,7 @@ const RecordsTable = React.memo(function RecordsTable({
   pagination
 }: ChartProps) {
   const { t } = useTranslation()
-  const { getFieldLabel } = useCubeMeta()
+  const { getFieldLabel, meta, dimensionAnnotations } = useCubeMeta()
 
   const rows = useMemo(() => (Array.isArray(data) ? (data as Record<string, unknown>[]) : []), [data])
   const columnFormats = displayConfig.columnFormats ?? {}
@@ -107,6 +108,9 @@ const RecordsTable = React.memo(function RecordsTable({
 
   const firstRow = page * pageSize + 1
   const lastRow = Math.min(rowCount, page * pageSize + visibleRows.length)
+  const categoriesByColumn = new Map(columns
+    .filter(column => columnFormats[column]?.kind === 'badge')
+    .map(column => [column, getDimensionCategories(meta, column, dimensionAnnotations)]))
 
   return (
     <div className="dc:flex dc:flex-col dc:w-full" style={{ height }}>
@@ -147,6 +151,7 @@ const RecordsTable = React.memo(function RecordsTable({
                 row={row}
                 columns={columns}
                 columnFormats={columnFormats}
+                categoriesByColumn={categoriesByColumn}
                 colorPalette={colorPalette}
                 href={rowLink ? buildRowUrl(rowLink.urlTemplate, row) : null}
                 target={rowLink?.target}
@@ -250,6 +255,7 @@ interface RowProps {
   row: Record<string, unknown>
   columns: string[]
   columnFormats: Record<string, ColumnFormatConfig>
+  categoriesByColumn: ReadonlyMap<string, CategoryEntries | undefined>
   colorPalette?: ChartProps['colorPalette']
   href: string | null
   target?: 'self' | 'blank'
@@ -257,13 +263,21 @@ interface RowProps {
   onCellClick: (row: Record<string, unknown>, column: string, event: React.MouseEvent) => void
 }
 
-function Row({ row, columns, columnFormats, colorPalette, href, target, clickable, onCellClick }: RowProps) {
+function Row({ row, columns, columnFormats, categoriesByColumn, colorPalette, href, target, clickable, onCellClick }: RowProps) {
+  const paletteColors = colorPalette?.colors ?? []
   return (
     <tr className={`dc:border-b border-dc-border hover:bg-dc-surface-secondary${clickable ? ' dc:cursor-pointer' : ''}`}>
       {columns.map(column => {
         const format = columnFormats[column]
         const align = format?.align ?? defaultAlign(format)
-        const cell = renderCellValue(row[column], format)
+        const value = row[column]
+        let cell = renderCellValue(value, format, paletteColors)
+        if (cell.kind === 'badge') {
+          const category = getCategory(categoriesByColumn.get(column), value, paletteColors)
+          if (category) {
+            cell = { ...cell, text: category.label ?? cell.text, color: category.color }
+          }
+        }
         // A link column links its own cells, and that link wins over the row
         // link and over drill for the cell; the row link still covers the rest.
         const cellHref = cellLinkUrl(format, cell, row)
@@ -342,7 +356,8 @@ function CellContent({
 
 function Cell({ cell, colorPalette }: { cell: RenderedCell; colorPalette?: ChartProps['colorPalette'] }) {
   if (cell.kind === 'badge') {
-    const color = cell.colorIndex !== undefined ? colorPalette?.colors[cell.colorIndex] : undefined
+    const override = cell.colorIndex !== undefined ? colorPalette?.colors[cell.colorIndex] : undefined
+    const color = override || cell.color
     return (
       <span
         className="dc:inline-block dc:px-2 dc:py-0.5 dc:rounded-full dc:text-xs dc:font-medium dc:truncate dc:max-w-full"

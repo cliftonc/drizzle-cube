@@ -343,18 +343,16 @@ describe('PieChart', () => {
   })
 
   describe('boolean value handling', () => {
-    it('should convert boolean true/false to Active/Inactive labels', () => {
+    it('should convert boolean true/false to Active/Inactive labels', async () => {
       const boolConfig = {
         xAxis: ['Status.active'],
         yAxis: ['Sales.count'],
       }
 
-      const { container } = render(
-        <PieChart data={mockBooleanData} chartConfig={boolConfig} />
-      )
+      render(<PieChart data={mockBooleanData} chartConfig={boolConfig} />)
 
-      const svg = container.querySelector('svg')
-      expect(svg).toBeInTheDocument()
+      expect(await screen.findByText('Active')).toBeInTheDocument()
+      expect(screen.getByText('Inactive')).toBeInTheDocument()
     })
 
     it('should handle string "true"/"false" values', () => {

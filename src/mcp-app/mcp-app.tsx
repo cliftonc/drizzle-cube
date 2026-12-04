@@ -201,14 +201,16 @@ export function McpApp() {
     return buildLabelMapFromAnnotation(result.annotation)
   }, [result?.annotation])
 
+  const dimensionAnnotations: unknown = result?.annotation?.dimensions
   const metaContextValue = useMemo<CubeMetaContextValue>(() => ({
     meta: null,
+    dimensionAnnotations,
     labelMap,
     metaLoading: false,
     metaError: null,
     getFieldLabel: (fieldName: string) => labelMap[fieldName] || fallbackLabel(fieldName),
     refetchMeta: () => {},
-  }), [labelMap])
+  }), [labelMap, dimensionAnnotations])
 
   const processResult = useCallback((res: unknown, hint?: ChartHint | null) => {
     try {

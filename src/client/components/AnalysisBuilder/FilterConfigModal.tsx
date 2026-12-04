@@ -29,6 +29,7 @@ import type {
   SimpleInputHandlers
 } from './FilterValueInput.js'
 import { useFilterValues } from '../../hooks/useFilterValues.js'
+import { getDimensionCategories } from '../../utils/dimensionCategories.js'
 import { useDebounce } from '../../hooks/useDebounce.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
 import { useBackdropClose } from '../../hooks/useBackdropClose.js'
@@ -77,6 +78,7 @@ export default function FilterConfigModal({
 
   // Get field info
   const fieldInfo = findFieldInSchema(filter.member, schema)
+  const categories = getDimensionCategories(schema, filter.member)
   const fieldType = fieldInfo?.field.type || 'string'
   const isTimeField = fieldType === 'time'
   const isMeasureField = fieldInfo?.fieldType === 'measure'
@@ -106,7 +108,7 @@ export default function FilterConfigModal({
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(filter.member, shouldShowComboBox)
+  } = useFilterValues(filter.member, shouldShowComboBox, categories)
 
   // Calculate modal position relative to anchor element
   useEffect(() => {
@@ -361,6 +363,7 @@ export default function FilterConfigModal({
   const comboGroup: ComboBoxGroup = {
     isOpen: isValueDropdownOpen,
     options: distinctValues,
+    categories,
     loading: valuesLoading,
     error: valuesError,
     searchText,

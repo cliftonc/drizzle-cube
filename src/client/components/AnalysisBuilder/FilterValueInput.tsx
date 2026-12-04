@@ -23,6 +23,7 @@ import type { DateRangeType } from '../../shared/types.js'
 import { DATE_RANGE_OPTIONS } from '../../shared/types.js'
 import { requiresNumberInput } from '../../shared/utils.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { getCategory, type CategoryEntries } from '../../utils/dimensionCategories.js'
 
 const CloseIcon = getIcon('close')
 const ChevronDownIcon = getIcon('chevronDown')
@@ -60,6 +61,7 @@ export interface DateRangeGroup {
 export interface ComboBoxGroup {
   isOpen: boolean
   options: unknown[]
+  categories?: CategoryEntries
   loading: boolean
   error: unknown
   searchText: string
@@ -205,7 +207,7 @@ function ComboBoxValuesList({ filter, combo }: { filter: SimpleFilter; combo: Co
               isSelected ? 'bg-dc-primary/10 text-dc-primary' : 'text-dc-text hover:bg-dc-surface-hover'
             }`}
           >
-            {String(value)}
+            {getCategory(combo.categories, value)?.label ?? String(value)}
             {isSelected && <span className="dc:float-right">✓</span>}
           </button>
         )
@@ -245,7 +247,9 @@ function ComboBoxInput({
               key={index}
               className="dc:inline-flex dc:items-center dc:gap-1 bg-dc-primary/10 text-dc-primary dc:text-sm dc:px-2 dc:py-1 dc:rounded-sm"
             >
-              <span className="dc:max-w-[150px] dc:truncate">{String(value)}</span>
+              <span className="dc:max-w-[150px] dc:truncate">
+                {getCategory(combo.categories, value)?.label ?? String(value)}
+              </span>
               <button
                 onClick={() => onRemove(value)}
                 className="hover:text-dc-danger"
