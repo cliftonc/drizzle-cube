@@ -7,7 +7,7 @@ on:
     branches: [ main ]
 
 jobs:
-  # Detect version-only commits (e.g. "0.5.2" from npm version patch).
+  # Detect version-only commits ("0.5.2", or "0.5.2 (#123)" from a squash-merged release PR).
   # Test jobs skip when code hasn't changed — lint/typecheck/build still
   # run so CI reports success for the npm-publish workflow.
   detect-changes:
@@ -20,7 +20,7 @@ jobs:
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           FIRST_LINE=$(echo "$COMMIT_MSG" | head -1)
-          if echo "$FIRST_LINE" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if echo "$FIRST_LINE" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+( \(#[0-9]+\))?$'; then
             echo "Version-only commit detected ($FIRST_LINE) — skipping test jobs"
             echo "should-test=false" >> "$GITHUB_OUTPUT"
           else
