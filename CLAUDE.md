@@ -106,15 +106,18 @@ Treat green `test:sqlite` + `test:client` + `lint` + `typecheck` as a passing ve
 
 ## Release Dance
 
+Any maintainer with write access can release. The version bump goes through a PR like any other change — nobody pushes to `main` directly (the "Protect Main" ruleset requires status checks).
+
 From a clean, up-to-date `main`:
 
 1. Validate the publish gate locally: `npm run lint && npm run typecheck && npm run build && npm run check:exports` (the `prepublishOnly` chain — must be green).
-2. `npm version patch|minor|major` — bumps `package.json`, commits as the bare version (e.g. `0.6.2`), tags `v0.6.2`.
-3. `git push origin main && git push origin v0.6.2`.
-4. `gh release create v0.6.2 --title v0.6.2 --notes "…"` — creating the release triggers `.github/workflows/npm-publish.yml`, which waits for CI to pass on the commit then runs `npm publish`.
-5. Verify: `npm view drizzle-cube version` shows the new version.
+2. `git checkout -b release/0.6.2 && npm version patch|minor|major --no-git-tag-version` — bumps `package.json` and `package-lock.json` without committing or tagging.
+3. `git commit -am "0.6.2" && git push -u origin release/0.6.2 && gh pr create --title "0.6.2" --body "Release 0.6.2"` — the commit message and PR title are the bare version.
+4. Once CI is green, squash-merge it: `gh pr merge --squash`. The squashed commit on `main` is titled `0.6.2 (#NNNN)`.
+5. `git checkout main && git pull --ff-only && gh release create v0.6.2 --target main --title v0.6.2 --notes "…"` — this creates the `v0.6.2` tag on the merged commit and publishes the release, which triggers `.github/workflows/npm-publish.yml`: it waits for CI to pass on that commit, then runs `npm publish` via npm trusted publishing (OIDC — no npm token needed).
+6. Verify: `npm view drizzle-cube version` shows the new version. The registry can lag several minutes behind a successful publish workflow.
 
-Version-only commits skip tests in CI but still run lint/typecheck/build so the publish gate reports success.
+Version-only commits on `main` (bare `0.6.2` or squashed `0.6.2 (#NNNN)`) skip tests in CI, since the PR already ran them, but still run lint/typecheck/build so the publish gate reports success.
 
 ## Agent skills
 
