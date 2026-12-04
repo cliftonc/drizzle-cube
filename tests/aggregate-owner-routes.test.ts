@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { eq, type AnyColumn, type Table } from 'drizzle-orm'
+import { eq, gte, type AnyColumn, type Table } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -108,6 +108,17 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('Owner grain across alternat
       ...byWorkday,
       filters: [{ member: 'Teams.name', operator: 'equals', values: ['project'] }]
     })).toEqual([])
+  })
+
+  it('retains the planned owner CTE when the direct join has a custom comparator', () => {
+    const owner = cube('Owners', owners, { dimensions: { id: ownerId }, measures: { distinctCount } })
+    const workday = cube('Workdays', workdays, {
+      dimensions: { id: { name: 'id', type: 'number', sql: workdays.id, primaryKey: true } },
+      joins: { Owners: link(owner, 'belongsTo', { source: workdays.ownerId, target: owners.id, as: gte }) }
+    })
+    const query = { dimensions: ['Workdays.id'], measures: ['Owners.distinctCount'] }
+    const { sql } = executor.buildSQL(new Map([owner, workday].map(c => [c.name, c])), query, { organisationId: 1 })
+    expect(sql).toContain('owners_agg')
   })
 
   it('averages eligible owners once when their event counts differ', async () => {

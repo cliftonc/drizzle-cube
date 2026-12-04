@@ -48,7 +48,8 @@ export function planRelatedSums({ primaryCube, joins, preAggregations, cubes, qu
   // relation or applies its own propagated filters, or if the join is optional.
   if (preAggregations.some(cte => !ownerNames.has(cte.cube.name) || cte.cteReason !== 'fanOutPrevention' ||
       cte.joinKeys.length !== 1 || cte.intermediateJoins?.length || cte.propagatingFilters?.length ||
-      !joins.some(join => join.target.name === cte.cube.name && join.joinType === 'inner'))) return
+      !joins.some(join => join.target.name === cte.cube.name && join.joinType === 'inner' &&
+        join.joinDef.on.every(key => !key.as)))) return
   if (flattenFilters(query.filters ?? []).some(({ member }) => {
     const [cube, field] = member.split('.')
     return cubes.get(cube)?.measures[field] !== undefined

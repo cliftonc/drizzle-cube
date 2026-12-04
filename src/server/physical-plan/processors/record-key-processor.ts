@@ -57,7 +57,7 @@ export function buildRecordKeyQuery(
   if (groupColumns.length) result = result.groupBy(...groupColumns)
   // HAVING sees the rejoined owner table, including when a key CTE filtered
   // the inner join input. No subtotal columns exist in this outer scope.
-  const having = builder.buildHavingConditions(cubes, query, context)
+  const having = builder.buildHavingConditions(cubes, query, context, { ...plan, preAggregationCTEs: [] })
   if (having.length) result = result.having(and(...having.map(condition => sql`(${condition})`)))
   const order = builder.buildOrderBy(query, Object.keys(outerFields))
   if (order.length) result = result.orderBy(...order)
