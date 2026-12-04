@@ -41,7 +41,7 @@ export function buildKeysDeduplicationQuery(
   deps: PhysicalBuildDependencies
 ): any | null {
   const dedup = queryPlan.keysDeduplication
-  if (!dedup?.multipliedCubeName || !query.measures?.length) {
+  if (!dedup?.multipliedCubeName || dedup.joinBack || !query.measures?.length) {
     return null
   }
 

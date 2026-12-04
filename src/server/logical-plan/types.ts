@@ -20,7 +20,8 @@ import type {
   PropagatingFilter,
   IntermediateJoinInfo,
   DownstreamJoinKeyInfo,
-  ExistenceJoin
+  ExistenceJoin,
+  RelatedSums
 } from '../types/cube.js'
 import type { Filter } from '../types/query.js'
 import type { QueryWarning, TimeGranularity } from '../types/core.js'
@@ -197,6 +198,8 @@ export interface SimpleSource extends LogicalNodeBase {
   joins: JoinRef[]
   /** Pre-aggregation CTEs attached to this source */
   ctes: CTEPreAggregate[]
+  /** Aggregate the child and parent records of one inner foreign-key join. */
+  relatedSums?: RelatedSums
 }
 
 /**
@@ -255,6 +258,8 @@ export interface KeysDeduplication extends LogicalNodeBase {
   measureSource: LogicalNode
   /** Primary key columns to join on */
   joinOn: ColumnRef[]
+  /** Aggregate the owner records directly by joining back on their key. */
+  joinBack?: true
   /** Measure names NOT from the multiplied cube (pre-aggregated in keys CTE) */
   regularMeasures?: string[]
 }

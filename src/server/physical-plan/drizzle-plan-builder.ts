@@ -28,6 +28,8 @@ import {
   buildMultiFactMergeQuery,
   getCubesFromPlan
 } from './processors/index.js'
+import { buildRecordKeyQuery } from './processors/record-key-processor.js'
+import { buildMixedOwnerQuery } from './processors/mixed-owner-processor.js'
 import { buildGroupedCountQuery } from './processors/grouped-count-processor.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
 
@@ -75,6 +77,7 @@ export class DrizzlePlanBuilder {
         cteReason: cte.cteReason
       })),
       keysDeduplication: keysDeduplicationMeta,
+      relatedSums: simpleSource.relatedSums,
       existenceJoins: plan.existenceJoins,
       warnings: plan.warnings.length > 0 ? plan.warnings : undefined
     }
@@ -291,6 +294,7 @@ export class DrizzlePlanBuilder {
           primaryKeyDimensions: keysSource.joinOn
             .map(joinRef => joinRef.alias?.split('.')[1] ?? '')
             .filter(Boolean),
+          ...(keysSource.joinBack && { joinBack: true }),
           regularMeasures: keysSource.regularMeasures
         }
       : undefined
@@ -338,18 +342,18 @@ export class DrizzlePlanBuilder {
       ? getCubesFromPlan(queryPlan)
       : new Map<string, Cube>([[queryPlan.primaryCube.name, queryPlan.primaryCube]])
 
-    const modifiedSelections = buildModifiedSelections(
-      queryPlan,
-      query,
-      context,
-      allCubes,
-      deps
-    )
-
     const selectFiltered = (selections: SelectionMap) => {
       const joins = applyJoins(queryPlan, context, primaryCubeBase, selections, cteState, deps)
       return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
     }
+
+    if (queryPlan.relatedSums) {
+      return buildMixedOwnerQuery(queryPlan.relatedSums, query, context, selectFiltered, this.queryBuilder)
+    }
+
+    const modifiedSelections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)
+    const recordQuery = buildRecordKeyQuery(queryPlan, query, context, allCubes, modifiedSelections, selectFiltered, this.queryBuilder)
+    if (recordQuery) return recordQuery
 
     return buildGroupedCountQuery(
       queryPlan, query, context, allCubes, primaryCubeBase, modifiedSelections, selectFiltered, this.queryBuilder

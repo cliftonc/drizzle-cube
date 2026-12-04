@@ -109,7 +109,7 @@ export class QueryExecutor {
     this.funnelQueryBuilder = new FunnelQueryBuilder(this.databaseAdapter)
     this.flowQueryBuilder = new FlowQueryBuilder(this.databaseAdapter)
     this.retentionQueryBuilder = new RetentionQueryBuilder(this.databaseAdapter)
-    this.logicalPlanBuilder = new LogicalPlanBuilder(queryPlanner)
+    this.logicalPlanBuilder = new LogicalPlanBuilder(queryPlanner, this.databaseAdapter.getEngineType())
     this.planOptimiser = planOptimiser ?? new IdentityOptimiser()
     this.rlsSetup = rlsSetup
     this.modeRouter = new ModeRouter({
@@ -674,10 +674,13 @@ export class QueryExecutor {
     const optimised = this.planOptimiser.optimise(planning.plan, {
       engineType: this.getOptimiserEngineType()
     }) as QueryNode
+    const optimisedPlan = optimised === planning.plan ? optimised : this.logicalPlanBuilder.rebindAggregateSource(
+      planning.plan, optimised, this.drizzlePlanBuilder.toSemanticQuery(optimised), cubes, context
+    )
     return {
       logicalPlan: planning.plan,
       analysis: planning.analysis,
-      optimisedPlan: optimised
+      optimisedPlan
     }
   }
 
