@@ -97,6 +97,9 @@ export function buildDimensionMetadata(cube: Cube): DimensionMetadata[] {
     const granularities: TimeGranularity[] | undefined = dimension.type === 'time'
       ? (dimension.granularities || DEFAULT_TIME_GRANULARITIES)
       : undefined
+    const categories = dimension.type === 'string'
+      ? dimension.meta?.categories
+      : undefined
 
     dimensions.push({
       name: `${cube.name}.${key}`,
@@ -107,6 +110,7 @@ export function buildDimensionMetadata(cube: Cube): DimensionMetadata[] {
       description: dimension.description,
       synonyms: dimension.synonyms,
       granularities,
+      ...(categories && { meta: { categories } }),
       ...(dimension.type === 'time' && dimension.fillMissingDates !== undefined && {
         fillMissingDates: dimension.fillMissingDates
       })

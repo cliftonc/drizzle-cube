@@ -115,7 +115,7 @@ export function moveColumn(columns: string[], from: string, to: string): string[
  */
 export type RenderedCell =
   | { kind: 'text'; text: string }
-  | { kind: 'badge'; text: string; colorIndex?: number }
+  | { kind: 'badge'; text: string; colorIndex?: number; color?: string }
   | { kind: 'progress'; text: string; fraction: number; style: 'bar' | 'circle'; colorIndex?: number }
 
 const EMPTY: RenderedCell = { kind: 'text', text: '' }
@@ -131,14 +131,19 @@ const EMPTY: RenderedCell = { kind: 'text', text: '' }
  */
 export function renderCellValue(
   value: unknown,
-  format: ColumnFormatConfig | undefined
+  format: ColumnFormatConfig | undefined,
+  paletteColors?: readonly string[]
 ): RenderedCell {
   if (isEmpty(value)) return EMPTY
   const render = RENDERERS[format?.kind ?? 'text'] ?? renderText
-  return render(value, format)
+  return render(value, format, paletteColors)
 }
 
-type CellRenderer = (value: unknown, format: ColumnFormatConfig | undefined) => RenderedCell
+type CellRenderer = (
+  value: unknown,
+  format: ColumnFormatConfig | undefined,
+  paletteColors?: readonly string[]
+) => RenderedCell
 
 const RENDERERS: Record<ColumnFormatKind, CellRenderer> = {
   text: renderText,
@@ -169,17 +174,23 @@ function renderDate(value: unknown, format: ColumnFormatConfig | undefined): Ren
  * A `columnFormats` entry can arrive from an agent tool call or a hand-edited
  * portlet, where `badgeColors` may not be the array of `{ value, colorIndex }`
  * the type promises — an object map and colour names instead of palette indices
- * are the common shapes. Anything unusable is discarded so the badge renders
- * neutral, which is what an unmapped value does anyway.
+ * are the common shapes. Discard invalid entries before looking for overrides.
  */
 function usableBadgeColors(format: ColumnFormatConfig | undefined): ColumnFormatConfig['badgeColors'] {
   if (!Array.isArray(format?.badgeColors)) return []
   return format.badgeColors.filter(entry => entry && typeof entry.colorIndex === 'number')
 }
 
-function renderBadge(value: unknown, format: ColumnFormatConfig | undefined): RenderedCell {
+function renderBadge(
+  value: unknown,
+  format: ColumnFormatConfig | undefined,
+  paletteColors?: readonly string[]
+): RenderedCell {
   const text = stringify(value)
-  return { kind: 'badge', text, colorIndex: usableBadgeColors(format)?.find(e => e.value === text)?.colorIndex }
+  const colorIndex = usableBadgeColors(format)?.find(entry =>
+    entry.value === text && (paletteColors === undefined || paletteColors[entry.colorIndex])
+  )?.colorIndex
+  return { kind: 'badge', text, colorIndex }
 }
 
 const PROGRESS_NUMBER_FORMAT = { unit: 'number', abbreviate: false, decimals: 0 } as const

@@ -604,6 +604,8 @@ Key rules (the queryLanguageReference is authoritative — these are reminders, 
 - Time series ("by month", "daily trend"): use timeDimensions WITH granularity.
 - Top N: filters + order + limit.
 
+For display, use category labels and colors from annotation.dimensions[member].meta.categories when available. Use the raw category IDs for filters and follow-up queries.
+
 Use "load" for data retrieval. Use "chart" to visualise results with an interactive chart.`,
       inputSchema: {
         type: 'object',
