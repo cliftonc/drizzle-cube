@@ -314,3 +314,75 @@ describe('inference lists a field one time in a zone', () => {
     })
   })
 })
+
+describe('drop zone item limits', () => {
+  const pivotTable = {
+    label: 'Pivot table',
+    dropZones: [
+      { key: 'xAxis', label: 'Columns', acceptTypes: ['dimension', 'measure'] },
+      { key: 'series', label: 'Pivot by', acceptTypes: ['dimension'], maxItems: 2, excludeFromInference: true },
+      { key: 'yAxis', label: 'Cell value', acceptTypes: ['measure'], maxItems: 2, excludeFromInference: true }
+    ]
+  } satisfies ChartTypeConfig
+  const hostConfigs = { pivotTable }
+  const query = {
+    dimensions: ['Sales.region', 'Sales.channel', 'Sales.product'],
+    measures: ['Sales.total', 'Sales.count']
+  }
+
+  it('rejects a zone that holds more fields than its maxItems', () => {
+    const result = validateChartConfig(
+      'pivotTable',
+      {
+        xAxis: ['Sales.region'],
+        series: ['Sales.region', 'Sales.channel', 'Sales.product'],
+        yAxis: ['Sales.total']
+      },
+      query,
+      hostConfigs
+    )
+    expect(result).toEqual({
+      isValid: false,
+      errors: [
+        'chartConfig.series has 3 fields (Sales.region, Sales.channel, Sales.product), but a pivotTable chart takes at most 2 there. Remove the extra fields.'
+      ]
+    })
+  })
+
+  it('accepts a zone that holds exactly maxItems fields', () => {
+    const result = validateChartConfig(
+      'pivotTable',
+      {
+        xAxis: ['Sales.region'],
+        series: ['Sales.channel', 'Sales.product'],
+        yAxis: ['Sales.total', 'Sales.count']
+      },
+      query,
+      hostConfigs
+    )
+    expect(result).toEqual({ isValid: true, errors: [] })
+  })
+
+  it('rejects a built-in chart zone over its maxItems', () => {
+    const result = validateChartConfig(
+      'pie',
+      { xAxis: ['Sales.region', 'Sales.channel'], yAxis: ['Sales.total'] },
+      query
+    )
+    expect(result).toEqual({
+      isValid: false,
+      errors: [
+        'chartConfig.xAxis has 2 fields (Sales.region, Sales.channel), but a pie chart takes at most 1 there. Remove the extra fields.'
+      ]
+    })
+  })
+
+  it('counts the string form of a zone as one field', () => {
+    const result = validateChartConfig(
+      'pie',
+      { xAxis: 'Sales.region', yAxis: 'Sales.total' },
+      query
+    )
+    expect(result).toEqual({ isValid: true, errors: [] })
+  })
+})
