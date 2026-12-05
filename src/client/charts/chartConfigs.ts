@@ -81,6 +81,14 @@ export interface DisplayOptionConfig {
    */
   progressBands?: boolean
 
+  /**
+   * The help under the URL template of a link column in a `columnFormats`
+   * option — a translation key, like `label`. Set it when the chart's link
+   * cells accept other URLs than the records table does. Defaults to
+   * `chart.recordsTable.columnFormats.linkTemplateHelp`.
+   */
+  linkTemplateHelp?: string
+
   /** Visible rows for a string option's textarea. Defaults to 8. */
   rows?: number
 
