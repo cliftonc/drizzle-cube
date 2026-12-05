@@ -11,14 +11,25 @@ src/cli/
 ├── index.ts            # arg routing (node:util parseArgs), top-level error handling
 ├── commands/
 │   ├── charts.ts       # `charts init|list` — scaffold / list custom chart plugins
-│   └── dbt.ts          # `dbt generate` — args, security prompt, summary (the I/O edge)
+│   ├── dbt.ts          # `dbt generate` — args, security prompt, summary (the I/O edge)
+│   └── ossie.ts        # `ossie export|import` — Apache Ossie interchange (the I/O edge)
+├── ossie/              # Ossie model → Drizzle schema + cubes (see src/server/ossie/CLAUDE.md)
+│   ├── normalize.ts        # Ossie document → ImportCube IR
+│   ├── emit.ts             # schema.ts, cubes/*.ts, index.ts
+│   └── generate.ts         # read + validate + normalize + emit + write
 └── dbt/                # dbt artifacts → Drizzle schema + cubes (see docs/dbt-generate.md)
     ├── parse-artifacts.ts  # manifest/catalog → models, tests, relationships (type guards)
     ├── normalize.ts        # models → GeneratedModel: columns, keys, measures, joins, warnings
     ├── emit-schema.ts      # schema.ts (pgSchema/pgTable)
     ├── emit-cubes.ts       # cubes/*.ts + index.ts
     └── write-output.ts     # ownership header, --dry-run / --check / --force, stale files
+                            # (shared: pass `header` so each generator owns only its own files)
 ```
+
+The Ossie converter's pure core (validator, SQL rendering, export) lives in `src/server/ossie/`, is
+exported from `drizzle-cube/server`, and is loaded lazily by `ossie export`; `drizzle-orm` is
+external in `vite.config.cli.ts` so export uses the consumer's copy. Maintainer notes, the
+round-trip contract and how to follow spec changes: `src/server/ossie/CLAUDE.md`.
 
 ## Conventions for all CLI code
 
@@ -55,7 +66,7 @@ typecheck` is **necessary, not sufficient**:
 - Generated cube/schema files must compile against the **public** `drizzle-cube/server` types
   (the non-generic `Cube` / `QueryContext` surface), exactly as a consumer would import them.
 
-## Generator conventions — `dbt generate` (and any artifact → cube generator)
+## Generator conventions — `dbt generate`, `ossie import` (and any artifact → cube generator)
 
 These are the rules a dbt-artifact → Drizzle-schema/cube generator (see #936) must follow. They
 are written down here so the next contribution lands them by default rather than rediscovering
@@ -95,3 +106,9 @@ of expected outputs against the full set of existing generated outputs.
 The tenant/security column is provided (flag, prompt, or `meta` override) — the generator never
 guesses it. A model missing the configured security column is skipped with a warning (per the
 warn-and-skip rule above), never emitted without row-level isolation.
+
+`ossie import` differs on purpose in two places, both chosen so whole Ossie models stay usable:
+a dataset without the security column is still emitted, but its cube `sql()` **throws a TODO
+error** (so it can never run unscoped); and a field with no Ossie `datatype` becomes a `text`
+column with one warning per dataset listing every such field (Ossie says to omit `datatype`
+when unknown, and the upstream Flights example has none at all).

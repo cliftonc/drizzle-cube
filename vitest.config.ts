@@ -52,6 +52,11 @@ export default defineConfig({
         // Pure logic over in-memory fixtures; runs in milliseconds. This is the
         // home for CLI, parser, and codegen tests that never issue a query.
         extends: true,
+        // Generated Ossie/dbt fixtures import 'drizzle-cube/server' the way a
+        // consumer would; resolve it to source so round-trip tests can load them.
+        resolve: {
+          alias: { 'drizzle-cube/server': new URL('./src/server/index.ts', import.meta.url).pathname }
+        },
         test: {
           name: 'cli',
           globals: true,
