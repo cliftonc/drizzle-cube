@@ -9,7 +9,15 @@
  */
 
 import type { Cube, SemanticQuery } from '../types/index.js'
+import type { KeysDeduplication, SimpleSource } from './types.js'
 import { JoinPathResolver } from '../resolvers/join-path-resolver.js'
+
+/** Joined rows consumed by a keys-deduplication plan after optimiser passes. */
+export function deduplicationRowSource(source: KeysDeduplication): SimpleSource {
+  if (source.measureSource.type === 'simpleSource') return source.measureSource
+  if (source.keysSource.type === 'simpleSource') return source.keysSource
+  throw new Error('keysDeduplication requires at least one simpleSource child for SQL physical conversion')
+}
 
 /**
  * Caches a JoinPathResolver per cubes map to avoid repeated instantiation.

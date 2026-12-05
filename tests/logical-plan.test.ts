@@ -296,6 +296,24 @@ describe(`Logical Plan Pipeline (${dbType})`, () => {
         (/\b7\b/.test(rewriteSql.sql) || (rewriteSql.params ?? []).includes(7))
       expect(limitApplied).toBe(true)
     })
+
+    it.skipIf(!['postgres', 'mysql', 'sqlite', 'duckdb'].includes(dbType))(
+      'recomputes the two owner totals when an optimiser removes the grouping dimension', async () => {
+        const scalar: SemanticQuery = {
+          measures: ['Employees.totalSalary', 'Departments.totalBudget'],
+          filters: [{ member: 'Productivity.linesOfCode', operator: 'gt', values: [0] }]
+        }
+        const grouped = { ...scalar, dimensions: ['Productivity.linesOfCode'] }
+        const collapseGroups: PlanOptimiser = {
+          name: 'collapse-groups',
+          optimise: node => node.type === 'query' ? { ...node, source: { ...node.source }, dimensions: [] } : node
+        }
+        const expected = await new QueryExecutor(dbExecutor).execute(cubes, scalar, securityContext)
+        const actual = await new QueryExecutor(dbExecutor, undefined, undefined, collapseGroups).execute(cubes, grouped, securityContext)
+        expect(expected.data).toHaveLength(1)
+        expect(actual.data).toEqual(expected.data)
+      }
+    )
   })
 
   // ---------------------------------------------------------------------------

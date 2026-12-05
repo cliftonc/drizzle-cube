@@ -57,6 +57,24 @@ src/server/logical-plan/
 
 Reference types: `CubeRef`, `MeasureRef`, `DimensionRef`, `TimeDimensionRef`, `ColumnRef`, `OrderByRef`, `JoinRef`, `LogicalSchema`
 
+### Contributing records in a multiplying join
+
+For a measure owned by one cube, a record contributes once to every output group
+in which the filtered join finds it. Two records with equal measure values both
+contribute. The `keysDeduplication` plan with `joinBack` carries the owner's key.
+Physical lowering projects the full group tuple and that key, groups those pairs,
+and reads the measure arguments from the owner table. This intermediate relation
+identifies the records behind a group and can serve as the starting point for
+drill-through. A filtered measure still needs its own predicate, and COUNT(column)
+only counts contributors with a non-NULL argument.
+
+The record-key route requires one non-null numeric table primary key, local
+measure arguments, and a join shape that preserves the existing output groups.
+A direct-column sum from each of two owners uses the matched child records and
+counts each distinct parent once per group when the join links the child's
+foreign key to the parent's unique key. The same reduction serves scalar totals.
+The two routes currently apply on PostgreSQL, MySQL, SQLite and DuckDB.
+
 ## Guard Rails
 
 1. The logical plan is a pure, symbolic data structure — **no Drizzle SQL and no
