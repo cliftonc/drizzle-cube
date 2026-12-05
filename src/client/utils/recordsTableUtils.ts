@@ -142,6 +142,7 @@ type CellRenderer = (value: unknown, format: ColumnFormatConfig | undefined) => 
 
 const RENDERERS: Record<ColumnFormatKind, CellRenderer> = {
   text: renderText,
+  plain: renderText,
   number: renderNumber,
   date: renderDate,
   badge: renderBadge,

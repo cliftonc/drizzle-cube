@@ -81,6 +81,13 @@ export interface DisplayOptionConfig {
    */
   progressBands?: boolean
 
+  /**
+   * Lists a Plain kind after Text in a `columnFormats` option. Choosing Plain
+   * saves `{ kind: 'plain' }`. Set it only when the chart's renderer shows a
+   * `plain` column as written, unlike a `text` column.
+   */
+  plainKind?: boolean
+
   /** Visible rows for a string option's textarea. Defaults to 8. */
   rows?: number
 
