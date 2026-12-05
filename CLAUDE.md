@@ -6,6 +6,7 @@ Drizzle ORM-first semantic layer with Cube.js compatibility. Type-safe analytics
 
 ```
 src/server/      # Core semantic layer — compiler, executors, query planning  → src/server/CLAUDE.md
+src/server/ossie/ # Apache Ossie import/export (spec sync, round-trip rules)   → src/server/ossie/CLAUDE.md
 src/client/      # React analytics dashboard components                       → src/client/CLAUDE.md
 src/adapters/    # Framework adapters (Express, Fastify, Hono, Next.js)       → src/adapters/CLAUDE.md
 src/i18n/        # Internationalization runtime and locale files               → src/i18n/CLAUDE.md
