@@ -193,6 +193,8 @@ interface DatasetState {
   fieldByColumn: Map<string, string>
   /** Columns referenced by joins, with their Drizzle column for the datatype. */
   extra: Map<string, Column>
+  /** normalised dataset-scope SQL → field name, for computed fields */
+  fieldBySql: Map<string, string>
 }
 
 interface MetricExpression {
@@ -204,6 +206,31 @@ interface MetricExpression {
 /** `COUNT(1)` is how drizzle-cube spells a row count; Ossie writes `COUNT(*)`. */
 function countArgument(type: AggregateMeasureType, argument: RenderedExpression | undefined): string | undefined {
   return type === 'count' && argument?.sql === '1' ? undefined : argument?.sql
+}
+
+/** Strip whitespace differences and redundant outer parentheses, to compare rendered SQL. */
+function normaliseSql(text: string): string {
+  let sql = text.replace(/\s+/g, ' ').trim()
+  while (sql.startsWith('(') && sql.endsWith(')') && wrapsWhole(sql)) sql = sql.slice(1, -1).trim()
+  return sql
+}
+
+function wrapsWhole(sql: string): boolean {
+  let depth = 0
+  for (let index = 0; index < sql.length; index += 1) {
+    if (sql[index] === '(') depth += 1
+    if (sql[index] === ')') depth -= 1
+    if (depth === 0 && index < sql.length - 1) return false
+  }
+  return true
+}
+
+/** Relationship name recorded by import in `meta.ossie.relationships[joinName]`. */
+function recordedRelationshipName(cube: Cube, joinName: string): string | undefined {
+  const names = ossieMeta(cube.meta).relationships
+  if (typeof names !== 'object' || names === null || Array.isArray(names)) return undefined
+  const name: unknown = Object.entries(names).find(([key]) => key === joinName)?.[1]
+  return typeof name === 'string' ? name : undefined
 }
 
 function uniqueRelationshipName(relationships: OssieRelationship[], base: string): string {
@@ -275,7 +302,7 @@ class OssieExporter {
     const source = metaString(ossieMeta(cube.meta), 'source') ?? this.describeSource(cube, base, table)
 
     const dataset: OssieDataset = { name, source }
-    const state: DatasetState = { cube, dataset, fields: [], metrics: [], ownTable, table, fieldByColumn: new Map(), extra: new Map() }
+    const state: DatasetState = { cube, dataset, fields: [], metrics: [], ownTable, table, fieldByColumn: new Map(), extra: new Map(), fieldBySql: new Map() }
     const primaryKey: string[] = []
     for (const [key, dimension] of Object.entries(cube.dimensions)) {
       const field = this.describeDimension(state, key, dimension)
@@ -362,6 +389,7 @@ class OssieExporter {
     const field: OssieField = { name, expression: this.expression(rendered, portable) }
     const sourceColumn = rendered.columns[0]
     if (rendered.isBareColumn && sourceColumn !== undefined && !state.fieldByColumn.has(sourceColumn)) state.fieldByColumn.set(sourceColumn, name)
+    if (!rendered.isBareColumn && portable && !state.fieldBySql.has(normaliseSql(rendered.sql))) state.fieldBySql.set(normaliseSql(rendered.sql), name)
 
     const datatype = dimensionDatatype(dimension, is(dimension.sql, Column) ? dimension.sql : expr)
     if (datatype) field.datatype = datatype
@@ -505,7 +533,8 @@ class OssieExporter {
     const mapColumn = this.metricColumn(state, modelScope)
     let stage = 'measure_sql_failed'
     try {
-      const argument = measure.sql ? this.render(resolveSqlExpression(measure.sql, this.ctx), state.ownTable, mapColumn) : undefined
+      const expr = measure.sql ? resolveSqlExpression(measure.sql, this.ctx) : undefined
+      const argument = expr ? this.fieldArgument(state, expr, modelScope) ?? this.render(expr, state.ownTable, mapColumn) : undefined
       stage = 'measure_filter_failed'
       const filters = (measure.filters ?? []).map((filter) => this.render(filter(this.ctx), state.ownTable, mapColumn))
       return { argument, filters }
@@ -514,6 +543,18 @@ class OssieExporter {
       this.warn(stage, `${what} (${errorMessage(error)}); ${stage === 'measure_sql_failed' ? 'skipped' : 'measure skipped'}.`, state.dataset.name, key)
       return undefined
     }
+  }
+
+  /**
+   * A measure over exactly a computed field's expression references the field
+   * (`SUM(total_usd)`) rather than repeating its SQL over the raw columns.
+   */
+  private fieldArgument(state: DatasetState, expr: AnyColumn | SQL, modelScope: boolean): RenderedExpression | undefined {
+    const raw = this.render(expr, state.ownTable)
+    const field = raw.isBareColumn ? undefined : state.fieldBySql.get(normaliseSql(raw.sql))
+    if (!field) return undefined
+    const sql = modelScope ? `${formatName(state.dataset.name)}.${formatName(field)}` : formatName(field)
+    return { sql, columns: [], foreignColumns: [], contextKeys: [], isBareColumn: false }
   }
 
   /** Types of raw `source.column` references, so import can declare those columns correctly. */
@@ -633,13 +674,18 @@ class OssieExporter {
         const { from, to, fromColumns, toColumns } = endpoints
         // A belongsTo and its inverse hasMany describe one relationship: merge their descriptors.
         const dedupeKey = [from, to, fromColumns.join(','), toColumns.join(',')].join('|')
-        const joins = byKey.get(dedupeKey)?.nonportable_extensions?.[0]?.data.joins
-        if (Array.isArray(joins)) {
+        const existing = byKey.get(dedupeKey)
+        const joins = existing?.nonportable_extensions?.[0]?.data.joins
+        if (existing && Array.isArray(joins)) {
           joins.push(descriptor)
+          // The original name may be recorded on either side of the pair.
+          const recorded = recordedRelationshipName(state.cube, joinName)
+          if (recorded && !relationships.some((other) => sameName(other.name, recorded))) existing.name = recorded
           continue
         }
+        const recorded = recordedRelationshipName(state.cube, joinName)
         const relationship: OssieRelationship = {
-          name: uniqueRelationshipName(relationships, `${from}_to_${to}`),
+          name: recorded && !relationships.some((other) => sameName(other.name, recorded)) ? recorded : uniqueRelationshipName(relationships, `${from}_to_${to}`),
           from,
           to,
           from_columns: fromColumns,

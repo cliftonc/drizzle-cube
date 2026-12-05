@@ -22,6 +22,7 @@ import {
 import {
   DRIZZLE_CUBE_VENDOR,
   OSSIE_DATA_TYPES,
+  type OssieCardinality,
   type OssieDataType,
   type OssieDataset,
   type OssieExpression,
@@ -255,6 +256,13 @@ interface FieldEntry {
   template: SqlTemplate
   /** Source column for a passthrough field. */
   column?: ImportColumn
+}
+
+/** Joins generated for a relationship without our extension: [on `from`, on `to`]. */
+const DEFAULT_JOINS: Record<OssieCardinality, [ImportRelationship, ImportRelationship]> = {
+  ManyToOne: ['belongsTo', 'hasMany'],
+  OneToOne: ['hasOne', 'belongsTo'],
+  OneToMany: ['hasMany', 'belongsTo']
 }
 
 /** One aggregate call inside a model-scoped metric, rewritten into its dataset's scope. */
@@ -745,35 +753,39 @@ class OssieNormalizer {
       }
       pairs.push({ from: fromColumn, to: toColumn })
     }
+    const first = this.addJoins(relationship, from, to, pairs)
+    // Export names relationships `<from>_to_<to>`; keep any other name for the round trip.
+    if (first && relationship.name !== `${from.dataset.name}_to_${to.dataset.name}`) {
+      const meta = first.owner.cube.meta ?? {}
+      const ossie = isObject(meta.ossie) ? meta.ossie : {}
+      const names = isObject(ossie.relationships) ? ossie.relationships : {}
+      first.owner.cube.meta = { ...meta, ossie: { ...ossie, relationships: { ...names, [first.key]: relationship.name } } }
+    }
+  }
+
+  /** The joins for one relationship; returns the first join created. */
+  private addJoins(relationship: OssieRelationship, from: DatasetState, to: DatasetState, pairs: Array<{ from: string; to: string }>): { owner: DatasetState; key: string } | undefined {
     const ext = this.ours(relationship.nonportable_extensions)
     const descriptors = Array.isArray(ext?.joins) ? ext.joins.filter(isObject) : []
+    const reversed = pairs.map((pair) => ({ from: pair.to, to: pair.from }))
     if (descriptors.length > 0) {
+      let first: { owner: DatasetState; key: string } | undefined
       for (const descriptor of descriptors) {
         const owner = this.states.get(lower(extString(descriptor, 'cube') ?? ''))
         const kind = pick(RELATIONSHIPS, descriptor.relationship)
         if (!owner || !kind || (owner !== from && owner !== to)) continue
-        this.addJoin(owner, owner === from ? to : from, kind, owner === from ? pairs : pairs.map((pair) => ({ from: pair.to, to: pair.from })), descriptor)
+        const key = this.addJoin(owner, owner === from ? to : from, kind, owner === from ? pairs : reversed, descriptor)
+        first ??= { owner, key }
       }
-      return
+      return first
     }
-    const reversed = pairs.map((pair) => ({ from: pair.to, to: pair.from }))
-    switch (relationship.cardinality ?? 'ManyToOne') {
-      case 'ManyToOne':
-        this.addJoin(from, to, 'belongsTo', pairs)
-        this.addJoin(to, from, 'hasMany', reversed)
-        break
-      case 'OneToOne':
-        this.addJoin(from, to, 'hasOne', pairs)
-        this.addJoin(to, from, 'belongsTo', reversed)
-        break
-      case 'OneToMany':
-        this.addJoin(from, to, 'hasMany', pairs)
-        this.addJoin(to, from, 'belongsTo', reversed)
-        break
-    }
+    const [forward, backward] = DEFAULT_JOINS[relationship.cardinality ?? 'ManyToOne']
+    const key = this.addJoin(from, to, forward, pairs)
+    this.addJoin(to, from, backward, reversed)
+    return { owner: from, key }
   }
 
-  private addJoin(owner: DatasetState, target: DatasetState, relationship: ImportRelationship, pairs: Array<{ from: string; to: string }>, descriptor?: OssieJsonObject): void {
+  private addJoin(owner: DatasetState, target: DatasetState, relationship: ImportRelationship, pairs: Array<{ from: string; to: string }>, descriptor?: OssieJsonObject): string {
     const used = new Set(owner.cube.joins.map((join) => join.key))
     const wanted = extString(descriptor, 'name') ?? target.cube.cubeName
     const key = IDENTIFIER.test(wanted) && !used.has(wanted) ? wanted : makeUniqueIdentifier(wanted, used, 'join').identifier
@@ -789,6 +801,7 @@ class OssieNormalizer {
       ...(preferredFor?.length ? { preferredFor } : {})
     }
     owner.cube.joins.push(join)
+    return key
   }
 
   // ---------------------------------------------------------------------------

@@ -208,7 +208,10 @@ export const StoreSales: Cube = defineCube('store_sales', {
   },
   meta: {
     ossie: {
-      source: 'tpcds.public.store_sales'
+      source: 'tpcds.public.store_sales',
+      relationships: {
+        date_dim: 'store_sales_to_date'
+      }
     }
   }
 })

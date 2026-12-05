@@ -34,7 +34,7 @@ afterEach(() => {
 })
 
 describe('ossie import', () => {
-  it.each(['tpcds', 'flights', 'fixture-cubes'])('matches the committed %s output byte-for-byte', (name) => {
+  it.each(['tpcds', 'flights', 'fixture-cubes', 'renamed-fields'])('matches the committed %s output byte-for-byte', (name) => {
     const { files } = generate(load(`${name}.ossie.yaml`))
     const expectedRoot = join(ossieFixtures, name, 'expected')
     expect(files.map((file) => file.path).sort()).toEqual(listFiles(expectedRoot))

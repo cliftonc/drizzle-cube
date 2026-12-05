@@ -12,7 +12,8 @@ async function generatedCubes(name: string): Promise<Cube[]> {
 describe('Ossie round trips (import → generated TypeScript → export)', () => {
   it.each([
     ['tpcds', ['cumulative_sales', 'brand_rank_in_store', 'monthly_sales_change']],
-    ['flights', []]
+    ['flights', []],
+    ['renamed-fields', []]
   ])('%s keeps every named element except the window metrics import skips', async (name, skipped) => {
     const original = readOssieDocument(readFixture(`${name}.ossie.yaml`), name)
     const { model } = exportOssieModel(await generatedCubes(name), { name: original.name, engine: 'postgres' })
@@ -21,6 +22,14 @@ describe('Ossie round trips (import → generated TypeScript → export)', () =>
     expected.metrics = expected.metrics.filter((metric) => !skipped.includes(metric))
     expect(namedElements(model)).toEqual(expected)
     expect(model.datasets.map((dataset) => dataset.source)).toEqual(original.datasets.map((dataset) => dataset.source))
+  })
+
+  it('references computed fields by name instead of inlining their SQL', async () => {
+    const { model } = exportOssieModel(await generatedCubes('renamed-fields'), { name: 'renamed_fields', engine: 'postgres' })
+    const revenue = model.metrics?.find((metric) => metric.name === 'total_revenue')
+    expect(revenue?.expression.sql).toBe('SUM(orders.total_usd)')
+    // total_cents is only a source column of total_usd: it must not surface as a field.
+    expect(model.datasets.flatMap((dataset) => (dataset.fields ?? []).map((field) => field.name))).not.toContain('total_cents')
   })
 
   it('reaches a fixed point: exporting the imported fixture cubes reproduces the document', async () => {
