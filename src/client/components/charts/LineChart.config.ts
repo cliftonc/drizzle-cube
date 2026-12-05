@@ -7,7 +7,8 @@ import {
   rightYAxisFormatDisplayOption,
   showSummaryDisplayOption,
   showPointsDisplayOption,
-  xAxisLabelsDisplayOption
+  xAxisLabelsDisplayOption,
+  sortSeriesDisplayOption
 } from '../../charts/chartConfigHelpers.js'
 
 /**
@@ -52,6 +53,7 @@ export const lineChartConfig: ChartTypeConfig = {
     xAxisLabelsDisplayOption,
     showSummaryDisplayOption,
     showPointsDisplayOption(),
+    sortSeriesDisplayOption,
     connectNullsDisplayOption,
     fillMissingDatesDisplayOption,
     targetDisplayOption,

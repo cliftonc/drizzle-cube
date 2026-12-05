@@ -547,8 +547,10 @@ export function buildTimeSeriesData(args: {
   seriesFields: string[]
   queryObject: any
   getFieldLabel: (field: string) => string
+  /** Order dimension series largest first (standard transform only) */
+  sortSeries?: boolean
 }): TimeSeriesShape {
-  const { data, xAxisField, yAxisFields, seriesFields, queryObject, getFieldLabel } = args
+  const { data, xAxisField, yAxisFields, seriesFields, queryObject, getFieldLabel, sortSeries } = args
   const hasComparisonData = isComparisonData(data)
 
   if (hasComparisonData) {
@@ -562,7 +564,7 @@ export function buildTimeSeriesData(args: {
     }
   }
 
-  const standard = transformChartDataWithSeries(data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel)
+  const standard = transformChartDataWithSeries(data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, { sortSeries })
   return {
     chartData: standard.data,
     seriesKeys: standard.seriesKeys,
