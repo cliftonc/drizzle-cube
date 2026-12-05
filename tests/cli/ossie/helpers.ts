@@ -32,7 +32,7 @@ export function namedElements(model: OssieModel): Record<string, string[]> {
       .map((field) => `${dataset.name}.${field.name}`)).sort(),
     datasetMetrics: datasets.flatMap((dataset) => (dataset.metrics ?? []).map((metric) => `${dataset.name}.${metric.name}`)).sort(),
     metrics: (model.metrics ?? []).map((metric) => metric.name).sort(),
-    relationships: (model.relationships ?? []).map((relationship) => `${relationship.from}->${relationship.to}:${relationship.from_columns.join(',')}=${relationship.to_columns.join(',')}`).sort(),
+    relationships: (model.relationships ?? []).map((relationship) => `${relationship.name}: ${relationship.from}->${relationship.to}:${relationship.from_columns.join(',')}=${relationship.to_columns.join(',')}`).sort(),
     primaryKeys: datasets.map((dataset) => `${dataset.name}:${(dataset.primary_key ?? []).join(',')}`).sort()
   }
 }
