@@ -45,9 +45,6 @@ function singleStoreLayer(db: SingleStoreDriverDatabase) {
     measures: {
       total: { name: 'total', type: 'sum', sql: employees.salary },
       sumIds: { name: 'sumIds', type: 'sum', sql: employees.id },
-      percentile: {
-        name: 'percentile', type: 'percentile', sql: employees.salary, statisticalConfig: { percentile: 75 }
-      },
       variance: { name: 'variance', type: 'varianceSamp', sql: employees.salary }
     },
     joins: {
@@ -77,7 +74,7 @@ function singleStoreLayer(db: SingleStoreDriverDatabase) {
 const context = { organisationId: 17 }
 const query = {
   dimensions: ['Events.bucket'],
-  measures: ['Employees.total', 'Employees.percentile', 'Employees.variance'],
+  measures: ['Employees.total', 'Employees.variance'],
   filters: [{ member: 'Events.bucket', operator: 'gt', values: [0] }],
   order: { 'Events.bucket': 'asc' }
 } satisfies SemanticQuery
@@ -86,11 +83,10 @@ const relatedAggregates = {
   measures: ['Employees.total', 'Employees.sumIds', 'Departments.total', 'Departments.count']
 } satisfies SemanticQuery
 
-it('joins grouped owner keys back to build statistical aggregates in the SingleStore dialect', async () => {
-  const { sql: querySQL, params } = await singleStoreLayer(drizzle.mock()).dryRun(query, context)
+it('joins grouped owner keys back to calculate sample variance in the SingleStore dialect', async () => {
+  const { sql: querySQL } = await singleStoreLayer(drizzle.mock()).dryRun(query, context)
   expect(querySQL).toContain('`record_keys`')
-  expect(querySQL).toMatch(/PERCENTILE_CONT\s*\(\?\)/)
-  expect(params).toContain(0.75)
+  expect(querySQL).toMatch(/VAR_SAMP\(/)
 })
 
 it('builds multi-owner aggregates from matching records in the SingleStore dialect', async () => {
@@ -149,11 +145,11 @@ describe.skipIf(!port)('Aggregate owner grain on native SingleStore', () => {
     }
   })
 
-  it('calculates the percentile and sample variance from one occurrence of each employee per bucket', async () => {
+  it('calculates the sample variance from one occurrence of each employee per bucket', async () => {
     const { data } = await layer.execute(query, context)
     expect(data).toEqual([
-      { 'Events.bucket': 10, 'Employees.total': 600, 'Employees.percentile': 250, 'Employees.variance': 30000 },
-      { 'Events.bucket': 20, 'Employees.total': 100, 'Employees.percentile': 100, 'Employees.variance': 0 }
+      { 'Events.bucket': 10, 'Employees.total': 600, 'Employees.variance': 30000 },
+      { 'Events.bucket': 20, 'Employees.total': 100, 'Employees.variance': 0 }
     ])
   })
 

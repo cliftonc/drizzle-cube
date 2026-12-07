@@ -10,6 +10,7 @@ import type {
   QueryContext,
   BaseQueryDefinition 
 } from '../../src/server/types'
+import type { createMySQLFixtureTables } from './databases/mysql/schema'
 import { getTestSchema } from './test-database'
 
 // Dynamic cube creation only - remove static imports
@@ -27,7 +28,9 @@ import { getTestSchema } from './test-database'
  * Compatibility layer - creates static-like cube map using dynamic cubes
  * This allows existing tests to work while we transition to fully dynamic approach
  */
-export async function getTestCubes(cubeNames?: string[]): Promise<Map<string, Cube>> {
+type MySQLFixtureTables = ReturnType<typeof createMySQLFixtureTables>
+
+export async function getTestCubes(cubeNames?: string[], mysqlFixture?: MySQLFixtureTables): Promise<Map<string, Cube>> {
   const {
     testEmployeesCube,
     testDepartmentsCube,
@@ -35,7 +38,7 @@ export async function getTestCubes(cubeNames?: string[]): Promise<Map<string, Cu
     testTimeEntriesCube,
     testTeamsCube,
     testEmployeeTeamsCube
-  } = await createTestCubesForCurrentDatabase()
+  } = await createTestCubesForCurrentDatabase(mysqlFixture)
 
   const allCubes = new Map([
     ['Employees', testEmployeesCube],
@@ -64,7 +67,7 @@ export async function getTestCubes(cubeNames?: string[]): Promise<Map<string, Cu
  * Create cubes dynamically for the current database type
  * This ensures that cubes use the correct schema tables (MySQL vs PostgreSQL vs SQLite)
  */
-export async function createTestCubesForCurrentDatabase(): Promise<{
+export async function createTestCubesForCurrentDatabase(mysqlFixture?: MySQLFixtureTables): Promise<{
   testEmployeesCube: Cube
   testDepartmentsCube: Cube
   testProductivityCube: Cube
@@ -72,7 +75,7 @@ export async function createTestCubesForCurrentDatabase(): Promise<{
   testTeamsCube: Cube
   testEmployeeTeamsCube: Cube
 }> {
-  const { employees, departments, productivity, timeEntries, teams, employeeTeams, dbTrue, dbFalse } = await getTestSchema()
+  const { employees, departments, productivity, timeEntries, teams, employeeTeams, dbTrue, dbFalse } = { ...await getTestSchema(), ...mysqlFixture }
 
   // Declare cube variables first to handle forward references
   let testEmployeesCube: Cube
