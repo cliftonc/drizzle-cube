@@ -1,6 +1,6 @@
 {
   "name": "drizzle-cube",
-  "version": "0.16.0",
+  "version": "0.17.2",
   "description": "Drizzle ORM-first semantic layer with Cube.js compatibility. Type-safe analytics and dashboards with SQL injection protection.",
   "main": "./dist/server/index.js",
   "types": "./dist/server/index.d.ts",
@@ -413,6 +413,7 @@
     "@vitest/coverage-v8": "^5.0.0",
     "@vitest/ui": "^5.0.0",
     "@xyflow/react": "^13.0.0",
+    "ajv": "^8.20.0",
     "better-sqlite3": "^13.0.0",
     "concurrently": "^10.0.0",
     "cors": "^2.8.5",
@@ -434,7 +435,7 @@
     "eslint-plugin-unused-imports": "^4.4.1",
     "exceljs": "^4.4.0",
     "express": "^5.1.0",
-    "fallow": "3.53.0",
+    "fallow": "3.54.0",
     "fastify": "^5.6.2",
     "globals": "^17.0.0",
     "highlight.js": "^11.9.0",
@@ -472,6 +473,7 @@
     "vite-plugin-dts": "^5.0.0",
     "vite-plugin-singlefile": "^2.3.2",
     "vitest": "^5.0.0",
+    "yaml": "^2.9.1",
     "zod": "^4.0.0"
   },
   "overrides": {
