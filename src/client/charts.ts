@@ -70,6 +70,8 @@ export type {
 export type {
   ChartTypeConfig,
   ChartConfigBuildContext,
+  ChartTypeSelectedContext,
   DisplayOptionConfig,
+  DisplayOptionEditorProps,
   AxisDropZoneConfig
 } from './charts/chartConfigs.js'

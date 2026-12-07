@@ -348,7 +348,9 @@ export { isMultiQueryConfig, isServerFunnelQuery, isServerFlowQuery, isSankeyDat
 export type {
   ChartTypeConfig,
   ChartConfigBuildContext,
+  ChartTypeSelectedContext,
   DisplayOptionConfig,
+  DisplayOptionEditorProps,
   AxisDropZoneConfig
 } from './charts/chartConfigs.js'
 

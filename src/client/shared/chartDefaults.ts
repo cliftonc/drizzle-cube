@@ -5,7 +5,7 @@
  * the user's current metrics and breakdowns selection.
  */
 
-import type { ChartType, ChartAxisConfig } from '../types.js'
+import type { ChartType, ChartAxisConfig, ChartDisplayConfig } from '../types.js'
 import type { MetricItem, BreakdownItem } from '../components/AnalysisBuilder/types.js'
 import { chartConfigRegistry } from '../charts/chartConfigRegistry.js'
 import type { ChartAvailability, ChartAvailabilityContext } from '../charts/chartConfigs.js'
@@ -80,6 +80,9 @@ function getTimeDimensions(breakdowns: BreakdownItem[]): BreakdownItem[] {
 export interface CurrentChart {
   chartType: ChartType
   chartConfig: ChartAxisConfig
+  displayConfig?: ChartDisplayConfig
+  /** True while the cube metadata loads. */
+  metadataPending?: boolean
 }
 
 /**
@@ -96,7 +99,12 @@ function buildAvailabilityContext(
     measureCount: metrics.length,
     dimensionCount: breakdowns.length,
     timeDimensionCount: getTimeDimensions(breakdowns).length,
-    ...(currentChart && { chartType: currentChart.chartType, chartConfig: currentChart.chartConfig }),
+    ...(currentChart && {
+      chartType: currentChart.chartType,
+      chartConfig: currentChart.chartConfig,
+      displayConfig: currentChart.displayConfig,
+      metadataPending: currentChart.metadataPending,
+    }),
   }
 }
 

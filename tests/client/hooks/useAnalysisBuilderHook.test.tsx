@@ -15,10 +15,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useAnalysisBuilder } from '../../../src/client/hooks/useAnalysisBuilderHook'
 import { AnalysisBuilderStoreProvider } from '../../../src/client/stores/analysisBuilderStore'
-import { useCubeFeatures } from '../../../src/client/providers/CubeProvider'
+import { useCubeFeatures, useCubeMeta } from '../../../src/client/providers/CubeProvider'
 import { chartPluginRegistry } from '../../../src/client/charts/chartPlugin'
-import type { ChartConfigBuildContext } from '../../../src/client/charts/chartConfigs'
-import type { ChartAxisConfig, CubeMeta, CubeQuery, SimpleFilter } from '../../../src/client/types'
+import type { ChartConfigBuildContext, ChartTypeConfig } from '../../../src/client/charts/chartConfigs'
+import type { ChartAxisConfig, ChartDisplayConfig, CubeMeta, CubeQuery, SimpleFilter } from '../../../src/client/types'
 
 // ============================================================================
 // Mock Setup
@@ -139,7 +139,9 @@ vi.mock('../../../src/shared/date-utils', () => ({
 // Test Utilities
 // ============================================================================
 
-function createWrapper() {
+function createWrapper(
+  storeProps: Omit<React.ComponentProps<typeof AnalysisBuilderStoreProvider>, 'children' | 'disableLocalStorage'> = {}
+) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -153,7 +155,7 @@ function createWrapper() {
   return function Wrapper({ children }: { children: React.ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <AnalysisBuilderStoreProvider disableLocalStorage>
+        <AnalysisBuilderStoreProvider disableLocalStorage {...storeProps}>
           {children}
         </AnalysisBuilderStoreProvider>
       </QueryClientProvider>
@@ -1077,6 +1079,233 @@ describe('useAnalysisBuilder', () => {
     })
   })
 
+  // A custom chart can set up and hand over its display config when the
+  // user switches chart type, as a table that starts with no row action or
+  // keeps the click behaviour of the table it replaces.
+  describe('Chart type switch with display config hooks', () => {
+    const tableChartConfig = { xAxis: ['Employees.department', 'Employees.count'] }
+    const barChartConfig = { xAxis: ['Employees.department'], yAxis: ['Employees.count'], series: [] }
+
+    function registerChart(type: string, config: Partial<ChartTypeConfig>) {
+      chartPluginRegistry.register({
+        type,
+        label: type,
+        config: { dropZones: [], buildChartConfig: () => tableChartConfig, ...config },
+        component: () => null,
+      })
+    }
+
+    async function renderWithFields() {
+      const hook = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        hook.result.current.actions.addMetric('Employees.count')
+        hook.result.current.actions.addBreakdown('Employees.department', false)
+      })
+
+      await waitFor(() => {
+        expect(hook.result.current.chartConfig).toEqual(barChartConfig)
+      })
+
+      return hook
+    }
+
+    const cubeMetaMock = vi.mocked(useCubeMeta)
+    const cubeMetaImplementation = cubeMetaMock.getMockImplementation()
+
+    function mockMetadataPending() {
+      cubeMetaMock.mockImplementation(() => ({
+        meta: null,
+        labelMap: {},
+        metaLoading: true,
+        metaError: null,
+        getFieldLabel: (field: string) => field,
+        refetchMeta: vi.fn(),
+      }))
+    }
+
+    afterEach(() => {
+      if (cubeMetaImplementation) cubeMetaMock.mockImplementation(cubeMetaImplementation)
+      for (const type of chartPluginRegistry.getCustomTypes()) {
+        chartPluginRegistry.unregister(type)
+      }
+    })
+
+    it('passes the switch context to onChartTypeSelected and saves the display config it returns', async () => {
+      const onChartTypeSelected = vi.fn(
+        ({ displayConfig }: { displayConfig: ChartDisplayConfig }): ChartDisplayConfig => ({
+          ...displayConfig,
+          rowLink: { urlTemplate: '' },
+        })
+      )
+      registerChart('customTable', { onChartTypeSelected })
+      const { result } = await renderWithFields()
+      const displayConfig = result.current.displayConfig
+      const query = result.current.currentQuery
+
+      act(() => {
+        result.current.actions.setChartType('customTable')
+      })
+
+      expect(onChartTypeSelected).toHaveBeenCalledExactlyOnceWith({
+        previousChartType: 'bar',
+        chartConfig: tableChartConfig,
+        displayConfig,
+        query,
+        metadata: mockMeta,
+        metadataPending: false,
+      })
+      expect(result.current.chartType).toBe('customTable')
+      expect(result.current.chartConfig).toEqual(tableChartConfig)
+      expect(result.current.displayConfig).toEqual({ ...displayConfig, rowLink: { urlTemplate: '' } })
+    })
+
+    it('cancels the switch when onChartTypeSelected returns undefined', async () => {
+      mockMetadataPending()
+      const onChartTypeSelected = vi.fn((): ChartDisplayConfig | undefined => undefined)
+      registerChart('customTable', { onChartTypeSelected })
+      const { result } = await renderWithFields()
+      const displayConfig = result.current.displayConfig
+
+      act(() => {
+        result.current.actions.setChartType('customTable')
+      })
+
+      expect(onChartTypeSelected).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ metadata: null, metadataPending: true })
+      )
+      expect(result.current.chartType).toBe('bar')
+      expect(result.current.chartConfig).toEqual(barChartConfig)
+      expect(result.current.displayConfig).toEqual(displayConfig)
+    })
+
+    it('switches when the user picks the chart again after a cancelled switch', async () => {
+      const onChartTypeSelected = vi
+        .fn((): ChartDisplayConfig | undefined => ({ hideHeader: true }))
+        .mockReturnValueOnce(undefined)
+      registerChart('customTable', { onChartTypeSelected })
+      const { result } = await renderWithFields()
+
+      act(() => {
+        result.current.actions.setChartType('customTable')
+      })
+      act(() => {
+        result.current.actions.setChartType('customTable')
+      })
+
+      expect(onChartTypeSelected).toHaveBeenCalledTimes(2)
+      expect(result.current.chartType).toBe('customTable')
+      expect(result.current.displayConfig).toEqual({ hideHeader: true })
+    })
+
+    it('passes the display config from onChartTypeDeselected of the chart the card leaves to the next chart', async () => {
+      const onChartTypeDeselected = vi.fn(
+        (displayConfig: ChartDisplayConfig): ChartDisplayConfig => ({ ...displayConfig, hideHeader: true })
+      )
+      const onChartTypeSelected = vi.fn(
+        ({ displayConfig }: { displayConfig: ChartDisplayConfig }): ChartDisplayConfig => displayConfig
+      )
+      registerChart('legacyTable', { onChartTypeDeselected })
+      registerChart('customTable', { onChartTypeSelected })
+      const { result } = await renderWithFields()
+
+      act(() => {
+        result.current.actions.setChartType('legacyTable')
+      })
+      const legacyDisplayConfig = result.current.displayConfig
+      act(() => {
+        result.current.actions.setChartType('customTable')
+      })
+
+      expect(onChartTypeDeselected).toHaveBeenCalledExactlyOnceWith(legacyDisplayConfig, 'customTable')
+      expect(onChartTypeSelected).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          previousChartType: 'legacyTable',
+          displayConfig: { ...legacyDisplayConfig, hideHeader: true },
+        })
+      )
+      expect(result.current.chartType).toBe('customTable')
+      expect(result.current.displayConfig).toEqual({ ...legacyDisplayConfig, hideHeader: true })
+    })
+
+    it('saves the display config from onChartTypeDeselected when the next chart has no onChartTypeSelected', async () => {
+      const onChartTypeDeselected = vi.fn(
+        (displayConfig: ChartDisplayConfig): ChartDisplayConfig => ({ ...displayConfig, hideHeader: true })
+      )
+      registerChart('legacyTable', { onChartTypeDeselected })
+      const { result } = await renderWithFields()
+
+      act(() => {
+        result.current.actions.setChartType('legacyTable')
+      })
+      const legacyDisplayConfig = result.current.displayConfig
+      act(() => {
+        result.current.actions.setChartType('line')
+      })
+
+      expect(onChartTypeDeselected).toHaveBeenCalledExactlyOnceWith(legacyDisplayConfig, 'line')
+      expect(result.current.chartType).toBe('line')
+      expect(result.current.displayConfig).toEqual({ ...legacyDisplayConfig, hideHeader: true })
+    })
+
+    it('does not run the hooks when the user picks the chart type of the card', async () => {
+      const onChartTypeSelected = vi.fn((): ChartDisplayConfig | undefined => ({ hideHeader: true }))
+      const onChartTypeDeselected = vi.fn((displayConfig: ChartDisplayConfig): ChartDisplayConfig => displayConfig)
+      registerChart('customTable', { onChartTypeSelected, onChartTypeDeselected })
+      const { result } = await renderWithFields()
+
+      act(() => {
+        result.current.actions.setChartType('customTable')
+      })
+      act(() => {
+        result.current.actions.setDisplayConfig({ hideHeader: false })
+      })
+      act(() => {
+        result.current.actions.setChartType('customTable')
+      })
+
+      expect(onChartTypeSelected).toHaveBeenCalledTimes(1)
+      expect(onChartTypeDeselected).not.toHaveBeenCalled()
+      expect(result.current.displayConfig).toEqual({ hideHeader: false })
+    })
+
+    it('does not run onChartTypeSelected when a saved card loads', () => {
+      const onChartTypeSelected = vi.fn((): ChartDisplayConfig | undefined => ({ hideHeader: true }))
+      registerChart('customTable', { onChartTypeSelected })
+
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper({
+          initialQuery: { measures: ['Employees.count'], dimensions: ['Employees.department'] },
+          initialChartConfig: {
+            chartType: 'customTable',
+            chartConfig: tableChartConfig,
+            displayConfig: { rowLink: { urlTemplate: '/employees/{{Employees.department}}' } },
+          },
+        }),
+      })
+
+      expect(onChartTypeSelected).not.toHaveBeenCalled()
+      expect(result.current.chartType).toBe('customTable')
+      expect(result.current.displayConfig).toEqual({
+        rowLink: { urlTemplate: '/employees/{{Employees.department}}' },
+      })
+    })
+
+    it('keeps the display config when neither chart has display config hooks', async () => {
+      const { result } = await renderWithFields()
+      const displayConfig = result.current.displayConfig
+
+      act(() => {
+        result.current.actions.setChartType('line')
+      })
+
+      expect(result.current.chartType).toBe('line')
+      expect(result.current.displayConfig).toEqual(displayConfig)
+    })
+  })
+
   // ==========================================================================
   // Funnel Mode Tests
   // ==========================================================================
@@ -1145,6 +1374,66 @@ describe('useAnalysisBuilder', () => {
       })
 
       expect(result.current.chartAvailability).not.toHaveProperty('lateChart')
+    })
+
+    it('passes the display config and the metadata state of the card to isAvailable', () => {
+      const isAvailable = vi.fn(() => ({ available: true }))
+      chartPluginRegistry.register({
+        type: 'lateChart',
+        label: 'Late chart',
+        config: { dropZones: [], isAvailable },
+        component: () => null,
+      })
+
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper({
+          initialChartConfig: { chartType: 'bar', chartConfig: {}, displayConfig: { hideHeader: true } },
+        }),
+      })
+
+      expect(result.current.displayConfig).toEqual({ hideHeader: true })
+      expect(isAvailable).toHaveBeenLastCalledWith({
+        measureCount: 0,
+        dimensionCount: 0,
+        timeDimensionCount: 0,
+        chartType: 'bar',
+        chartConfig: {},
+        displayConfig: { hideHeader: true },
+        metadataPending: false,
+      })
+    })
+
+    it('tells isAvailable when the cube metadata loads', () => {
+      const cubeMetaMock = vi.mocked(useCubeMeta)
+      const cubeMetaImplementation = cubeMetaMock.getMockImplementation()
+      cubeMetaMock.mockImplementation(() => ({
+        meta: null,
+        labelMap: {},
+        metaLoading: true,
+        metaError: null,
+        getFieldLabel: (field: string) => field,
+        refetchMeta: vi.fn(),
+      }))
+      const waiting = { available: false, reason: 'Wait for the fields to load' }
+      chartPluginRegistry.register({
+        type: 'lateChart',
+        label: 'Late chart',
+        config: {
+          dropZones: [],
+          isAvailable: ({ metadataPending }) => (metadataPending ? waiting : { available: true }),
+        },
+        component: () => null,
+      })
+
+      try {
+        const { result } = renderHook(() => useAnalysisBuilder(), {
+          wrapper: createWrapper(),
+        })
+
+        expect(result.current.chartAvailability.lateChart).toEqual(waiting)
+      } finally {
+        if (cubeMetaImplementation) cubeMetaMock.mockImplementation(cubeMetaImplementation)
+      }
     })
   })
 

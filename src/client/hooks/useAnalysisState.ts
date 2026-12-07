@@ -29,10 +29,11 @@ import {
 } from '../stores/analysisBuilderStore.js'
 import { validateMultiQueryConfig, type MultiQueryValidationResult } from '../utils/multiQueryValidation.js'
 import { buildCubeQuery } from '../components/AnalysisBuilder/utils/index.js'
-import { isRecordGrainChart } from '../charts/chartConfigRegistry.js'
+import { chartConfigRegistry, isRecordGrainChart } from '../charts/chartConfigRegistry.js'
 import { chartPluginRegistry } from '../charts/chartPlugin.js'
 import { getAllChartAvailability, getSmartChartDefaults } from '../shared/chartDefaults.js'
 import { getColorPalette, type ColorPalette } from '../utils/colorPalettes.js'
+import { useCubeMeta } from '../providers/CubeProvider.js'
 import type {
   MultiQueryConfig,
   ChartType,
@@ -337,13 +338,16 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
   const setLocalPaletteName = useAnalysisBuilderStore((state) => state.setLocalPaletteName)
   const setUserManuallySelectedChart = useAnalysisBuilderStore((state) => state.setUserManuallySelectedChart)
 
+  // The cube metadata, for the chart hooks that run when the chart type
+  // changes and for chart availability.
+  const { meta: metadata, metaLoading: metadataPending } = useCubeMeta()
+
   // Mode-aware setters - route to appropriate store action based on analysis type
   const setChartType = useCallback(
     (type: ChartType) => {
       if (analysisType === 'funnel') {
         setFunnelChartType(type)
       } else {
-        setChartTypeManual(type)
         const { chartConfig: smartConfig } = getSmartChartDefaults(
           combinedMetrics,
           combinedBreakdowns,
@@ -353,7 +357,29 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
           // a config that the two charts share.
           { chartType, chartConfig }
         )
+        // A chart can hand over its display config to the next chart, and
+        // the next chart can set up its display config or cancel the switch.
+        let nextDisplayConfig = displayConfig
+        if (type !== chartType) {
+          const onChartTypeDeselected = chartConfigRegistry[chartType]?.onChartTypeDeselected
+          if (onChartTypeDeselected) nextDisplayConfig = onChartTypeDeselected(nextDisplayConfig, type)
+          const onChartTypeSelected = chartConfigRegistry[type]?.onChartTypeSelected
+          if (onChartTypeSelected) {
+            const selectedDisplayConfig = onChartTypeSelected({
+              previousChartType: chartType,
+              chartConfig: smartConfig,
+              displayConfig: nextDisplayConfig,
+              query: currentQuery,
+              metadata,
+              metadataPending,
+            })
+            if (selectedDisplayConfig === undefined) return
+            nextDisplayConfig = selectedDisplayConfig
+          }
+        }
+        setChartTypeManual(type)
         setQueryChartConfig(smartConfig)
+        if (nextDisplayConfig !== displayConfig) setQueryDisplayConfig(nextDisplayConfig)
       }
     },
     [
@@ -362,9 +388,14 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
       combinedBreakdowns,
       chartType,
       chartConfig,
+      displayConfig,
+      currentQuery,
+      metadata,
+      metadataPending,
       setFunnelChartType,
       setChartTypeManual,
       setQueryChartConfig,
+      setQueryDisplayConfig,
     ]
   )
 
@@ -397,9 +428,15 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
     chartPluginRegistry.getSnapshot
   )
   const chartAvailability: ChartAvailabilityMap = useMemo(
-    () => getAllChartAvailability(combinedMetrics, combinedBreakdowns, { chartType, chartConfig }),
+    () =>
+      getAllChartAvailability(combinedMetrics, combinedBreakdowns, {
+        chartType,
+        chartConfig,
+        displayConfig,
+        metadataPending,
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the registry version re-reads chartConfigRegistry
-    [combinedMetrics, combinedBreakdowns, chartType, chartConfig, chartRegistryVersion]
+    [combinedMetrics, combinedBreakdowns, chartType, chartConfig, displayConfig, metadataPending, chartRegistryVersion]
   )
 
   // Effective color palette
