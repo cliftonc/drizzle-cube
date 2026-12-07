@@ -6,7 +6,8 @@
  * `renderInput`, for example to show a URL field for one choice of a select.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import DisplayOptionControl from '../../../../src/client/components/AnalysisBuilder/DisplayOptionControl'
 import type { DisplayOptionConfig, DisplayOptionEditorProps } from '../../../../src/client/charts/chartConfigs'
 import type { ChartAxisConfig, ChartDisplayConfig } from '../../../../src/client/types'
@@ -43,18 +44,17 @@ describe('DisplayOptionControl — editor', () => {
 
     expect(screen.getByText('custom editor for Employees.name')).toBeInTheDocument()
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
-    expect(editor).toHaveBeenCalledExactlyOnceWith(
-      {
-        chartConfig,
-        displayConfig,
-        onDisplayConfigChange: expect.any(Function),
-        renderInput: expect.any(Function)
-      },
-      undefined
-    )
+    expect(editor).toHaveBeenCalledTimes(1)
+    expect(editor.mock.calls[0][0]).toEqual({
+      chartConfig,
+      displayConfig,
+      onDisplayConfigChange: expect.any(Function),
+      renderInput: expect.any(Function)
+    })
   })
 
-  it('lets the editor change several display options in one update', () => {
+  it('lets the editor change several display options in one update', async () => {
+    const user = userEvent.setup()
     const onDisplayConfigChange = renderOption({
       ...hideHeaderOption,
       editor: ({ displayConfig: current, onDisplayConfigChange: change }) => (
@@ -64,28 +64,30 @@ describe('DisplayOptionControl — editor', () => {
       )
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
 
     expect(onDisplayConfigChange).toHaveBeenCalledExactlyOnceWith({ hideHeader: true, showLegend: false })
   })
 
-  it('sends a change in the standard control from renderInput to the handler of the editor', () => {
+  it('sends a change in the standard control from renderInput to the handler of the editor', async () => {
+    const user = userEvent.setup()
     const onInputChange = vi.fn()
     const onDisplayConfigChange = renderOption({
       ...hideHeaderOption,
       editor: ({ renderInput }) => <div>{renderInput(onInputChange)}</div>
     })
 
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Hide header' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Hide header' }))
 
     expect(onInputChange).toHaveBeenCalledExactlyOnceWith({ showLegend: true, hideHeader: true })
     expect(onDisplayConfigChange).not.toHaveBeenCalled()
   })
 
-  it('sends a change in the standard control to onDisplayConfigChange when the option has no editor', () => {
+  it('sends a change in the standard control to onDisplayConfigChange when the option has no editor', async () => {
+    const user = userEvent.setup()
     const onDisplayConfigChange = renderOption(hideHeaderOption)
 
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Hide header' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Hide header' }))
 
     expect(onDisplayConfigChange).toHaveBeenCalledExactlyOnceWith({ showLegend: true, hideHeader: true })
   })

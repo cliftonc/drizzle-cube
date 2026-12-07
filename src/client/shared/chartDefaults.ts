@@ -5,7 +5,7 @@
  * the user's current metrics and breakdowns selection.
  */
 
-import type { ChartType, ChartAxisConfig, ChartDisplayConfig } from '../types.js'
+import type { ChartType, ChartAxisConfig, ChartDisplayConfig, CubeMeta, CubeQuery } from '../types.js'
 import type { MetricItem, BreakdownItem } from '../components/AnalysisBuilder/types.js'
 import { chartConfigRegistry } from '../charts/chartConfigRegistry.js'
 import type { ChartAvailability, ChartAvailabilityContext } from '../charts/chartConfigs.js'
@@ -76,7 +76,10 @@ function getTimeDimensions(breakdowns: BreakdownItem[]): BreakdownItem[] {
 // Chart Availability
 // ============================================================================
 
-/** The chart of the card, which the chart picker would replace. */
+/**
+ * The chart of the card. Every availability check gets it, so that a chart
+ * sees the same context in the chart picker and in the auto-switch.
+ */
 export interface CurrentChart {
   chartType: ChartType
   chartConfig: ChartAxisConfig
@@ -129,8 +132,8 @@ export function getChartAvailability(
 }
 
 /**
- * Get availability for all chart types. Pass the chart of the card for the
- * chart picker, so that each chart can check the switch from it.
+ * Get availability for all chart types. Pass the chart of the card, so that
+ * each chart can check the switch from it.
  */
 export function getAllChartAvailability(
   metrics: MetricItem[],
@@ -163,15 +166,18 @@ export function getAllChartAvailability(
  *    - Has measures only → bar (or kpiNumber if single measure + no breakdowns)
  *    - No fields → keep current
  * 3. Never switch to a type in `hiddenChartTypes` — keep current instead
+ *
+ * @param currentChart - The chart of the card, for the availability context.
  */
 export function selectBestChartType(
   metrics: MetricItem[],
   breakdowns: BreakdownItem[],
   currentChartType: ChartType,
-  hiddenChartTypes: readonly ChartType[] = []
+  hiddenChartTypes: readonly ChartType[] = [],
+  currentChart?: CurrentChart
 ): ChartType {
   // Check if current chart type is still valid
-  const currentAvailability = getChartAvailability(currentChartType, metrics, breakdowns)
+  const currentAvailability = getChartAvailability(currentChartType, metrics, breakdowns, currentChart)
   if (currentAvailability.available) {
     return currentChartType
   }
@@ -239,16 +245,18 @@ export interface PreviousChart {
  *
  * @param previousChart - The chart the user leaves, when they pick another
  *   chart type. A chart's `buildChartConfig` receives it.
+ * @param currentChart - The chart of the card, for the availability context.
  */
 export function getSmartChartDefaults(
   metrics: MetricItem[],
   breakdowns: BreakdownItem[],
   currentChartType: ChartType,
   hiddenChartTypes: readonly ChartType[] = [],
-  previousChart?: PreviousChart
+  previousChart?: PreviousChart,
+  currentChart?: CurrentChart
 ): SmartChartDefaults {
   // First, determine the best chart type
-  const chartType = selectBestChartType(metrics, breakdowns, currentChartType, hiddenChartTypes)
+  const chartType = selectBestChartType(metrics, breakdowns, currentChartType, hiddenChartTypes, currentChart)
 
   // Then, auto-configure the chart axes based on chart type
   const chartConfig = buildChartConfig(chartType, metrics, breakdowns, previousChart)
@@ -278,6 +286,86 @@ function buildChartConfig(
 }
 
 // ============================================================================
+// Chart Type Switch
+// ============================================================================
+
+/**
+ * The chart of a card: its type, axes and display config.
+ */
+export interface CardChart {
+  chartType: ChartType
+  chartConfig: ChartAxisConfig
+  displayConfig: ChartDisplayConfig
+}
+
+/**
+ * What a chart type switch needs besides the two chart types.
+ */
+export interface ChartSwitchContext {
+  metrics: MetricItem[]
+  breakdowns: BreakdownItem[]
+  /** The query of the card. */
+  query: CubeQuery
+  /** The cube metadata, or `null` when it has not loaded. */
+  metadata: CubeMeta | null
+  /** True while the cube metadata loads. */
+  metadataPending: boolean
+  /**
+   * The axes of the new chart, when the caller has them (an auto-switch or an
+   * AI response). Omit it to build the axes for the new chart type.
+   */
+  chartConfig?: ChartAxisConfig
+}
+
+/**
+ * Resolve a switch of the card from one chart type to another. The axes are
+ * built for the chart type the switch goes to, without a new recommendation.
+ * When the type changes, the `onChartTypeDeselected` of the chart the card
+ * leaves and then the `onChartTypeSelected` of the next chart set the display
+ * config.
+ *
+ * @param from - The chart of the card.
+ * @param to - The chart type the card switches to.
+ * @param context - The fields, query and metadata of the card.
+ * @returns The chart of the card after the switch, or `null` when
+ *   `onChartTypeSelected` cancels it.
+ */
+export function resolveChartSwitch(
+  from: CardChart,
+  to: ChartType,
+  context: ChartSwitchContext
+): CardChart | null {
+  const chartConfig =
+    context.chartConfig ??
+    buildChartConfig(to, context.metrics, context.breakdowns, {
+      chartType: from.chartType,
+      chartConfig: from.chartConfig,
+    })
+  if (to === from.chartType) {
+    return { chartType: to, chartConfig, displayConfig: from.displayConfig }
+  }
+
+  const onChartTypeDeselected = chartConfigRegistry[from.chartType]?.onChartTypeDeselected
+  const handedOver = onChartTypeDeselected
+    ? onChartTypeDeselected(from.displayConfig, to)
+    : from.displayConfig
+  const onChartTypeSelected = chartConfigRegistry[to]?.onChartTypeSelected
+  if (!onChartTypeSelected) {
+    return { chartType: to, chartConfig, displayConfig: handedOver }
+  }
+
+  const displayConfig = onChartTypeSelected({
+    previousChartType: from.chartType,
+    chartConfig,
+    displayConfig: handedOver,
+    query: context.query,
+    metadata: context.metadata,
+    metadataPending: context.metadataPending,
+  })
+  return displayConfig === undefined ? null : { chartType: to, chartConfig, displayConfig }
+}
+
+// ============================================================================
 // Update Logic for AnalysisBuilder
 // ============================================================================
 
@@ -291,24 +379,26 @@ function buildChartConfig(
  * @param currentChartType - Current chart type
  * @param userManuallySelected - Whether user manually selected the current chart type
  * @param hiddenChartTypes - Chart types the host hid; never recommended
+ * @param currentChart - The chart of the card, for the availability context
  */
 export function shouldAutoSwitchChartType(
   metrics: MetricItem[],
   breakdowns: BreakdownItem[],
   currentChartType: ChartType,
   userManuallySelected: boolean,
-  hiddenChartTypes: readonly ChartType[] = []
+  hiddenChartTypes: readonly ChartType[] = [],
+  currentChart?: CurrentChart
 ): ChartType | null {
   // If user manually selected this chart type, only switch if it becomes invalid
   if (userManuallySelected) {
-    const availability = getChartAvailability(currentChartType, metrics, breakdowns)
+    const availability = getChartAvailability(currentChartType, metrics, breakdowns, currentChart)
     if (availability.available) {
       return null // Keep user's choice
     }
   }
 
   // Check if a better chart type should be used
-  const recommendedType = selectBestChartType(metrics, breakdowns, currentChartType, hiddenChartTypes)
+  const recommendedType = selectBestChartType(metrics, breakdowns, currentChartType, hiddenChartTypes, currentChart)
 
   // Only suggest switch if recommended type is different
   if (recommendedType !== currentChartType) {

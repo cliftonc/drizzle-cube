@@ -17,6 +17,7 @@ import { useAnalysisBuilder } from '../../../src/client/hooks/useAnalysisBuilder
 import { AnalysisBuilderStoreProvider } from '../../../src/client/stores/analysisBuilderStore'
 import { useCubeFeatures, useCubeMeta } from '../../../src/client/providers/CubeProvider'
 import { chartPluginRegistry } from '../../../src/client/charts/chartPlugin'
+import { sendGeminiMessage } from '../../../src/client/components/AIAssistant/utils'
 import type { ChartConfigBuildContext, ChartTypeConfig } from '../../../src/client/charts/chartConfigs'
 import type { ChartAxisConfig, ChartDisplayConfig, CubeMeta, CubeQuery, SimpleFilter } from '../../../src/client/types'
 
@@ -71,6 +72,12 @@ vi.mock('../../../src/client/providers/CubeProvider', () => ({
     features: { enableAI: false, aiEndpoint: null },
     dashboardModes: ['grid', 'rows'],
   })),
+}))
+
+// Mock the AI request; the tests set its response
+vi.mock('../../../src/client/components/AIAssistant/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/client/components/AIAssistant/utils')>()),
+  sendGeminiMessage: vi.fn(),
 }))
 
 // Mock CubeApiProvider
@@ -1304,6 +1311,124 @@ describe('useAnalysisBuilder', () => {
       expect(result.current.chartType).toBe('line')
       expect(result.current.displayConfig).toEqual(displayConfig)
     })
+
+    const rowLinkRequired: ChartTypeConfig['isAvailable'] = ({ displayConfig }) =>
+      displayConfig?.rowLink ? { available: true } : { available: false, reason: 'Set a row link' }
+
+    function mockAIResponse(response: object) {
+      vi.mocked(sendGeminiMessage).mockResolvedValue({ query: JSON.stringify(response) })
+    }
+
+    async function generateAI(result: { current: ReturnType<typeof useAnalysisBuilder> }) {
+      act(() => {
+        result.current.actions.setAIPrompt('Employees by department')
+      })
+      await act(async () => {
+        await result.current.actions.generateAI()
+      })
+    }
+
+    it('builds the axes of the chart the user picks when its availability needs the display config', async () => {
+      registerChart('linkTable', {
+        isAvailable: rowLinkRequired,
+        onChartTypeSelected: ({ displayConfig }) => ({ ...displayConfig, rowLink: { urlTemplate: '' } }),
+      })
+      const { result } = await renderWithFields()
+
+      act(() => {
+        result.current.actions.setChartType('linkTable')
+      })
+
+      expect(result.current.chartType).toBe('linkTable')
+      expect(result.current.chartConfig).toEqual(tableChartConfig)
+    })
+
+    it('keeps a saved card on a chart whose isAvailable accepts the display config of the card', async () => {
+      const onChartTypeDeselected = vi.fn((displayConfig: ChartDisplayConfig): ChartDisplayConfig => displayConfig)
+      registerChart('linkTable', { isAvailable: rowLinkRequired, onChartTypeDeselected })
+      const displayConfig = { rowLink: { urlTemplate: '/employees/{{Employees.department}}' } }
+
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper({
+          initialQuery: { measures: ['Employees.count'], dimensions: ['Employees.department'] },
+          initialChartConfig: { chartType: 'linkTable', chartConfig: tableChartConfig, displayConfig },
+        }),
+      })
+
+      await waitFor(() => {
+        expect(mockCubeApi.load).toHaveBeenCalled()
+      })
+      expect(result.current.chartType).toBe('linkTable')
+      expect(result.current.displayConfig).toEqual(displayConfig)
+      expect(onChartTypeDeselected).not.toHaveBeenCalled()
+    })
+
+    it('saves the axes of an AI response with the switch to its chart type', async () => {
+      const aiChartConfig = { xAxis: ['Employees.count', 'Employees.department'] }
+      const onChartTypeSelected = vi.fn(
+        ({ displayConfig }: { displayConfig: ChartDisplayConfig }): ChartDisplayConfig => displayConfig
+      )
+      registerChart('customTable', { onChartTypeSelected })
+      const { result } = await renderWithFields()
+      mockAIResponse({
+        query: { measures: ['Employees.count'], dimensions: ['Employees.department'] },
+        chartType: 'customTable',
+        chartConfig: aiChartConfig,
+      })
+
+      await generateAI(result)
+
+      expect(onChartTypeSelected).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ previousChartType: 'bar', chartConfig: aiChartConfig })
+      )
+      expect(result.current.chartType).toBe('customTable')
+      expect(result.current.chartConfig).toEqual(aiChartConfig)
+    })
+
+    it('keeps the chart and its axes when onChartTypeSelected cancels the switch to the chart of an AI response', async () => {
+      registerChart('customTable', { onChartTypeSelected: () => undefined })
+      const { result } = await renderWithFields()
+      mockAIResponse({
+        query: { measures: ['Employees.count'], dimensions: ['Employees.department'] },
+        chartType: 'customTable',
+        chartConfig: { xAxis: ['Employees.count'] },
+      })
+
+      await generateAI(result)
+
+      expect(result.current.chartType).toBe('bar')
+      expect(result.current.chartConfig).toEqual(barChartConfig)
+    })
+
+    it('does not run onChartTypeDeselected of the query chart when an AI response switches to a funnel', async () => {
+      const onChartTypeDeselected = vi.fn(
+        (displayConfig: ChartDisplayConfig): ChartDisplayConfig => ({ ...displayConfig, hideHeader: true })
+      )
+      registerChart('legacyTable', { onChartTypeDeselected })
+      const { result } = await renderWithFields()
+      act(() => {
+        result.current.actions.setChartType('legacyTable')
+      })
+      mockAIResponse({
+        query: {
+          funnel: {
+            bindingKey: 'Employees.id',
+            timeDimension: 'Employees.createdAt',
+            steps: [
+              { name: 'Hired', cube: 'Employees' },
+              { name: 'Promoted', cube: 'Employees' },
+            ],
+          },
+        },
+      })
+
+      await generateAI(result)
+
+      expect(onChartTypeDeselected).not.toHaveBeenCalled()
+      expect(result.current.analysisType).toBe('funnel')
+      expect(result.current.chartType).toBe('funnel')
+      expect(result.current.displayConfig).not.toHaveProperty('hideHeader')
+    })
   })
 
   // ==========================================================================
@@ -1426,11 +1551,16 @@ describe('useAnalysisBuilder', () => {
       })
 
       try {
-        const { result } = renderHook(() => useAnalysisBuilder(), {
+        const { result, rerender } = renderHook(() => useAnalysisBuilder(), {
           wrapper: createWrapper(),
         })
 
         expect(result.current.chartAvailability.lateChart).toEqual(waiting)
+
+        if (cubeMetaImplementation) cubeMetaMock.mockImplementation(cubeMetaImplementation)
+        rerender()
+
+        expect(result.current.chartAvailability.lateChart).toEqual({ available: true })
       } finally {
         if (cubeMetaImplementation) cubeMetaMock.mockImplementation(cubeMetaImplementation)
       }

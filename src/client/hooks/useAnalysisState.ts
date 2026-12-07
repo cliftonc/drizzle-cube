@@ -20,7 +20,7 @@
  * Pure leaf helpers stay extracted (`buildCubeQuery`, multi-query validators).
  */
 
-import { useState, useMemo, useCallback, useSyncExternalStore } from 'react'
+import { useState, useMemo, useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   useAnalysisBuilderStore,
@@ -29,9 +29,9 @@ import {
 } from '../stores/analysisBuilderStore.js'
 import { validateMultiQueryConfig, type MultiQueryValidationResult } from '../utils/multiQueryValidation.js'
 import { buildCubeQuery } from '../components/AnalysisBuilder/utils/index.js'
-import { chartConfigRegistry, isRecordGrainChart } from '../charts/chartConfigRegistry.js'
+import { isRecordGrainChart } from '../charts/chartConfigRegistry.js'
 import { chartPluginRegistry } from '../charts/chartPlugin.js'
-import { getAllChartAvailability, getSmartChartDefaults } from '../shared/chartDefaults.js'
+import { getAllChartAvailability, resolveChartSwitch } from '../shared/chartDefaults.js'
 import { getColorPalette, type ColorPalette } from '../utils/colorPalettes.js'
 import { useCubeMeta } from '../providers/CubeProvider.js'
 import type {
@@ -41,11 +41,63 @@ import type {
   ChartDisplayConfig,
 } from '../types.js'
 import type {
+  AnalysisBuilderState,
   MetricItem,
   BreakdownItem,
 } from '../components/AnalysisBuilder/types.js'
 import type { ChartAvailabilityMap } from '../shared/chartDefaults.js'
 import type { MetaField } from '../shared/types.js'
+
+/**
+ * The metrics of the card: in multi-query mode the metrics of every query,
+ * each label marked with its query, and otherwise the active query's metrics.
+ */
+function combineMetrics(
+  queryStates: AnalysisBuilderState[],
+  isMultiQueryMode: boolean,
+  activeMetrics: MetricItem[]
+): MetricItem[] {
+  if (!isMultiQueryMode) return activeMetrics
+  const seen = new Set<string>()
+  const combined: MetricItem[] = []
+  for (let qIndex = 0; qIndex < queryStates.length; qIndex++) {
+    const qs = queryStates[qIndex]
+    for (const metric of qs.metrics) {
+      const key = `Q${qIndex + 1}:${metric.field}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        combined.push({
+          ...metric,
+          label: `${metric.label} (Q${qIndex + 1})`,
+        })
+      }
+    }
+  }
+  return combined
+}
+
+/**
+ * The breakdowns of the card: in multi-query mode the breakdowns of every
+ * query once each, and otherwise the active query's breakdowns.
+ */
+function combineBreakdowns(
+  queryStates: AnalysisBuilderState[],
+  isMultiQueryMode: boolean,
+  activeBreakdowns: BreakdownItem[]
+): BreakdownItem[] {
+  if (!isMultiQueryMode) return activeBreakdowns
+  const seen = new Set<string>()
+  const combined: BreakdownItem[] = []
+  for (const qs of queryStates) {
+    for (const breakdown of qs.breakdowns) {
+      if (!seen.has(breakdown.field)) {
+        seen.add(breakdown.field)
+        combined.push(breakdown)
+      }
+    }
+  }
+  return combined
+}
 
 export interface UseAnalysisStateOptions {
   /** External color palette (overrides local) */
@@ -141,40 +193,15 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
   // =========================================================================
   // Combined Fields (multi-query field merging)
   // =========================================================================
-  const combinedMetrics = useMemo(() => {
-    if (!isMultiQueryMode) return queryState.metrics
-    const seen = new Set<string>()
-    const combined: MetricItem[] = []
-    for (let qIndex = 0; qIndex < queryStates.length; qIndex++) {
-      const qs = queryStates[qIndex]
-      for (const metric of qs.metrics) {
-        const key = `Q${qIndex + 1}:${metric.field}`
-        if (!seen.has(key)) {
-          seen.add(key)
-          combined.push({
-            ...metric,
-            label: `${metric.label} (Q${qIndex + 1})`,
-          })
-        }
-      }
-    }
-    return combined
-  }, [isMultiQueryMode, queryStates, queryState.metrics])
+  const combinedMetrics = useMemo(
+    () => combineMetrics(queryStates, isMultiQueryMode, queryState.metrics),
+    [isMultiQueryMode, queryStates, queryState.metrics]
+  )
 
-  const combinedBreakdowns = useMemo(() => {
-    if (!isMultiQueryMode) return queryState.breakdowns
-    const seen = new Set<string>()
-    const combined: BreakdownItem[] = []
-    for (const qs of queryStates) {
-      for (const breakdown of qs.breakdowns) {
-        if (!seen.has(breakdown.field)) {
-          seen.add(breakdown.field)
-          combined.push(breakdown)
-        }
-      }
-    }
-    return combined
-  }, [isMultiQueryMode, queryStates, queryState.breakdowns])
+  const combinedBreakdowns = useMemo(
+    () => combineBreakdowns(queryStates, isMultiQueryMode, queryState.breakdowns),
+    [isMultiQueryMode, queryStates, queryState.breakdowns]
+  )
 
   // Effective breakdowns for the current view
   // In merge mode, Q2+ should visually show Q1's breakdowns since they're shared
@@ -325,12 +352,10 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
   const localPaletteName = useAnalysisBuilderStore((state) => state.localPaletteName)
 
   // Store actions - Query mode chart
-  const setChartTypeManual = useAnalysisBuilderStore((state) => state.setChartTypeManual)
   const setQueryChartConfig = useAnalysisBuilderStore((state) => state.setChartConfig)
   const setQueryDisplayConfig = useAnalysisBuilderStore((state) => state.setDisplayConfig)
 
   // Store actions - Funnel mode chart
-  const setFunnelChartType = useAnalysisBuilderStore((state) => state.setFunnelChartType)
   const setFunnelChartConfig = useAnalysisBuilderStore((state) => state.setFunnelChartConfig)
   const setFunnelDisplayConfig = useAnalysisBuilderStore((state) => state.setFunnelDisplayConfig)
 
@@ -339,64 +364,48 @@ export function useAnalysisState(options: UseAnalysisStateOptions = {}) {
   const setUserManuallySelectedChart = useAnalysisBuilderStore((state) => state.setUserManuallySelectedChart)
 
   // The cube metadata, for the chart hooks that run when the chart type
-  // changes and for chart availability.
+  // changes and for chart availability. `setChartType` reads the ref, so a
+  // call after an await gets the metadata of the latest render.
   const { meta: metadata, metaLoading: metadataPending } = useCubeMeta()
+  const metadataRef = useRef({ metadata, metadataPending })
+  useEffect(() => {
+    metadataRef.current = { metadata, metadataPending }
+  }, [metadata, metadataPending])
 
-  // Mode-aware setters - route to appropriate store action based on analysis type
+  // Switches the chart type of the current mode. It reads the store, not the
+  // render, because a caller can change the query or the analysis type just
+  // before, or call it after an await. It returns false when the next chart's
+  // `onChartTypeSelected` cancels the switch.
   const setChartType = useCallback(
-    (type: ChartType) => {
-      if (analysisType === 'funnel') {
-        setFunnelChartType(type)
-      } else {
-        const { chartConfig: smartConfig } = getSmartChartDefaults(
-          combinedMetrics,
-          combinedBreakdowns,
-          type,
-          [],
-          // The chart the user leaves, so the new chart's builder can keep
-          // a config that the two charts share.
-          { chartType, chartConfig }
-        )
-        // A chart can hand over its display config to the next chart, and
-        // the next chart can set up its display config or cancel the switch.
-        let nextDisplayConfig = displayConfig
-        if (type !== chartType) {
-          const onChartTypeDeselected = chartConfigRegistry[chartType]?.onChartTypeDeselected
-          if (onChartTypeDeselected) nextDisplayConfig = onChartTypeDeselected(nextDisplayConfig, type)
-          const onChartTypeSelected = chartConfigRegistry[type]?.onChartTypeSelected
-          if (onChartTypeSelected) {
-            const selectedDisplayConfig = onChartTypeSelected({
-              previousChartType: chartType,
-              chartConfig: smartConfig,
-              displayConfig: nextDisplayConfig,
-              query: currentQuery,
-              metadata,
-              metadataPending,
-            })
-            if (selectedDisplayConfig === undefined) return
-            nextDisplayConfig = selectedDisplayConfig
-          }
-        }
-        setChartTypeManual(type)
-        setQueryChartConfig(smartConfig)
-        if (nextDisplayConfig !== displayConfig) setQueryDisplayConfig(nextDisplayConfig)
+    (type: ChartType, chartConfig?: ChartAxisConfig): boolean => {
+      const state = storeApi.getState()
+      if (state.analysisType === 'funnel') {
+        state.setFunnelChartType(type)
+        if (chartConfig) state.setFunnelChartConfig(chartConfig)
+        return true
       }
+
+      const isMultiQuery = state.isMultiQueryMode()
+      const activeState = state.getCurrentState()
+      const next = resolveChartSwitch(selectChartConfig(state), type, {
+        metrics: combineMetrics(state.queryStates, isMultiQuery, activeState.metrics),
+        breakdowns: combineBreakdowns(state.queryStates, isMultiQuery, activeState.breakdowns),
+        query: state.buildCurrentQuery(),
+        ...metadataRef.current,
+        chartConfig,
+      })
+      if (!next) return false
+
+      const mode = state.analysisType
+      storeApi.setState((current) => ({
+        charts: { ...current.charts, [mode]: { ...current.charts[mode], ...next } },
+        userManuallySelectedChart: true,
+        activeView: 'chart' as const,
+        activeViews: { ...current.activeViews, [mode]: 'chart' as const },
+      }))
+      return true
     },
-    [
-      analysisType,
-      combinedMetrics,
-      combinedBreakdowns,
-      chartType,
-      chartConfig,
-      displayConfig,
-      currentQuery,
-      metadata,
-      metadataPending,
-      setFunnelChartType,
-      setChartTypeManual,
-      setQueryChartConfig,
-      setQueryDisplayConfig,
-    ]
+    [storeApi]
   )
 
   const setChartConfig = useCallback(

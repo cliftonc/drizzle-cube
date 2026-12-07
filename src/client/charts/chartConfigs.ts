@@ -193,25 +193,23 @@ export interface ChartAvailabilityContext {
    */
   timeDimensionCount: number
   /**
-   * The chart type of the card. Set only for the chart picker, so a chart can
-   * refuse a switch from a chart whose config it cannot take over. The same
-   * chart reaches `buildChartConfig` as `previousChartType`.
+   * The chart type of the card, so a chart can refuse a switch from a chart
+   * whose config it cannot take over. The same chart reaches
+   * `buildChartConfig` as `previousChartType`. The analysis builder sets it in
+   * every check: the chart picker and the auto-switch. When it is the chart's
+   * own type, the check asks whether the card can keep the chart, and
+   * unavailable lets the auto-switch move the card to another chart.
    */
   chartType?: ChartType
-  /**
-   * The chart config of the card. Set only for the chart picker, with
-   * `chartType`.
-   */
+  /** The chart config of the card. Set with `chartType`. */
   chartConfig?: ChartAxisConfig
-  /**
-   * The display config of the card. Set only for the chart picker, with
-   * `chartType`.
-   */
+  /** The display config of the card. Set with `chartType`. */
   displayConfig?: ChartDisplayConfig
   /**
-   * True while the cube metadata loads. Set only for the chart picker, with
-   * `chartType`. A chart that needs the metadata to take over the card can
-   * return unavailable until it loads.
+   * True while the cube metadata loads, false once it has loaded. Set with
+   * `chartType`, and `undefined` only when a caller checks availability
+   * without the card. A chart that needs the metadata to take over the card
+   * can return unavailable while this is true.
    */
   metadataPending?: boolean
 }
@@ -367,7 +365,10 @@ export interface ChartTypeConfig {
 export interface ChartTypeSelectedContext {
   /** The chart type the card leaves. */
   previousChartType: ChartType
-  /** The chart config of the new chart type, after `buildChartConfig`. */
+  /**
+   * The chart config of the new chart type: the axes from the auto-switch or
+   * the AI response, or else the result of `buildChartConfig`.
+   */
   chartConfig: ChartAxisConfig
   /**
    * The display config of the card, after the `onChartTypeDeselected` of the
