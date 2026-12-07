@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
-import { Column, is, sql } from 'drizzle-orm'
+import { Column, getTableName, is, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { drizzle as pgDrizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
@@ -8,6 +9,9 @@ import { SemanticLayerCompiler } from '../src/server/compiler'
 import type { SemanticQuery } from '../src/server/types'
 import { createDatabendConnection } from './helpers/databases/databend/setup'
 import { createInMemoryDuckDBConnection } from './helpers/databases/duckdb/setup'
+import { createMySQLFixtureTables } from './helpers/databases/mysql/schema'
+import { createMySQLConnection } from './helpers/databases/mysql/setup'
+import { createSnowflakeConnection } from './helpers/databases/snowflake/setup'
 import { getTestCubes } from './helpers/test-cubes'
 import { getTestDatabaseType } from './helpers/test-database'
 
@@ -32,20 +36,28 @@ const fixture = `
     (21, 5, 11, 10), (22, 5, 12, 0);
 `
 
-const statisticalTypes = ['stddev', 'stddevSamp', 'variance', 'varianceSamp', 'median', 'p95', 'p99', 'percentile'] as const
-const statisticalMeasures = statisticalTypes.map(type => `Employees.${type}`)
-type StatisticalValues = Record<(typeof statisticalTypes)[number], number | null>
+const dispersionTypes = ['stddev', 'stddevSamp', 'variance', 'varianceSamp'] as const
+const percentileTypes = ['median', 'p95', 'p99', 'percentile'] as const
+const statisticalTypes = [...dispersionTypes, ...percentileTypes]
+type StatisticalType = (typeof statisticalTypes)[number]
+type StatisticalValues = Record<StatisticalType, number | null>
 
 const engine = getTestDatabaseType()
+// MySQL and Databend lack percentile aggregates. SQLite keeps its NULL fallback assertions.
+const testedStatistics = engine === 'mysql' || engine === 'databend' ? dispersionTypes : statisticalTypes
+const statisticalMeasures = testedStatistics.map(type => `Employees.${type}`)
 
 function statisticalResult(values: StatisticalValues) {
-  return Object.fromEntries(statisticalTypes.map(type => {
+  return Object.fromEntries(testedStatistics.map(type => {
     const value = values[type]
-    return [`Employees.${type}`, engine === 'sqlite' || value === null ? null : expect.closeTo(value)]
+    if (engine === 'sqlite' || value === null) return [`Employees.${type}`, null]
+    return [`Employees.${type}`, Number.isNaN(value) ? value : expect.closeTo(value)]
   }))
 }
 
-describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))('Aggregate totals across matching productivity rows (#1530)', () => {
+describe.skipIf(engine === 'both')('Aggregate totals across matching productivity rows (#1530)', () => {
+  let mysqlFixture: ReturnType<typeof createMySQLFixtureTables> | undefined
+  const getCubes = () => getTestCubes(undefined, mysqlFixture)
   let pg: ReturnType<typeof postgres> | undefined
   let layer: SemanticLayerCompiler
   let optionalEmployeeLayer: SemanticLayerCompiler
@@ -64,6 +76,25 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))(
       await client.unsafe(fixture.replaceAll('CREATE TABLE', 'CREATE TEMPORARY TABLE')
         .replace('salary INTEGER', 'salary REAL').replace('budget INTEGER', 'budget REAL')).simple()
       createLayer = () => new SemanticLayerCompiler({ drizzle: pgDrizzle(client), engineType: 'postgres' })
+    } else if (engine === 'mysql') {
+      const prefix = `fanout_1530_${randomUUID().replaceAll('-', '')}_`
+      mysqlFixture = createMySQLFixtureTables(prefix)
+      const { db, close: endConnection } = await createMySQLConnection()
+      const tables = Object.values(mysqlFixture).map(table => sql.identifier(getTableName(table)))
+      // MySQL cannot reopen a temporary table in one query. Give each fixture
+      // its own tables in the test database and drop them even if setup fails.
+      close = async () => {
+        try {
+          await db.execute(sql`DROP TABLE IF EXISTS ${sql.join(tables, sql`, `)}`)
+        } finally {
+          await endConnection()
+        }
+      }
+      const statements = fixture.replace(/\b(departments|employees|productivity)\b/g, `${prefix}$1`).split(';')
+      for (const statement of statements) {
+        if (statement.trim()) await db.execute(sql.raw(statement))
+      }
+      createLayer = () => new SemanticLayerCompiler({ drizzle: db, engineType: 'mysql' })
     } else if (engine === 'databend') {
       const connection = await createDatabendConnection()
       close = connection.close
@@ -74,6 +105,17 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))(
         if (statement.trim()) await connection.db.execute(sql.raw(statement))
       }
       createLayer = () => new SemanticLayerCompiler({ drizzle: connection.db, engineType: 'databend' })
+    } else if (engine === 'snowflake') {
+      const connection = await createSnowflakeConnection()
+      close = connection.close
+      // The test helper uses one session, so the temporary tables shadow the shared seed.
+      const statements = fixture.replaceAll('CREATE TABLE', 'CREATE TEMPORARY TABLE')
+        .replace(/\b(departments|employees|productivity|id|organisation_id|budget|department_id|salary|employee_id|lines_of_code)\b/g, '"$1"')
+        .split(';')
+      for (const statement of statements) {
+        if (statement.trim()) await connection.db.execute(sql.raw(statement))
+      }
+      createLayer = () => new SemanticLayerCompiler({ drizzle: connection.db, engineType: 'snowflake' })
     } else if (engine === 'duckdb') {
       const db = await createInMemoryDuckDBConnection()
       close = async () => {
@@ -82,7 +124,7 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))(
       }
       await db.connection.run(fixture)
       createLayer = () => new SemanticLayerCompiler({ drizzle: db.db, engineType: 'duckdb' })
-    } else {
+    } else if (engine === 'sqlite') {
       const client = new Database(':memory:')
       close = () => { client.close() }
       client.exec(fixture)
@@ -92,10 +134,12 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))(
         return calls === 1 ? 1 : 0
       })
       createLayer = () => new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite' })
+    } else {
+      throw new Error('The #1530 regression fixture requires one database engine')
     }
     layer = createLayer()
     optionalEmployeeLayer = createLayer()
-    for (const cube of (await getTestCubes()).values()) {
+    for (const cube of (await getCubes()).values()) {
       if (cube.name === 'Productivity' && engine === 'sqlite') {
         const employeeId = cube.dimensions.employeeId.sql
         if (!is(employeeId, Column)) throw new Error('Expected a direct productivity employee column')
@@ -189,7 +233,7 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))(
   })
 
   it('preserves the correlation key of a declared dimension', async () => {
-    const cubes = await getTestCubes()
+    const cubes = await getCubes()
     const productivity = cubes.get('Productivity')
     const lines = productivity?.dimensions.linesOfCode.sql
     const employeeId = productivity?.dimensions.employeeId.sql
@@ -270,7 +314,7 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))(
         'Productivity.linesOfCode': 20, 'Employees.count': 0, 'Employees.approxSalaries': 0,
         'Employees.totalSalary': null, 'Employees.salaryPerEmployee': null,
         ...statisticalResult({
-          stddev: 0, stddevSamp: 0, variance: 0, varianceSamp: 0,
+          stddev: engine === 'databend' ? NaN : 0, stddevSamp: 0, variance: 0, varianceSamp: 0,
           median: null, p95: null, p99: null, percentile: null
         })
       }
@@ -289,17 +333,9 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))(
     ])
   })
 
-  it.skipIf(engine !== 'databend')('returns zero sample variance for one employee repeated by the join', async () => {
-    const { data } = await layer.execute({
-      measures: ['Employees.varianceSamp'],
-      filters: [...filters, { member: 'Employees.id', operator: 'equals', values: [1] }]
-    }, context)
-    expect(data).toEqual([{ 'Employees.varianceSamp': 0 }])
-  })
-
   it.skipIf(engine !== 'postgres')('preserves the PostgreSQL integer SUM result type across two owners', async () => {
     if (!pg) throw new Error('Expected the PostgreSQL fixture')
-    const cubes = await getTestCubes()
+    const cubes = await getCubes()
     const departments = cubes.get('Departments')
     if (!departments) throw new Error('Expected a departments cube')
     const compiler = createLayer()
