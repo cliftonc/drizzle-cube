@@ -187,12 +187,19 @@ describe('aggregation by composite owner key', () => {
       INSERT INTO composite_items VALUES (1, 'A', 20);
       INSERT INTO item_witnesses VALUES (9, 1, 'A', 'east', 'store');
     `)
-    const { data } = await createLayer(true, { optionalOwner: true }).execute({
+    const layer = createLayer(true, { optionalOwner: true })
+    const retainedKeyQuery: SemanticQuery = {
       measures: query.measures,
       dimensions: ['Witnesses.id'],
-      filters: [{ member: 'Witnesses.id', operator: 'equals', values: [1, 9] }],
+      filters: [
+        { member: 'Witnesses.id', operator: 'equals', values: [1, 9] },
+        { member: 'Items.sku', operator: 'equals', values: ['a'] }
+      ],
       order: { 'Witnesses.id': 'asc' }
-    }, {})
+    }
+    const compiled = await layer.dryRun(retainedKeyQuery, {})
+    expect(compiled.sql).toMatch(/with\s+"items_agg"\s+as\s*\(/i)
+    const { data } = await layer.execute(retainedKeyQuery, {})
     expect(data).toEqual([
       { 'Witnesses.id': 1, 'Items.totalPrice': 10, 'Items.count': 1 },
       { 'Witnesses.id': 9, 'Items.totalPrice': 20, 'Items.count': 1 }
