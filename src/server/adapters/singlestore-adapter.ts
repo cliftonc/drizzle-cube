@@ -4,11 +4,22 @@
  * Handles SingleStore-specific behaviors and limitations
  */
 
+import { sql, type AnyColumn, type SQL } from 'drizzle-orm'
+import type { DatabaseCapabilities } from './base-adapter.js'
 import { MySQLAdapter } from './mysql-adapter.js'
 
 export class SingleStoreAdapter extends MySQLAdapter {
   getEngineType(): 'singlestore' {
     return 'singlestore'
+  }
+
+  override getCapabilities(): DatabaseCapabilities {
+    return { ...super.getCapabilities(), supportsPercentile: true }
+  }
+
+  // SingleStore documents ordered-set percentiles as aggregate functions in v7.8.
+  override buildPercentile(fieldExpr: AnyColumn | SQL, percentile: number): SQL {
+    return sql`PERCENTILE_CONT(${percentile / 100}) WITHIN GROUP (ORDER BY ${fieldExpr})`
   }
 
   // SingleStore inherits most MySQL functionality

@@ -68,12 +68,23 @@ identifies the records behind a group and can serve as the starting point for
 drill-through. A filtered measure still needs its own predicate, and COUNT(column)
 only counts contributors with a non-NULL argument.
 
-The record-key route requires one non-null numeric table primary key, local
-measure arguments, and a join shape that preserves the existing output groups.
-A direct-column sum from each of two owners uses the matched child records and
-counts each distinct parent once per group when the join links the child's
-foreign key to the parent's unique key. The same reduction serves scalar totals.
-The two routes currently apply on PostgreSQL, MySQL, SQLite and DuckDB.
+The owner key can span several columns. Project and rejoin every component of
+the declared primary key. A partial key can merge distinct owners even when
+their measure values differ. On engines with informational constraints, the
+data must satisfy the uniqueness declared in the model.
+
+Two related owners can share the filtered join when each child determines one
+parent through its full key. Group by the output tuple and the child key, then
+select one child per parent within each output group for the parent's aggregate.
+Each measure uses its own raw argument and the engine's aggregate function.
+The empty output tuple gives scalar totals. The same planner runs on all seven
+engines. Aggregate support and result types come from their database adapters.
+
+Preserve the join that determined which records qualify. A custom direct
+comparison and the equality join to a materialised CTE can select different
+records. A key-only CTE retains that equality when the owner key is available.
+Queries for which the planner detects an unsafe mixed-owner fallback return a
+validation error.
 
 ## Guard Rails
 

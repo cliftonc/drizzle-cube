@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import type { Cube } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
-import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { TestQueryBuilder, TestExecutor } from './helpers/test-utilities'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
@@ -145,7 +145,7 @@ describe('Primary-cube measures with a filter-only hasMany cube', () => {
     expect(Number(result.data[0]['Employees.totalSalary'])).toBe(expectedTotal)
   })
 
-  it.skipIf(!['postgres', 'mysql', 'sqlite', 'duckdb'].includes(getTestDatabaseType()))(
+  it(
     'sums qualifying employees and departments once in each output group', async () => {
       const budgets = await testExecutor.executeQuery({ measures: ['Departments.totalBudget'], dimensions: ['Departments.id'] })
       const budgetsById = new Map(budgets.data.map(row => [

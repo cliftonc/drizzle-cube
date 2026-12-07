@@ -277,7 +277,6 @@ describe(`Keys Deduplication (${dbType})`, () => {
 
     const analysis = semanticLayer.analyzeQuery(query, testSecurityContexts.org1)
     expect(analysis.querySummary.measureStrategy).not.toBe('keysDeduplication')
-    if (!['sqlite', 'postgres', 'duckdb', 'mysql'].includes(dbType)) return
     expect(analysis.querySummary.cteCount).toBe(0)
     const { data } = await semanticLayer.execute(query, testSecurityContexts.org1)
     expect(Object.fromEntries(data.map((row: Record<string, unknown>) =>

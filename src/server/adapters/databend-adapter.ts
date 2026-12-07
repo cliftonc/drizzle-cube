@@ -162,16 +162,19 @@ export class DatabendAdapter extends BaseDatabaseAdapter {
   // Statistical & Window Function Methods
   // ============================================
 
-  /**
-   * Databend capabilities - start conservative
-   */
   getCapabilities(): DatabaseCapabilities {
     return {
-      supportsPercentile: false,
+      supportsPercentile: true,
       supportsLateralJoins: false,
       supportsPercentileSubqueries: false,
       supportsLateralSubqueriesInCTE: false // Databend doesn't support LATERAL
     }
+  }
+
+  buildStddev(fieldExpr: AnyColumn | SQL, useSample = false): SQL | null {
+    if (useSample) return super.buildStddev(fieldExpr, true)
+    // Databend returns NaN for population deviation with no non-null values.
+    return sql`CASE WHEN COUNT(${fieldExpr}) = 0 THEN 0 ELSE STDDEV_POP(${fieldExpr}) END`
   }
 
   /**
@@ -180,15 +183,15 @@ export class DatabendAdapter extends BaseDatabaseAdapter {
    * and COVAR_SAMP(x,x) = VAR_SAMP(x) mathematically
    */
   buildVariance(fieldExpr: AnyColumn | SQL, useSample = false): SQL {
-    const fn = useSample ? 'COVAR_SAMP' : 'COVAR_POP'
-    return sql`COALESCE(${sql.raw(fn)}(${fieldExpr}, ${fieldExpr}), 0)`
+    // Databend returns Infinity for sample covariance with one non-null value.
+    if (useSample) {
+      return sql`CASE WHEN COUNT(${fieldExpr}) < 2 THEN 0 ELSE COVAR_SAMP(${fieldExpr}, ${fieldExpr}) END`
+    }
+    return sql`COALESCE(COVAR_POP(${fieldExpr}, ${fieldExpr}), 0)`
   }
 
-  /**
-   * Build Databend PERCENTILE aggregation
-   * Databend may support QUANTILE or PERCENTILE_CONT - start with unsupported
-   */
-  buildPercentile(_fieldExpr: AnyColumn | SQL, _percentile: number): SQL {
-    throw new Error('Percentile functions are not yet supported for Databend')
+  /** Databend's continuous quantile interpolates between values. */
+  buildPercentile(fieldExpr: AnyColumn | SQL, percentile: number): SQL {
+    return sql`QUANTILE_CONT(${percentile / 100})(${fieldExpr})`
   }
 }

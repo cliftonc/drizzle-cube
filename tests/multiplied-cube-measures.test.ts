@@ -3,7 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
 import type { BaseQueryDefinition, Cube, DatabaseExecutor, QueryContext, SemanticQuery } from '../src/server/types'
-import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
 const caller = testSecurityContexts.org1
@@ -23,6 +23,9 @@ const staff: Cube = defineCube('Staff', {
     activeCount: { name: 'activeCount', type: 'countDistinct', sql: employees.id, filters: [() => eq(employees.active, dbTrue)] },
     totalSalary: { name: 'totalSalary', type: 'sum', sql: employees.salary },
     activeSalary: { name: 'activeSalary', type: 'sum', sql: employees.salary, filters: [() => eq(employees.active, dbTrue)] },
+    approxSalaries: { name: 'approxSalaries', type: 'countDistinctApprox', sql: employees.salary },
+    salaryStddev: { name: 'salaryStddev', type: 'stddev', sql: employees.salary },
+    salaryVariance: { name: 'salaryVariance', type: 'varianceSamp', sql: employees.salary },
     activeRate: { name: 'activeRate', type: 'calculated', calculatedSql: '100.0 * {activeCount} / NULLIF({count}, 0)' },
     activeSalaryRate: { name: 'activeSalaryRate', type: 'calculated', calculatedSql: '100.0 * {activeSalary} / NULLIF({totalSalary}, 0)' }
   }
@@ -57,7 +60,7 @@ const cubes = new Map<string, Cube>([['Staff', staff], ['Workdays', workdays]])
 
 type StaffMeasure = 'count' | 'activeCount' | 'totalSalary' | 'activeSalary' | 'activeRate' | 'activeSalaryRate'
 
-describe.skipIf(!['postgres', 'mysql', 'sqlite', 'duckdb'].includes(getTestDatabaseType()))('Measures of a cube that the join repeats, grouped by the other cube', () => {
+describe('Measures of a cube that the join repeats, grouped by the other cube', () => {
   let executor: QueryExecutor
   let db: DatabaseExecutor['db']
   let close: () => void
@@ -74,7 +77,7 @@ describe.skipIf(!['postgres', 'mysql', 'sqlite', 'duckdb'].includes(getTestDatab
   })
 
   /** Each Staff measure by happiness level, over each staff member with a workday of that level once. */
-  async function expectedByLevel(): Promise<Map<string, Record<StaffMeasure, number>>> {
+  async function expectedByLevel(): Promise<Map<string, Record<StaffMeasure, number> & { ids: number[] }>> {
     const rows: { happinessIndex: number | null, id: number, active: unknown, salary: unknown }[] = await db
       .select({ happinessIndex: productivity.happinessIndex, id: employees.id, active: employees.active, salary: employees.salary })
       .from(productivity)
@@ -94,6 +97,7 @@ describe.skipIf(!['postgres', 'mysql', 'sqlite', 'duckdb'].includes(getTestDatab
       const totalSalary = all.reduce((total, member) => total + member.salary, 0)
       const activeSalary = active.reduce((total, member) => total + member.salary, 0)
       return [group, {
+        ids: [...byId.keys()],
         count: all.length,
         activeCount: active.length,
         totalSalary,
@@ -122,6 +126,35 @@ describe.skipIf(!['postgres', 'mysql', 'sqlite', 'duckdb'].includes(getTestDatab
     for (const [group, values] of expected) {
       for (const measure of measures) {
         expect(Number(got.get(group)?.[`Staff.${measure}`]), `${group} ${measure}`).toBeCloseTo(values[measure], 4)
+      }
+    }
+  })
+
+  it('preserves approximate, statistical, and calculated measures beside a sum', async () => {
+    const expected = await expectedByLevel()
+    const nativeMeasures = ['Staff.approxSalaries', 'Staff.salaryStddev', 'Staff.salaryVariance']
+    const got = await byLevel({
+      measures: [...nativeMeasures, 'Staff.totalSalary', 'Staff.activeSalaryRate'],
+      dimensions: ['Workdays.happinessLevel']
+    })
+
+    expect(new Set(got.keys())).toEqual(new Set(expected.keys()))
+    for (const [group, values] of expected) {
+      const row = got.get(group)
+      expect(Number(row?.['Staff.totalSalary']), group).toBe(values.totalSalary)
+      expect(Number(row?.['Staff.activeSalaryRate']), group).toBeCloseTo(values.activeSalaryRate, 4)
+
+      // The engine aggregates the same staff directly, with no workday join.
+      const { data: [baseline] } = await executor.execute(cubes, {
+        measures: nativeMeasures,
+        filters: [{ member: 'Staff.id', operator: 'equals', values: values.ids }]
+      }, caller)
+      expect(baseline).toBeDefined()
+      for (const measure of nativeMeasures) {
+        const value = baseline[measure]
+        expect(row?.[measure], `${group} ${measure}`).toEqual(
+          value === null ? null : expect.closeTo(Number(value), 4)
+        )
       }
     }
   })

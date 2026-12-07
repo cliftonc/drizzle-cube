@@ -1,5 +1,6 @@
-import { and, eq, getTableName, is, sql, Table } from 'drizzle-orm'
-import { resolveCubeBase, resolveSqlExpression } from '../../cube-utils.js'
+import { and, Column, eq, getTableName, is, sql, Table } from 'drizzle-orm'
+import { SQLiteTable } from 'drizzle-orm/sqlite-core'
+import { resolveCubeBase } from '../../cube-utils.js'
 import type { Cube, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
 import type { SelectionMap } from './shared.js'
@@ -18,14 +19,11 @@ export function buildRecordKeyQuery(
   if (!deduplication?.joinBack) return null
 
   const owner = cubes.get(deduplication.multipliedCubeName)
-  const [keyMember] = deduplication.primaryKeyDimensions
-  const keyDefinition = owner?.dimensions[keyMember]
-  if (!owner || !keyDefinition || deduplication.primaryKeyDimensions.length !== 1) {
-    throw new Error('Record key aggregation requires one owner key')
+  if (!owner || !deduplication.primaryKeyDimensions.length) {
+    throw new Error('Record key aggregation requires an owner key')
   }
   const base = resolveCubeBase(owner, context)
   if (!is(base.from, Table)) throw new Error('Record key aggregation requires an owner table')
-  const key = resolveSqlExpression(keyDefinition.sql, context)
   const derivedAlias = getTableName(base.from).toLowerCase() === 'record_keys' ? 'owner_record_keys' : 'record_keys'
   const column = (alias: string) => sql`${sql.identifier(derivedAlias)}.${sql.identifier(alias)}`
   const groupMembers = [...(query.dimensions ?? []), ...(query.timeDimensions ?? []).map(time => time.dimension)]
@@ -43,16 +41,27 @@ export function buildRecordKeyQuery(
     return column(alias)
   })
   const [filteredOwner] = plan.preAggregationCTEs ?? []
-  const matchedKey = filteredOwner
-    ? sql`${sql.identifier(filteredOwner.cteAlias)}.${sql.identifier(filteredOwner.joinKeys[0].targetColumn)}`
-    : key
-  keyFields.owner_key = sql`${matchedKey}`.as('owner_key')
+  const exactSQLiteKey = is(base.from, SQLiteTable) && deduplication.primaryKeyDimensions.length > 1
+  const keyMatches = deduplication.primaryKeyDimensions.map((member, index) => {
+    const key = owner.dimensions[member]?.sql
+    if (!is(key, Column)) throw new Error('Record key aggregation requires the planned owner key')
+    const alias = index === 0 ? 'owner_key' : `owner_key_${index}`
+    let matchedKey = sql`${key}`
+    if (filteredOwner) {
+      const joinKey = filteredOwner.joinKeys.find(join => join.targetColumn === key.name)
+      if (!joinKey) throw new Error('Record key aggregation requires the planned filtered owner key')
+      matchedKey = sql`${sql.identifier(filteredOwner.cteAlias)}.${sql.identifier(joinKey.targetColumn)}`
+    }
+    // SQLite column and primary-key collations can differ. Compare the exact
+    // stored identity without changing the collation of any query dimension.
+    keyFields[alias] = (exactSQLiteKey ? sql`${matchedKey} COLLATE BINARY` : matchedKey).as(alias)
+    return eq(exactSQLiteKey ? sql`${key} COLLATE BINARY` : sql`${key}`, column(alias))
+  })
 
   // Group by the projected positions so parameterised expressions bind once.
   const positions = Object.keys(keyFields).map((_, index) => sql`${index + 1}`.inlineParams())
   const keys = selectFiltered(keyFields).groupBy(...positions).as(derivedAlias)
-  const matchKey = eq(sql`${key}`, column('owner_key'))
-  const joinCondition = base.where ? and(matchKey, sql`(${base.where})`) : matchKey
+  const joinCondition = and(...keyMatches, base.where && sql`(${base.where})`)
   let result = context.db.select(outerFields).from(keys).leftJoin(base.from, joinCondition)
   if (groupColumns.length) result = result.groupBy(...groupColumns)
   // HAVING sees the rejoined owner table, including when a key CTE filtered

@@ -7,9 +7,11 @@
 import {
   and,
   eq,
+  is,
   sql,
   SQL
 } from 'drizzle-orm'
+import { SQLiteTable } from 'drizzle-orm/sqlite-core'
 
 import type {
   SemanticQuery,
@@ -92,8 +94,13 @@ export class CTEBuilder {
       cteQuery = cteQuery.where(combinedWhere)
     }
 
-    // All CTEs now use GROUP BY for pre-aggregation
-    const groupByFields = this.buildCTEGroupByFields(cteInfo, cube, query, context)
+    // The key-only record CTE already reads each complete owner key once.
+    // Keep its original projected column collations for the planned join
+    // without merging keys that differ under the table's PRIMARY KEY collation.
+    const readsSQLiteOwnerKeys = queryPlan.keysDeduplication?.joinBack &&
+      queryPlan.keysDeduplication.multipliedCubeName === cube.name &&
+      cteInfo.joinKeys.length > 1 && !cteInfo.measures.length && is(cubeBase.from, SQLiteTable)
+    const groupByFields = readsSQLiteOwnerKeys ? [] : this.buildCTEGroupByFields(cteInfo, cube, query, context)
 
     if (groupByFields.length > 0) {
       cteQuery = cteQuery.groupBy(...groupByFields)

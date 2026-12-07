@@ -78,7 +78,7 @@ export class DrizzlePlanBuilder {
         cteReason: cte.cteReason
       })),
       keysDeduplication: keysDeduplicationMeta,
-      relatedSums: simpleSource.relatedSums,
+      relatedAggregates: simpleSource.relatedAggregates,
       existenceJoins: plan.existenceJoins,
       warnings: plan.warnings.length > 0 ? plan.warnings : undefined
     }
@@ -332,8 +332,8 @@ export class DrizzlePlanBuilder {
       return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
     }
 
-    if (queryPlan.relatedSums) {
-      return buildMixedOwnerQuery(queryPlan.relatedSums, query, context, selectFiltered, this.queryBuilder)
+    if (queryPlan.relatedAggregates) {
+      return buildMixedOwnerQuery(queryPlan.relatedAggregates, query, context, selectFiltered, this.queryBuilder)
     }
 
     const modifiedSelections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)

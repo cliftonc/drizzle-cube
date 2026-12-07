@@ -134,6 +134,15 @@ tests/
 | `npm run test:client:watch` | Watch mode (client) |
 | `npm run test:coverage:complete` | Full coverage across all engines + client |
 
+### SingleStore aggregate regression
+
+Run the SingleStore regression against a disposable local dev server with
+`TEST_SINGLESTORE_PORT=<port> npm run test:sqlite -- tests/aggregate-fanout-singlestore.test.ts`.
+Supply `TEST_SINGLESTORE_PASSWORD` in the environment if the local root account
+has a password. SQLite satisfies the shared test setup. The native cases open
+a SingleStore connection, check its version, and create and remove their own
+database. Without the port, only the SingleStore SQL generation cases run.
+
 ## Guard Rails
 
 1. **Security context mandatory** — all test cubes define `sql: (securityContext) => ...` row-level filter; tests must validate org isolation
