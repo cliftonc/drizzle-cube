@@ -7,11 +7,17 @@ import { SemanticLayerCompiler } from '../src/server/compiler'
 import { defineCube } from '../src/server/cube-utils'
 import type { Cube, SemanticQuery } from '../src/server/types'
 
-const items = sqliteTable('composite_items', {
+const compositeItems = sqliteTable('composite_items', {
   batch: integer().notNull(),
   sku: text().notNull(),
   price: integer()
 }, table => [primaryKey({ columns: [table.batch, table.sku] })])
+
+const singleKeyItems = sqliteTable('composite_items', {
+  batch: integer().notNull(),
+  sku: text().notNull(),
+  price: integer()
+}, table => [primaryKey({ columns: [table.sku] })])
 
 const witnesses = sqliteTable('item_witnesses', {
   id: integer().primaryKey(),
@@ -56,13 +62,17 @@ describe('aggregation by composite owner key', () => {
   afterEach(() => database.close())
 
   function createLayer(completeKey: boolean, {
-    optionalOwner = false, exactSkuMatch = false, reverseLeftJoin = false, ownerJoinType = 'left'
+    optionalOwner = false, exactSkuMatch = false, reverseLeftJoin = false, ownerJoinType = 'left',
+    singleKey = false, batchKey = !singleKey
   }: {
     optionalOwner?: boolean
     exactSkuMatch?: boolean
     reverseLeftJoin?: boolean
     ownerJoinType?: 'left' | 'inner'
+    singleKey?: boolean
+    batchKey?: boolean
   } = {}) {
+    const items = singleKey ? singleKeyItems : compositeItems
     const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
     let itemsCube: Cube
     const alternativeCube = defineCube('Alternative', {
@@ -74,7 +84,7 @@ describe('aggregation by composite owner key', () => {
           targetCube: () => itemsCube,
           relationship: 'belongsTo',
           on: [
-            { source: alternative.batch, target: items.batch },
+            ...(!singleKey ? [{ source: alternative.batch, target: items.batch }] : []),
             { source: alternative.sku, target: items.sku }
           ]
         }
@@ -90,7 +100,7 @@ describe('aggregation by composite owner key', () => {
             relationship: 'belongsTo' as const,
             sqlJoinType: ownerJoinType,
             on: [
-              { source: witnesses.batch, target: items.batch },
+              ...(!singleKey ? [{ source: witnesses.batch, target: items.batch }] : []),
               { source: witnesses.sku, target: items.sku }
             ]
           }
@@ -124,7 +134,7 @@ describe('aggregation by composite owner key', () => {
           relationship: 'hasMany',
           sqlJoinType: reverseLeftJoin ? 'left' : 'inner',
           on: [
-            { source: items.batch, target: witnesses.batch },
+            ...(!singleKey ? [{ source: items.batch, target: witnesses.batch }] : []),
             {
               source: items.sku,
               target: witnesses.sku,
@@ -135,7 +145,7 @@ describe('aggregation by composite owner key', () => {
       },
       dimensions: {
         sku: { name: 'sku', type: 'string', sql: items.sku, primaryKey: completeKey },
-        batch: { name: 'batch', type: 'number', sql: items.batch, primaryKey: true },
+        batch: { name: 'batch', type: 'number', sql: items.batch, primaryKey: batchKey },
         price: { name: 'price', type: 'number', sql: items.price }
       },
       measures: {
@@ -222,6 +232,45 @@ describe('aggregation by composite owner key', () => {
     ])
   })
 
+  describe('a reversed SQLite text key comparison', () => {
+    beforeEach(() => database.exec(`
+      DROP TABLE composite_items;
+      CREATE TABLE composite_items (
+        batch INTEGER NOT NULL, sku TEXT COLLATE NOCASE NOT NULL, price INTEGER,
+        PRIMARY KEY (sku COLLATE BINARY)
+      );
+      INSERT INTO composite_items VALUES (1, 'a', 10), (1, 'A', 20), (1, 'b', 30);
+      INSERT INTO item_witnesses VALUES (9, 1, 'A', 'east', 'store'), (10, 1, 'B', 'east', 'store');
+    `))
+
+    it('keeps both exact owner keys and the unmatched witness group', async () => {
+      const layer = createLayer(true, { reverseLeftJoin: true, singleKey: true })
+      const { data } = await layer.execute({
+        measures: query.measures,
+        dimensions: ['Witnesses.id'],
+        filters: [{ member: 'Witnesses.id', operator: 'equals', values: [1, 9, 10] }],
+        order: { 'Witnesses.id': 'asc' }
+      }, {})
+      expect(data).toEqual([
+        { 'Witnesses.id': 1, 'Items.totalPrice': 10, 'Items.count': 1 },
+        { 'Witnesses.id': 9, 'Items.totalPrice': 20, 'Items.count': 1 },
+        { 'Witnesses.id': 10, 'Items.totalPrice': null, 'Items.count': 0 }
+      ])
+    })
+
+    it('rejects owner-dimension groups when key-only projection cannot preserve the CTE comparison', async () => {
+      const measures = ['Items.totalPrice', 'Items.count']
+      await expect(createLayer(true, { reverseLeftJoin: true, singleKey: true }).execute({
+        ...query,
+        measures,
+        dimensions: [...(query.dimensions ?? []), 'Items.price']
+      }, {})).rejects.toMatchObject({
+        name: 'QueryValidationError',
+        reasons: [{ code: 'server.errors.aggregateJoinCollation', members: measures }]
+      })
+    })
+  })
+
   it('aggregates within owner-dimension groups when the direct and CTE joins compare keys in the same order', async () => {
     const { data } = await createLayer(true, { optionalOwner: true, ownerJoinType: 'inner' }).execute({
       ...query,
@@ -269,8 +318,8 @@ describe('aggregation by composite owner key', () => {
     })))
   })
 
-  it('rejects a cube that declares only part of the owner identity', async () => {
-    await expect(createLayer(false).execute({ ...query, filters: undefined }, {})).rejects.toMatchObject({
+  it.each([true, false])('rejects an incomplete composite identity (batch key selected: %s)', async batchKey => {
+    await expect(createLayer(false, { batchKey }).execute({ ...query, filters: undefined }, {})).rejects.toMatchObject({
       name: 'QueryValidationError',
       reasons: [{ code: 'server.errors.incompleteRecordKey', members: query.measures }]
     })

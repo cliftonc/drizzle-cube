@@ -49,7 +49,8 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
   if (!primaryTable || !ownerTable || !hasDistinctRelations(primaryTable, joins, context)) return
 
   const keys = recordKeys(owner, ownerTable, engine)
-  if (!keys || (keys !== 'invalidComposite' && keys.length === 1 && preferLegacyKeys)) return
+  if (!keys || (keys !== 'invalidComposite' && keys.length === 1 &&
+    isNumericKey(keys[0].column) && preferLegacyKeys)) return
   const filters = flattenFilters(query.filters ?? [])
   const filteredMeasures = filters.map(({ member }) => member).filter(member => {
     const [cube, field] = member.split('.')
@@ -69,10 +70,10 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
 
   // SQLite may use a different collation if the CTE puts the other column
   // on the left. Forward joins with the same ordered pairs are unaffected.
-  const comparesSQLiteComposite = preAggregation && keys !== 'invalidComposite' && keys.length > 1 &&
+  const comparesSQLiteKey = preAggregation && keys !== 'invalidComposite' &&
     ownerJoin?.joinDef.on.some(({ source, target }) => sqliteKeyCanMatchSeveralRows(source, target, true) &&
       !preAggregation.joinKeys.some(key => key.sourceColumnObj === source && key.targetColumnObj === target))
-  let keepFilteredKeys = Boolean(comparesOwner || comparesSQLiteComposite || preAggregation?.propagatingFilters?.length)
+  let keepFilteredKeys = Boolean(comparesOwner || comparesSQLiteKey || preAggregation?.propagatingFilters?.length)
   const groupsByOwner = groupMembers.some(member => member.startsWith(`${owner.name}.`))
   // Removing a CTE on the nullable side can move its row filters from inside
   // the joined relation into WHERE and discard a preserved output group.
@@ -82,7 +83,7 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
       return cube === owner.name && Boolean(owner.dimensions[field])
     }
     // The CTE group builder can group an unmatched owner by its source FK.
-    if (!comparesSQLiteComposite && groupMembers.some(ownerDimension)) return
+    if (!comparesSQLiteKey && groupMembers.some(ownerDimension)) return
     keepFilteredKeys ||= Boolean(filters.some(({ member }) => ownerDimension(member)) ||
         query.timeDimensions?.some(time => time.dateRange && ownerDimension(time.dimension)))
   }
@@ -124,7 +125,7 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
     !keys.every(({ column }) => preAggregation.joinKeys.some(join => join.targetColumnObj === column)) ||
     groupsByOwner || intermediates.length > 0
   )) {
-    if (comparesSQLiteComposite) {
+    if (comparesSQLiteKey) {
       return {
         type: 'invalidKey',
         diagnostic: {
@@ -173,27 +174,25 @@ export function incompleteLegacyRecordKey(
 function recordKeys(owner: Cube, table: Table, engine: OptimiserEngineType | undefined): ColumnRef[] | 'invalidComposite' | undefined {
   const dimensions = Object.entries(owner.dimensions).filter(([, dimension]) => dimension.primaryKey)
   const declared = getDeclaredPrimaryKey(table)
-  if (declared.length <= 1 && dimensions.length <= 1) {
-    const [entry] = dimensions
-    const column = entry?.[1].sql
-    if (is(column, Column) && column === declared[0] && column.primary && column.notNull &&
-      (column.dataType === 'number' || column.dataType === 'bigint')) {
-      return [{ column, alias: `${owner.name}.${entry[0]}` }]
-    }
-    return
-  }
+  if (!declared.length || (declared.length === 1 && !dimensions.length)) return
 
-  if (getNonNullablePrimaryKey(table, engine).length !== declared.length) return 'invalidComposite'
   const columns = new Set<Column>()
   const keys: ColumnRef[] = []
   for (const [name, dimension] of dimensions) {
     const column = dimension.sql
-    if (!is(column, Column) || !declared.includes(column) || columns.has(column)) break
+    if (!is(column, Column) || !declared.includes(column)) return
+    if (columns.has(column)) continue
     columns.add(column)
     keys.push({ column, alias: `${owner.name}.${name}` })
   }
-  if (declared.length > 1 && keys.length === dimensions.length && keys.length === declared.length) return keys
-  return 'invalidComposite'
+  if (keys.length < declared.length) return 'invalidComposite'
+  if (keys.length !== dimensions.length || !getNonNullablePrimaryKey(table, engine).length) return
+  if (keys.length === 1 && !isNumericKey(keys[0].column) && keys[0].column.dataType !== 'string') return
+  return keys
+}
+
+function isNumericKey(column: Column): boolean {
+  return column.dataType === 'number' || column.dataType === 'bigint'
 }
 
 function isRightOrFull(type: string | undefined): boolean {

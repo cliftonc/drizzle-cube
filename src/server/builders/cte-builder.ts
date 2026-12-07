@@ -99,7 +99,7 @@ export class CTEBuilder {
     // without merging keys that differ under the table's PRIMARY KEY collation.
     const readsSQLiteOwnerKeys = queryPlan.keysDeduplication?.joinBack &&
       queryPlan.keysDeduplication.multipliedCubeName === cube.name &&
-      cteInfo.joinKeys.length > 1 && !cteInfo.measures.length && is(cubeBase.from, SQLiteTable)
+      !cteInfo.measures.length && is(cubeBase.from, SQLiteTable)
     const groupByFields = readsSQLiteOwnerKeys ? [] : this.buildCTEGroupByFields(cteInfo, cube, query, context)
 
     if (groupByFields.length > 0) {

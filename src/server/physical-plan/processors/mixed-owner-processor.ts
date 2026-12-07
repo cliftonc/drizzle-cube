@@ -1,10 +1,15 @@
-import { max, sql } from 'drizzle-orm'
+import { is, max, sql, type Column } from 'drizzle-orm'
+import { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type { QueryContext, RelatedAggregates, SemanticQuery } from '../../types/index.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
 import type { SelectionMap } from './shared.js'
 
 function matchedColumn(column: string) {
   return sql`${sql.identifier('matched_records')}.${sql.identifier(column)}`
+}
+
+function ownerIdentity(key: Column) {
+  return is(key, SQLiteColumn) && key.dataType === 'string' ? sql`${key} COLLATE BINARY` : key
 }
 
 /** Aggregate each matched child and parent once per group. */
@@ -24,15 +29,28 @@ export function buildMixedOwnerQuery(
     return matchedColumn(alias)
   })
   const groupKeys = groups.map(({ column }) => column)
-  // The child key determines the parent key and both owners’ raw values. Window
-  // evaluation follows GROUP BY, so each parent is selected once per group.
-  const parentPartition = sql.join([...groupKeys, ...parent.keys.map(key => max(key))], sql`, `)
-  const childOrder = sql.join([...child.keys], sql`, `)
+  const childKeys = child.keys.map(ownerIdentity)
+  const parentKeys = parent.keys.map(ownerIdentity)
+  // A text join can compare less strictly than the parent's unique key.
+  // Keep each matched pair, then choose one contribution for each owner.
+  // Integral joins identify one parent and need only the parent window.
+  const groupByPair = parent.keys.some(key => key.dataType === 'string')
+  const groupBy = [...groupKeys, ...childKeys]
+  if (groupByPair) groupBy.push(...parentKeys)
+  const parentPartition = sql.join([...groupKeys, ...(groupByPair ? parentKeys : parent.keys.map(key => max(key)))], sql`, `)
+  const childOrder = sql.join(childKeys, sql`, `)
+  if (groupByPair) {
+    const childPartition = sql.join([...groupKeys, ...childKeys], sql`, `)
+    keyFields.child_position = sql`row_number() over (partition by ${childPartition} order by ${sql.join(parentKeys, sql`, `)})`.as('child_position')
+  }
   const totals: SelectionMap = {}
   for (const [index, { member, measure, value }] of child.measures.entries()) {
     const alias = `child_value_${index}`
     keyFields[alias] = max(value).as(alias)
-    totals[member] = builder.buildMeasureExpression({ ...measure, sql: matchedColumn(alias) }, context).as(member)
+    const childValue = groupByPair
+      ? sql`case when ${matchedColumn('child_position')} = 1 then ${matchedColumn(alias)} end`
+      : matchedColumn(alias)
+    totals[member] = builder.buildMeasureExpression({ ...measure, sql: childValue }, context).as(member)
   }
   for (const [index, { member, measure, value }] of parent.measures.entries()) {
     const alias = `parent_value_${index}`
@@ -43,7 +61,7 @@ export function buildMixedOwnerQuery(
   const records = selectFiltered({
     ...keyFields,
     parent_position: sql`row_number() over (partition by ${parentPartition} order by ${childOrder})`.as('parent_position')
-  }).groupBy(...groupKeys, ...child.keys).as('matched_records')
+  }).groupBy(...groupBy).as('matched_records')
 
   for (const member of query.measures ?? []) output[member] = totals[member]
   let result = context.db.select(output).from(records)

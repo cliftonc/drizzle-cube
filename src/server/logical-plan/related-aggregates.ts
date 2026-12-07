@@ -8,6 +8,7 @@ import { filterReadsOnly } from '../physical-plan/processors/joins-processor.js'
 import type { Cube, Measure, QueryContext, RelatedAggregates } from '../types/index.js'
 import type { OptimiserEngineType } from './optimiser.js'
 import { getNonNullablePrimaryKey } from './table-primary-key.js'
+import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 import { multipliesRows } from './existence-joins.js'
 import { deduplicationRowSource } from './planner-utils.js'
@@ -24,7 +25,8 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
   const declaredKeys = getNonNullablePrimaryKey(table, engine)
   const keyDimensions = Object.values(cube.dimensions).filter(dimension => dimension.primaryKey)
   if (!declaredKeys.length || keyDimensions.length !== declaredKeys.length ||
-    declaredKeys.some(column => !integral(column) || !keyDimensions.some(dimension => dimension.sql === column))) return
+    declaredKeys.some(column => !(integral(column) || column.dataType === 'string') ||
+      !keyDimensions.some(dimension => dimension.sql === column))) return
   const measures: RelatedAggregates['child']['measures'] = []
   for (const member of members) {
     const measure = cube.measures[member.split('.')[1]]
@@ -54,7 +56,8 @@ export function planRelatedAggregates({ primaryCube, joins, preAggregations, cub
     membersByOwner.has(join.sourceCubeName) && membersByOwner.has(join.target.name))
   if (!link || link.joinDef.relationship !== 'belongsTo') return
   const edges = link.joinDef.on
-  if (!edges.length || edges.some(edge => edge.as || !integral(edge.source))) return
+  if (!edges.length || edges.some(edge => edge.as || !(integral(edge.source) && integral(edge.target) ||
+    edge.source.dataType === 'string' && edge.target.dataType === 'string'))) return
 
   // Replacing CTEs can change the matching rows if a CTE absorbs another
   // relation or applies its own propagated filters, or if the join is optional.
@@ -89,6 +92,10 @@ export function planRelatedAggregates({ primaryCube, joins, preAggregations, cub
   if (preAggregations.some(cte => {
     const { keys } = cte.cube.name === firstName ? first : second
     if (!coversKey(keys, cte.joinKeys.map(key => key.targetColumnObj))) return true
+    // Reversing a SQLite text comparison can change which rows qualify.
+    const original = joins.find(join => join.target.cube === cte.cube)
+    if (original?.joinDef.on.some(({ source, target }) => sqliteKeyCanMatchSeveralRows(source, target, true) &&
+      !cte.joinKeys.some(key => key.sourceColumnObj === source && key.targetColumnObj === target))) return true
     // A downstream CTE entry can replace a different planned join. Its
     // primary FROM entry is never joined, and the same child-to-parent edge
     // can be lowered directly without changing the selected parent.

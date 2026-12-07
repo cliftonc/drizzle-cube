@@ -41,7 +41,7 @@ export function buildRecordKeyQuery(
     return column(alias)
   })
   const [filteredOwner] = plan.preAggregationCTEs ?? []
-  const exactSQLiteKey = is(base.from, SQLiteTable) && deduplication.primaryKeyDimensions.length > 1
+  const exactSQLiteKey = is(base.from, SQLiteTable)
   const keyMatches = deduplication.primaryKeyDimensions.map((member, index) => {
     const key = owner.dimensions[member]?.sql
     if (!is(key, Column)) throw new Error('Record key aggregation requires the planned owner key')
