@@ -780,7 +780,7 @@
   "server.errors.cubeNotFound": "Cube '{cubeName}' not found",
   "server.errors.noCubesInQuery": "No cubes found in query",
   "server.errors.aggregateCustomJoinComparison": "Cannot preserve aggregate totals across the custom join comparison for '{cubeName}'.",
-  "server.errors.aggregateJoinCollation": "Cannot preserve aggregate totals for '{cubeName}' because the SQLite join can compare its composite key differently after aggregation.",
+  "server.errors.aggregateJoinCollation": "Cannot preserve aggregate totals for '{cubeName}' because the SQLite join can compare its record key differently after aggregation.",
   "server.errors.mixedAggregateGrain": "Cannot preserve aggregate totals for {members} because the joined rows can repeat a record counted by a measure.",
   "server.errors.dbAdapterRequired": "DatabaseExecutor must have a databaseAdapter property",
   "server.errors.rlsRequiresTransactions": "rlsSetup requires a database driver that supports transactions (db.transaction)",

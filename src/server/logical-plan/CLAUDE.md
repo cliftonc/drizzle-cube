@@ -69,13 +69,16 @@ drill-through. A filtered measure still needs its own predicate, and COUNT(colum
 only counts contributors with a non-NULL argument.
 
 The owner key can span several columns. Project and rejoin every component of
-the declared primary key. A partial key can merge distinct owners even when
-their measure values differ. On engines with informational constraints, the
-data must satisfy the uniqueness declared in the model.
+the declared primary key. Refuse a strict subset of a declared key. If the
+database metadata does not establish the model's full key, preserve the
+existing model-key route. On engines with informational constraints, the data
+must satisfy the uniqueness declared in the model.
 
 Two related owners can share the filtered join when each child determines one
 parent through its full key. Group by the output tuple and the child key, then
 select one child per parent within each output group for the parent's aggregate.
+Text comparisons can match multiple stored parent keys. In that case group by
+both identities and select each child and each parent once within the group.
 Each measure uses its own raw argument and the engine's aggregate function.
 The empty output tuple gives scalar totals. The same planner runs on all seven
 engines. Aggregate support and result types come from their database adapters.

@@ -2,16 +2,17 @@ import Database from 'better-sqlite3'
 import { gt, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js'
-import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey } from 'drizzle-orm/pg-core'
+import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, uuid } from 'drizzle-orm/pg-core'
+import postgres from 'postgres'
 import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { SemanticLayerCompiler } from '../src/server/compiler'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
-import type { SemanticQuery } from '../src/server/types'
+import type { DrizzleDatabase, SemanticQuery } from '../src/server/types'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { getTestCubes } from './helpers/test-cubes'
-import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
 import { TestExecutor } from './helpers/test-utilities'
 
 describe('aggregates from related record owners', () => {
@@ -197,13 +198,13 @@ describe('aggregates from related record owners', () => {
 it('uses both parts of each related owner key in each group', async () => {
   const branches = sqliteTable('branches', {
     region: integer().notNull(),
-    branch: integer().notNull(),
+    branch: text().notNull(),
     budget: integer()
   }, table => [primaryKey({ columns: [table.region, table.branch] })])
   const staff = sqliteTable('staff', {
     region: integer().notNull(),
     staffId: integer('staff_id').notNull(),
-    branch: integer().notNull(),
+    branch: text().notNull(),
     salary: integer()
   }, table => [primaryKey({ columns: [table.region, table.staffId] })])
   const tasks = sqliteTable('tasks', {
@@ -214,18 +215,18 @@ it('uses both parts of each related owner key in each group', async () => {
   const database = new Database(':memory:')
   try {
     database.exec(`
-      CREATE TABLE branches (region INTEGER NOT NULL, branch INTEGER NOT NULL, budget INTEGER, PRIMARY KEY (region, branch));
-      CREATE TABLE staff (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, branch INTEGER NOT NULL, salary INTEGER, PRIMARY KEY (region, staff_id));
+      CREATE TABLE branches (region INTEGER NOT NULL, branch TEXT NOT NULL, budget INTEGER, PRIMARY KEY (region, branch));
+      CREATE TABLE staff (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, branch TEXT COLLATE NOCASE NOT NULL, salary INTEGER, PRIMARY KEY (region, staff_id));
       CREATE TABLE tasks (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, category TEXT NOT NULL);
-      INSERT INTO branches VALUES (1, 1, 100), (2, 1, 100), (3, 1, NULL);
-      INSERT INTO staff VALUES (1, 1, 1, 10), (1, 2, 1, 20), (2, 1, 1, 30), (3, 1, 1, 40);
-      INSERT INTO tasks VALUES (1, 1, 'A'), (1, 1, 'A'), (1, 2, 'A'), (2, 1, 'A'), (2, 1, 'B'), (3, 1, 'A'), (3, 1, 'C');
+      INSERT INTO branches VALUES (1, 'a', 100), (2, 'a', 100), (3, 'A', 200), (3, 'a', NULL), (4, 'a', NULL);
+      INSERT INTO staff VALUES (1, 1, 'a', 10), (1, 2, 'a', 20), (2, 1, 'a', 30), (3, 1, 'a', 40), (4, 1, 'a', 50);
+      INSERT INTO tasks VALUES (1, 1, 'A'), (1, 1, 'A'), (1, 2, 'A'), (2, 1, 'A'), (2, 1, 'B'), (3, 1, 'A'), (3, 1, 'C'), (4, 1, 'D');
     `)
     const branchesCube = defineCube('Branches', {
       sql: () => ({ from: branches, where: sql`true` }),
       dimensions: {
         region: { name: 'region', type: 'number', sql: branches.region, primaryKey: true },
-        branch: { name: 'branch', type: 'number', sql: branches.branch, primaryKey: true }
+        branch: { name: 'branch', type: 'string', sql: branches.branch, primaryKey: true }
       },
       measures: {
         budget: { name: 'budget', type: 'sum', sql: branches.budget },
@@ -273,33 +274,34 @@ it('uses both parts of each related owner key in each group', async () => {
       order: { 'Tasks.category': 'asc' }
     }, { organisationId: 1 })
     expect(data).toEqual([
-      { 'Tasks.category': 'A', 'Staff.salary': 100, 'Branches.budget': 200, 'Branches.countWithBudget': 2 },
+      { 'Tasks.category': 'A', 'Staff.salary': 100, 'Branches.budget': 400, 'Branches.countWithBudget': 3 },
       { 'Tasks.category': 'B', 'Staff.salary': 30, 'Branches.budget': 100, 'Branches.countWithBudget': 1 },
-      { 'Tasks.category': 'C', 'Staff.salary': 40, 'Branches.budget': null, 'Branches.countWithBudget': 0 }
+      { 'Tasks.category': 'C', 'Staff.salary': 40, 'Branches.budget': 200, 'Branches.countWithBudget': 1 },
+      { 'Tasks.category': 'D', 'Staff.salary': 50, 'Branches.budget': null, 'Branches.countWithBudget': 0 }
     ])
   } finally {
     database.close()
   }
 })
 
-it('uses an implicitly non-null PostgreSQL composite parent key', async () => {
+describe('PostgreSQL UUID owner keys', () => {
   const branches = pgTable('pg_branches', {
     region: pgInteger(),
-    id: pgInteger(),
+    id: uuid(),
     budget: pgInteger()
   }, table => [pgPrimaryKey({ columns: [table.region, table.id] })])
   const staff = pgTable('pg_staff', {
-    id: pgInteger().primaryKey(),
+    id: uuid().primaryKey(),
     region: pgInteger(),
-    branch: pgInteger(),
+    branch: uuid(),
     salary: pgInteger()
   })
-  const tasks = pgTable('pg_tasks', { staffId: pgInteger(), category: pgInteger() })
+  const tasks = pgTable('pg_tasks', { staffId: uuid('staff_id'), category: pgInteger() })
   const branchesCube = defineCube('Branches', {
     sql: () => ({ from: branches, where: sql`true` }),
     dimensions: {
       region: { name: 'region', type: 'number', sql: branches.region, primaryKey: true },
-      id: { name: 'id', type: 'number', sql: branches.id, primaryKey: true }
+      id: { name: 'id', type: 'string', sql: branches.id, primaryKey: true }
     },
     measures: { budget: { name: 'budget', type: 'sum', sql: branches.budget } }
   })
@@ -310,8 +312,11 @@ it('uses an implicitly non-null PostgreSQL composite parent key', async () => {
   })
   const staffCube = defineCube('Staff', {
     sql: () => ({ from: staff, where: sql`true` }),
-    dimensions: { id: { name: 'id', type: 'number', sql: staff.id, primaryKey: true } },
-    measures: { salary: { name: 'salary', type: 'sum', sql: staff.salary } },
+    dimensions: { id: { name: 'id', type: 'string', sql: staff.id, primaryKey: true } },
+    measures: {
+      salary: { name: 'salary', type: 'sum', sql: staff.salary },
+      count: { name: 'count', type: 'countDistinct', sql: staff.id }
+    },
     joins: {
       Branches: {
         targetCube: branchesCube, relationship: 'belongsTo', sqlJoinType: 'inner',
@@ -323,11 +328,39 @@ it('uses an implicitly non-null PostgreSQL composite parent key', async () => {
       }
     }
   })
-  const layer = new SemanticLayerCompiler({ drizzle: postgresDrizzle.mock(), engineType: 'postgres' })
-  for (const cube of [staffCube, branchesCube, tasksCube]) layer.registerCube(cube)
-  const { sql: statement } = await layer.dryRun({
-    measures: ['Staff.salary', 'Branches.budget'],
-    dimensions: ['Tasks.category']
-  }, { organisationId: 1 })
-  expect(statement.replace(/\s+/g, ' ')).toMatch(/partition by .*max\("pg_branches"\."region"\).*max\("pg_branches"\."id"\)/i)
+  function compiler(db: DrizzleDatabase) {
+    const layer = new SemanticLayerCompiler({ drizzle: db, engineType: 'postgres' })
+    for (const cube of [staffCube, branchesCube, tasksCube]) layer.registerCube(cube)
+    return layer
+  }
+  const dimensions = ['Tasks.category']
+  const related = { measures: ['Staff.salary', 'Branches.budget'], dimensions }
+  it('uses both columns of an implicitly non-null composite parent key', async () => {
+    const { sql: statement } = await compiler(postgresDrizzle.mock()).dryRun(related, {})
+    expect(statement.replace(/\s+/g, ' ')).toMatch(/partition by [^)]*"pg_branches"\."region", "pg_branches"\."id"/i)
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('counts each UUID owner once despite repeated witnesses and equal values', async () => {
+    const client = postgres(process.env.TEST_DATABASE_URL ?? 'postgresql://test:test@localhost:54333/drizzle_cube_test', { max: 1 })
+    try {
+      await client.unsafe(`
+        CREATE TEMP TABLE pg_branches (region integer, id uuid, budget integer, PRIMARY KEY (region,id));
+        CREATE TEMP TABLE pg_staff (id uuid PRIMARY KEY, region integer, branch uuid, salary integer);
+        CREATE TEMP TABLE pg_tasks (staff_id uuid, category integer);
+      `).simple()
+      const db = postgresDrizzle(client)
+      const first = '00000000-0000-0000-0000-000000000001'
+      const second = '00000000-0000-0000-0000-000000000002'
+      await db.insert(branches).values({ region: 1, id: first, budget: 7 })
+      await db.insert(staff).values([first, second].map(id => ({ id, branch: first, region: 1, salary: 1000 })))
+      await db.insert(tasks).values([first, first, second].map(staffId => ({ staffId, category: 1 })))
+      const layer = compiler(db)
+      expect((await layer.execute({ measures: ['Staff.salary', 'Staff.count'], dimensions }, {})).data)
+        .toEqual([{ 'Tasks.category': 1, 'Staff.salary': 2000, 'Staff.count': 2 }])
+      expect((await layer.execute(related, {})).data)
+        .toEqual([{ 'Tasks.category': 1, 'Staff.salary': 2000, 'Branches.budget': 7 }])
+    } finally {
+      await client.end()
+    }
+  })
 })
