@@ -31,6 +31,8 @@ import { FilterCacheManager } from './filter-cache.js'
 import { DrizzleSqlBuilder } from './physical-plan/drizzle-sql-builder.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { listExistenceJoins } from './logical-plan/existence-joins.js'
+import { mixedAggregateFallbackDiagnostic } from './logical-plan/related-aggregates.js'
+import { refusal } from './validation-diagnostic.js'
 import { CTEBuilder } from './builders/cte-builder.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { buildAnnotations } from './execution/annotation-builder.js'
@@ -677,6 +679,8 @@ export class QueryExecutor {
     const optimisedPlan = optimised === planning.plan ? optimised : this.logicalPlanBuilder.rebindAggregateSource(
       planning.plan, optimised, this.drizzlePlanBuilder.toSemanticQuery(optimised), cubes, context
     )
+    const mixedAggregateFallback = mixedAggregateFallbackDiagnostic(optimisedPlan, cubes, context, this.databaseAdapter.getEngineType())
+    if (mixedAggregateFallback) throw refusal(mixedAggregateFallback)
     return {
       logicalPlan: planning.plan,
       analysis: planning.analysis,

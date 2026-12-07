@@ -6,6 +6,7 @@ import postgres from 'postgres'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { SemanticLayerCompiler } from '../src/server/compiler'
 import type { SemanticQuery } from '../src/server/types'
+import { createDatabendConnection } from './helpers/databases/databend/setup'
 import { createInMemoryDuckDBConnection } from './helpers/databases/duckdb/setup'
 import { getTestCubes } from './helpers/test-cubes'
 import { getTestDatabaseType } from './helpers/test-database'
@@ -44,7 +45,7 @@ function statisticalResult(values: StatisticalValues) {
   }))
 }
 
-describe.skipIf(!['sqlite', 'duckdb', 'postgres'].includes(engine))('Aggregate totals across matching productivity rows (#1530)', () => {
+describe.skipIf(!['sqlite', 'duckdb', 'postgres', 'databend'].includes(engine))('Aggregate totals across matching productivity rows (#1530)', () => {
   let pg: ReturnType<typeof postgres> | undefined
   let layer: SemanticLayerCompiler
   let optionalEmployeeLayer: SemanticLayerCompiler
@@ -63,6 +64,16 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres'].includes(engine))('Aggregate t
       await client.unsafe(fixture.replaceAll('CREATE TABLE', 'CREATE TEMPORARY TABLE')
         .replace('salary INTEGER', 'salary REAL').replace('budget INTEGER', 'budget REAL')).simple()
       createLayer = () => new SemanticLayerCompiler({ drizzle: pgDrizzle(client), engineType: 'postgres' })
+    } else if (engine === 'databend') {
+      const connection = await createDatabendConnection()
+      close = connection.close
+      // Databend temporary tables shadow the seed only within this session.
+      const statements = fixture.replaceAll('CREATE TABLE', 'CREATE TEMPORARY TABLE')
+        .replaceAll('INTEGER PRIMARY KEY', 'INTEGER NOT NULL').split(';')
+      for (const statement of statements) {
+        if (statement.trim()) await connection.db.execute(sql.raw(statement))
+      }
+      createLayer = () => new SemanticLayerCompiler({ drizzle: connection.db, engineType: 'databend' })
     } else if (engine === 'duckdb') {
       const db = await createInMemoryDuckDBConnection()
       close = async () => {
@@ -276,6 +287,14 @@ describe.skipIf(!['sqlite', 'duckdb', 'postgres'].includes(engine))('Aggregate t
       { 'Productivity.linesOfCode': 10, 'Employees.countRatio': 1 },
       { 'Productivity.linesOfCode': 20, 'Employees.countRatio': null }
     ])
+  })
+
+  it.skipIf(engine !== 'databend')('returns zero sample variance for one employee repeated by the join', async () => {
+    const { data } = await layer.execute({
+      measures: ['Employees.varianceSamp'],
+      filters: [...filters, { member: 'Employees.id', operator: 'equals', values: [1] }]
+    }, context)
+    expect(data).toEqual([{ 'Employees.varianceSamp': 0 }])
   })
 
   it.skipIf(engine !== 'postgres')('preserves the PostgreSQL integer SUM result type across two owners', async () => {

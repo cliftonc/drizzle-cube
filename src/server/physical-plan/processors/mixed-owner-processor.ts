@@ -1,5 +1,5 @@
-import { max, sql, sum } from 'drizzle-orm'
-import type { QueryContext, RelatedSums, SemanticQuery } from '../../types/index.js'
+import { max, sql } from 'drizzle-orm'
+import type { QueryContext, RelatedAggregates, SemanticQuery } from '../../types/index.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
 import type { SelectionMap } from './shared.js'
 
@@ -7,9 +7,9 @@ function matchedColumn(column: string) {
   return sql`${sql.identifier('matched_records')}.${sql.identifier(column)}`
 }
 
-/** Add each matched child and parent once per group, using their raw SUM arguments. */
+/** Aggregate each matched child and parent once per group. */
 export function buildMixedOwnerQuery(
-  { child, parent, groups }: RelatedSums,
+  { child, parent, groups }: RelatedAggregates,
   query: SemanticQuery,
   context: QueryContext,
   selectFiltered: (fields: SelectionMap) => ReturnType<QueryContext['db']['select']>,
@@ -20,25 +20,31 @@ export function buildMixedOwnerQuery(
   const groupColumns = groups.map(({ member, column }, index) => {
     const alias = `group_${index}`
     keyFields[alias] = sql`${column}`.as(alias)
-    const selected = matchedColumn(alias)
-    output[member] = selected.as(member)
-    return selected
+    output[member] = matchedColumn(alias).as(member)
+    return matchedColumn(alias)
   })
   const groupKeys = groups.map(({ column }) => column)
-  // A child key determines the parent key and both raw values. Window
+  // The child key determines the parent key and both owners’ raw values. Window
   // evaluation follows GROUP BY, so each parent is selected once per group.
-  const parentPartition = sql.join([...groupKeys, max(parent.key)], sql`, `)
+  const parentPartition = sql.join([...groupKeys, ...parent.keys.map(key => max(key))], sql`, `)
+  const childOrder = sql.join([...child.keys], sql`, `)
+  const totals: SelectionMap = {}
+  for (const [index, { member, measure, value }] of child.measures.entries()) {
+    const alias = `child_value_${index}`
+    keyFields[alias] = max(value).as(alias)
+    totals[member] = builder.buildMeasureExpression({ ...measure, sql: matchedColumn(alias) }, context).as(member)
+  }
+  for (const [index, { member, measure, value }] of parent.measures.entries()) {
+    const alias = `parent_value_${index}`
+    keyFields[alias] = max(value).as(alias)
+    const parentValue = sql`case when ${matchedColumn('parent_position')} = 1 then ${matchedColumn(alias)} end`
+    totals[member] = builder.buildMeasureExpression({ ...measure, sql: parentValue }, context).as(member)
+  }
   const records = selectFiltered({
     ...keyFields,
-    child_value: max(child.value).as('child_value'),
-    parent_value: max(parent.value).as('parent_value'),
-    parent_position: sql`row_number() over (partition by ${parentPartition})`.as('parent_position')
-  }).groupBy(...groupKeys, child.key).as('matched_records')
+    parent_position: sql`row_number() over (partition by ${parentPartition} order by ${childOrder})`.as('parent_position')
+  }).groupBy(...groupKeys, ...child.keys).as('matched_records')
 
-  const totals: SelectionMap = {
-    [child.member]: sum(matchedColumn('child_value')).as(child.member),
-    [parent.member]: sum(sql`case when ${matchedColumn('parent_position')} = 1 then ${matchedColumn('parent_value')} end`).as(parent.member)
-  }
   for (const member of query.measures ?? []) output[member] = totals[member]
   let result = context.db.select(output).from(records)
   if (groupColumns.length) result = result.groupBy(...groupColumns)

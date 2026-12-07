@@ -116,7 +116,7 @@ function toCubeFilter(filter: Filter, cubes: Map<string, Cube>, ctx: QueryContex
   return { cubeName, filter, conditions }
 }
 
-export function multipliesRows(join: PlannedJoin): boolean {
+export function multipliesRows(join: Pick<PlannedJoin, 'relationship'>): boolean {
   return join.relationship === 'hasMany' || join.relationship === 'belongsToMany'
 }
 

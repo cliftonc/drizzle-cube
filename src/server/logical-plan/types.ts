@@ -21,7 +21,7 @@ import type {
   IntermediateJoinInfo,
   DownstreamJoinKeyInfo,
   ExistenceJoin,
-  RelatedSums
+  RelatedAggregates
 } from '../types/cube.js'
 import type { Filter } from '../types/query.js'
 import type { QueryWarning, TimeGranularity } from '../types/core.js'
@@ -199,7 +199,7 @@ export interface SimpleSource extends LogicalNodeBase {
   /** Pre-aggregation CTEs attached to this source */
   ctes: CTEPreAggregate[]
   /** Aggregate the child and parent records of one inner foreign-key join. */
-  relatedSums?: RelatedSums
+  relatedAggregates?: RelatedAggregates
 }
 
 /**

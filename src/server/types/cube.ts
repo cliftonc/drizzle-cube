@@ -628,16 +628,15 @@ export interface ExistenceJoin {
   joins: ExistenceJoin[]
 }
 
-interface RelatedSum {
-  member: string
-  key: AnyColumn
-  value: AnyColumn
+interface RelatedAggregateOwner {
+  keys: readonly AnyColumn[]
+  measures: Array<{ member: string; measure: Measure; value: AnyColumn }>
 }
 
-/** Two SUMs along an inner join from the child record to one parent record. */
-export interface RelatedSums {
-  child: RelatedSum
-  parent: RelatedSum
+/** Aggregates along an inner join from the child record to one parent record. */
+export interface RelatedAggregates {
+  child: RelatedAggregateOwner
+  parent: RelatedAggregateOwner
   groups: Array<{ member: string; column: AnyColumn }>
 }
 
@@ -654,7 +653,7 @@ export interface PhysicalQueryPlan {
   joinCubes: JoinCubePlanEntry[]
   /** Pre-aggregation CTEs for hasMany relationships to prevent fan-out */
   preAggregationCTEs?: PreAggregationCTEInfo[]
-  relatedSums?: RelatedSums
+  relatedAggregates?: RelatedAggregates
   /**
    * Optional keys-based deduplication metadata.
    * When present, physical builders may choose a keys+aggregate execution path.

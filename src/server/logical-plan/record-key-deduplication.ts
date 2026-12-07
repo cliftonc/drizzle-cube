@@ -1,11 +1,16 @@
+import type { OwnerAggregateInput } from './aggregate-source.js'
 import { Column, Table, getTableName, is } from 'drizzle-orm'
 import { resolveCubeBase } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measureDependencies } from '../measure-classification.js'
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
 import { filterReadsOnly } from '../physical-plan/processors/joins-processor.js'
-import type { Cube, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../types/index.js'
+import type { Cube, Measure, QueryContext } from '../types/index.js'
+import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 import type { OptimiserEngineType } from './optimiser.js'
+import { groupsByWitnessKey } from './related-aggregates.js'
+import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
+import { getDeclaredPrimaryKey, getNonNullablePrimaryKey } from './table-primary-key.js'
 import type { ColumnRef, JoinRef } from './types.js'
 
 // Each of these consumes a single column from the contributing owner records.
@@ -15,32 +20,25 @@ const recordMeasureTypes = new Set<Measure['type']>([
   'stddev', 'stddevSamp', 'variance', 'varianceSamp', 'median', 'percentile', 'p95', 'p99'
 ])
 
-export function supportsRecordAggregation(engine: OptimiserEngineType | undefined) {
-  return engine === 'sqlite' || engine === 'postgres' || engine === 'duckdb' || engine === 'mysql'
-}
-
-type RecordDeduplication = { type: 'rowLevel' } | { type: 'joinBack'; key: ColumnRef; keepFilteredKeys: boolean }
+type RecordDeduplication =
+  | { type: 'rowLevel' }
+  | { type: 'joinBack'; keys: ColumnRef[]; keepFilteredKeys: boolean }
+  | { type: 'invalidKey'; diagnostic: ValidationDiagnostic }
 
 /** Plan aggregation of one multiplied owner with a unique record key. */
-export function planRecordDeduplication({ primaryCube, joins, preAggregations, cubes, query, context }: {
-  primaryCube: Cube
-  joins: JoinRef[]
-  preAggregations: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>
-  cubes: Map<string, Cube>
-  query: SemanticQuery
-  context: QueryContext
-}): RecordDeduplication | undefined {
+export function planRecordDeduplication({ primaryCube, joins, preAggregations, cubes, query, context, engine, preferLegacyKeys }:
+  OwnerAggregateInput & { preferLegacyKeys: boolean }): RecordDeduplication | undefined {
   if (query.ungrouped || !query.measures?.length || joins.some(join =>
     isRightOrFull(join.joinType) || isRightOrFull(join.junctionTable?.joinType)
   )) return
 
   const [preAggregation] = preAggregations
   const owner = preAggregation?.cube ?? primaryCube
-  // A CTE joins by equality. A custom comparator on the direct join can
-  // select a different population when the CTE is removed.
   const ownerJoin = joins.find(join => join.target.name === owner.name)
+  const comparesOwner = preAggregation && ownerJoin?.joinDef.on.some(key => key.as)
   if (preAggregation
-    ? preAggregations.length !== 1 || preAggregation.cteReason !== 'fanOutPrevention' || !ownerJoin || ownerJoin.joinDef.on.some(key => key.as)
+    ? preAggregations.length !== 1 || preAggregation.cteReason !== 'fanOutPrevention' || !ownerJoin ||
+        (comparesOwner && ownerJoin.joinType !== 'inner')
     : !joins.some(join => join.relationship === 'hasMany' || join.relationship === 'belongsToMany')) return
   // A downstream entry for the primary FROM relation is never joined.
   // Other downstream or absorbed joins must retain their planned route.
@@ -50,17 +48,32 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
   const ownerTable = owner === primaryCube ? primaryTable : ownTable(owner, context)
   if (!primaryTable || !ownerTable || !hasDistinctRelations(primaryTable, joins, context)) return
 
-  const keys = Object.entries(owner.dimensions).filter(([, dimension]) => dimension.primaryKey)
-  if (keys.length !== 1) return
-  const [name, { sql: column }] = keys[0]
-  if (!is(column, Column) || column.table !== ownerTable || !column.primary || !column.notNull ||
-    (column.dataType !== 'number' && column.dataType !== 'bigint')) return
+  const keys = recordKeys(owner, ownerTable, engine)
+  if (!keys || (keys !== 'invalidComposite' && keys.length === 1 && preferLegacyKeys)) return
+  const filters = flattenFilters(query.filters ?? [])
+  const filteredMeasures = filters.map(({ member }) => member).filter(member => {
+    const [cube, field] = member.split('.')
+    return Boolean(cubes.get(cube)?.measures[field])
+  })
+  const dependencies = measureDependencies(cubes, [...query.measures, ...filteredMeasures])
+  if (keys === 'invalidComposite') {
+    // With one witness per join and group, the raw rows already have owner grain.
+    if (!preAggregation && joins.every(join => groupsByWitnessKey(query.dimensions ?? [], join, context, engine)) &&
+      [...dependencies].every(member => member.startsWith(`${owner.name}.`))) {
+      return { type: 'rowLevel' }
+    }
+  }
 
   const groupMembers = [...(query.dimensions ?? []), ...(query.timeDimensions ?? []).map(time => time.dimension)]
   if (new Set(groupMembers).size !== groupMembers.length) return
 
-  const filters = flattenFilters(query.filters ?? [])
-  let keepFilteredKeys = Boolean(preAggregation?.propagatingFilters?.length)
+  // SQLite may use a different collation if the CTE puts the other column
+  // on the left. Forward joins with the same ordered pairs are unaffected.
+  const comparesSQLiteComposite = preAggregation && keys !== 'invalidComposite' && keys.length > 1 &&
+    ownerJoin?.joinDef.on.some(({ source, target }) => sqliteKeyCanMatchSeveralRows(source, target, true) &&
+      !preAggregation.joinKeys.some(key => key.sourceColumnObj === source && key.targetColumnObj === target))
+  let keepFilteredKeys = Boolean(comparesOwner || comparesSQLiteComposite || preAggregation?.propagatingFilters?.length)
+  const groupsByOwner = groupMembers.some(member => member.startsWith(`${owner.name}.`))
   // Removing a CTE on the nullable side can move its row filters from inside
   // the joined relation into WHERE and discard a preserved output group.
   if (preAggregation && joins.some(join => join.target.cube === owner && join.joinType !== 'inner')) {
@@ -69,17 +82,10 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
       return cube === owner.name && Boolean(owner.dimensions[field])
     }
     // The CTE group builder can group an unmatched owner by its source FK.
-    if (groupMembers.some(ownerDimension)) return
+    if (!comparesSQLiteComposite && groupMembers.some(ownerDimension)) return
     keepFilteredKeys ||= Boolean(filters.some(({ member }) => ownerDimension(member)) ||
         query.timeDimensions?.some(time => time.dateRange && ownerDimension(time.dimension)))
   }
-  if (preAggregation && keepFilteredKeys && (preAggregation.joinKeys.length !== 1 ||
-    preAggregation.joinKeys[0].targetColumnObj !== column || groupMembers.some(member => member.startsWith(`${owner.name}.`)))) return
-  const filteredMeasures = filters.map(({ member }) => member).filter(member => {
-    const [cube, field] = member.split('.')
-    return Boolean(cubes.get(cube)?.measures[field])
-  })
-  const dependencies = measureDependencies(cubes, [...query.measures, ...filteredMeasures])
   let hasRecordMeasure = false
   let needsOwnerRows = false
   for (const member of dependencies) {
@@ -106,7 +112,30 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
   }
 
   if (!hasRecordMeasure || (!preAggregation && !needsOwnerRows)) return
+  if (keys === 'invalidComposite') {
+    if (needsOwnerRows || keepFilteredKeys) {
+      return { type: 'invalidKey', diagnostic: incompleteRecordKey(owner, query.measures) }
+    }
+    return
+  }
   const intermediates = preAggregation?.intermediateJoins ?? []
+  if (preAggregation && keepFilteredKeys && (
+    preAggregation.joinKeys.length !== keys.length ||
+    !keys.every(({ column }) => preAggregation.joinKeys.some(join => join.targetColumnObj === column)) ||
+    groupsByOwner || intermediates.length > 0
+  )) {
+    if (comparesSQLiteComposite) {
+      return {
+        type: 'invalidKey',
+        diagnostic: {
+          key: 'server.errors.aggregateJoinCollation',
+          params: { cubeName: owner.name },
+          members: query.measures
+        }
+      }
+    }
+    return
+  }
   if (intermediates.length) {
     // A filter on an absorbed relation needs that relation in the row input.
     // Use the plain distinct aggregate only over the very same join path.
@@ -117,7 +146,54 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
   }
   // Repeated copies of a record cannot change a count of distinct values.
   if (!needsOwnerRows && !keepFilteredKeys) return { type: 'rowLevel' }
-  return { type: 'joinBack', key: { column, alias: `${owner.name}.${name}` }, keepFilteredKeys }
+  return { type: 'joinBack', keys, keepFilteredKeys }
+}
+
+function incompleteRecordKey(owner: Cube, members: string[]): ValidationDiagnostic {
+  return {
+    key: 'server.errors.incompleteRecordKey',
+    params: { cubeName: owner.name },
+    members
+  }
+}
+
+/** The legacy aggregate scan uses key dimensions even for arbitrary measure SQL. */
+export function incompleteLegacyRecordKey(
+  owner: Cube,
+  context: QueryContext,
+  engine: OptimiserEngineType | undefined,
+  members: string[]
+): ValidationDiagnostic | undefined {
+  const { from } = resolveCubeBase(owner, context)
+  if (is(from, Table) && recordKeys(owner, from, engine) === 'invalidComposite') {
+    return incompleteRecordKey(owner, members)
+  }
+}
+
+function recordKeys(owner: Cube, table: Table, engine: OptimiserEngineType | undefined): ColumnRef[] | 'invalidComposite' | undefined {
+  const dimensions = Object.entries(owner.dimensions).filter(([, dimension]) => dimension.primaryKey)
+  const declared = getDeclaredPrimaryKey(table)
+  if (declared.length <= 1 && dimensions.length <= 1) {
+    const [entry] = dimensions
+    const column = entry?.[1].sql
+    if (is(column, Column) && column === declared[0] && column.primary && column.notNull &&
+      (column.dataType === 'number' || column.dataType === 'bigint')) {
+      return [{ column, alias: `${owner.name}.${entry[0]}` }]
+    }
+    return
+  }
+
+  if (getNonNullablePrimaryKey(table, engine).length !== declared.length) return 'invalidComposite'
+  const columns = new Set<Column>()
+  const keys: ColumnRef[] = []
+  for (const [name, dimension] of dimensions) {
+    const column = dimension.sql
+    if (!is(column, Column) || !declared.includes(column) || columns.has(column)) break
+    columns.add(column)
+    keys.push({ column, alias: `${owner.name}.${name}` })
+  }
+  if (declared.length > 1 && keys.length === dimensions.length && keys.length === declared.length) return keys
+  return 'invalidComposite'
 }
 
 function isRightOrFull(type: string | undefined): boolean {
