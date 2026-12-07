@@ -109,7 +109,7 @@ describe('Cache Integration', () => {
           ...cube,
           dimensions: {
             ...cube.dimensions,
-            name: { ...cube.dimensions.name, meta: { categories } }
+            name: { ...cube.dimensions.name, categories }
           }
         } : cube)
       }

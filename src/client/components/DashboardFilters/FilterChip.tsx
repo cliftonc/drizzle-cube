@@ -9,6 +9,8 @@ import React, { useState, useRef, useCallback } from 'react'
 import { getIcon } from '../../icons/index.js'
 import FilterValuePopover from './FilterValuePopover.js'
 import { formatFilterValueDisplay } from '../shared/utils.js'
+import { COMBO_OPERATORS } from '../shared/filterValueSelector/useFilterValueSelectorState.js'
+import { createCategoryLabeler, getDimensionCategories } from '../../utils/dimensionCategories.js'
 import type { DashboardFilter, CubeMeta, SimpleFilter } from '../../types.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
 
@@ -49,7 +51,12 @@ const FilterChip: React.FC<FilterChipProps> = ({
     : simpleFilter.values
 
   // Format value display
-  const valueDisplay = formatFilterValueDisplay(values || [], operator)
+  const categories = COMBO_OPERATORS.includes(operator) && simpleFilter.member
+    ? getDimensionCategories(schema, simpleFilter.member)
+    : undefined
+  const formatLabel = createCategoryLabeler(categories, values ?? [])
+  const displayValues = categories ? values?.map(value => typeof value === 'string' ? formatLabel(value) : value) : values
+  const valueDisplay = formatFilterValueDisplay(displayValues || [], operator)
 
   /**
    * Keep the saved date range and picker values in sync, including an empty range.

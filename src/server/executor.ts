@@ -178,15 +178,11 @@ export class QueryExecutor {
       // lookup. The fresh result is still cached later either way.
       const cacheKey = this.resultCache.generateKey(query, securityContext, options?.cubeSetKey)
       const cached = await this.resultCache.lookup(cacheKey, options)
-      if (cached) {
-        return withDimensionCategoryAnnotations(cached, cubes)
-      }
-
       // Execute inside RLS transaction context if configured.
       // Cache writes happen inside the transaction for simplicity; they are
       // fire-and-forget with swallowed errors so won't block the transaction
       // meaningfully. A future optimisation could split them out.
-      const result = await this.withRLSContext(securityContext, () =>
+      const result = cached ?? await this.withRLSContext(securityContext, () =>
         this.executeQueryByModeWithCache(mode, cubes, query, securityContext, cacheKey)
       )
       return withDimensionCategoryAnnotations(result, cubes)

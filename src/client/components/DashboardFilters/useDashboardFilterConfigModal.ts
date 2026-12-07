@@ -23,6 +23,7 @@ import { DATE_RANGE_OPTIONS } from '../../shared/types.js'
 import { FILTER_OPERATORS, getAvailableOperators } from '../../shared/filters/index.js'
 import { findFieldInSchema, getFieldTitle } from '../AnalysisBuilder/utils/index.js'
 import { computeDirectInputValues } from './dashboardFilterConfigModalUtils.js'
+import { getDimensionCategories } from '../../utils/dimensionCategories.js'
 import { useFilterDropdowns } from './useFilterDropdowns.js'
 import { useFilterValueFetch } from './useFilterValueFetch.js'
 import { useDateRangeState } from './useDateRangeState.js'
@@ -93,6 +94,7 @@ export function useDashboardFilterConfigModal({
   // Combo-box value search + distinct-value fetching.
   const values = useFilterValueFetch({
     localFilter,
+    categories: getDimensionCategories(activeSchema, localFilter.member),
     setLocalFilter,
     operatorMeta,
     shouldShowComboBox,

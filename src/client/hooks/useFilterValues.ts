@@ -5,7 +5,8 @@
 
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { useCubeLoadQuery } from './queries/useCubeLoadQuery.js'
-import { getCategory, type CategoryEntries } from '../utils/dimensionCategories.js'
+import { getCategory, normalizeCategoryLabel, type CategoryEntries } from '../utils/dimensionCategories.js'
+import { isDiscardedFilterValue } from '../../shared/filter-values.js'
 import type { CubeQuery, SimpleFilter } from '../types.js'
 
 interface UseFilterValuesResult {
@@ -55,7 +56,7 @@ export function useFilterValues(
 
       data.forEach((row: any) => {
         const value = row[fieldName]
-        if (value !== null && value !== undefined && value !== '') {
+        if (!isDiscardedFilterValue(value)) {
           uniqueValues.add(value)
         }
       })
@@ -122,10 +123,12 @@ export function useFilterValues(
           operator: 'contains',
           values: [term]
         }
-        const normalizedTerm = term.toLowerCase()
-        const labelMatches = Object.keys(categories ?? {}).filter(value =>
-          getCategory(categories, value)?.label?.toLowerCase().includes(normalizedTerm)
-        )
+        const normalizedTerm = normalizeCategoryLabel(term).toLowerCase()
+        const labelMatches = Object.keys(categories ?? {}).filter(value => {
+          if (isDiscardedFilterValue(value)) return false
+          const label = getCategory(categories, value)?.label
+          return label !== undefined && normalizeCategoryLabel(label).toLowerCase().includes(normalizedTerm)
+        })
         // Query the matching IDs so only values present in the caller's data are offered.
         query.filters = labelMatches.length
           ? [{ type: 'or', filters: [rawMatch, { member: fieldName, operator: 'equals', values: labelMatches }] }]

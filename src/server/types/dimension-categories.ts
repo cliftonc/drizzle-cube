@@ -1,4 +1,4 @@
-export type DimensionCategories = Readonly<Record<string, {
+export type DimensionCategories = Readonly<Partial<Record<string, {
   label?: string
   /** A six-digit hex color or a palette swatch with an optional hex fallback. */
   color?: string | {
@@ -6,7 +6,7 @@ export type DimensionCategories = Readonly<Record<string, {
     paletteIndex: number
     fallback?: string
   }
-}>>
+}>>>
 
 export interface DimensionMeta {
   /** Display defaults keyed by stored category value. Sparse maps are allowed. */

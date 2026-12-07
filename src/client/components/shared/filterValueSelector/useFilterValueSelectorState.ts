@@ -7,6 +7,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import type { ChangeEvent } from 'react'
 import { useFilterValues } from '../../../hooks/useFilterValues.js'
 import { useDebounce } from '../../../hooks/useDebounce.js'
+import { getDimensionCategories } from '../../../utils/dimensionCategories.js'
 import { FILTER_OPERATORS } from '../types.js'
 import type { FilterValueSelectorProps } from '../types.js'
 
@@ -24,7 +25,6 @@ export function useFilterValueSelectorState({
   const [searchText, setSearchText] = useState('')
   const [hasLoadedInitial, setHasLoadedInitial] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
-  const lastSearchedTerm = useRef<string>('')
 
   // Debounce the search text
   const debouncedSearchText = useDebounce(searchText, 300)
@@ -45,13 +45,14 @@ export function useFilterValueSelectorState({
     [operator, isDimension, isTimeDimension]
   )
   const shouldShowComboBox = shouldFetchValues
+  const categories = getDimensionCategories(schema, fieldName)
 
   const {
     values: distinctValues,
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(fieldName, shouldFetchValues)
+  } = useFilterValues(fieldName, shouldFetchValues, categories)
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -65,22 +66,13 @@ export function useFilterValueSelectorState({
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  // Load initial values when dropdown opens
+  // Search while the dropdown is open, including when category metadata changes.
   useEffect(() => {
-    if (isOpen && shouldFetchValues && searchValues) {
-      searchValues('', true) // Force load with empty search
+    if (isOpen && shouldFetchValues) {
+      searchValues(debouncedSearchText, true)
       setHasLoadedInitial(true)
-      lastSearchedTerm.current = ''
     }
-  }, [isOpen, shouldFetchValues, searchValues])
-
-  // Trigger search when debounced search text changes
-  useEffect(() => {
-    if (hasLoadedInitial && shouldFetchValues && searchValues && debouncedSearchText !== lastSearchedTerm.current) {
-      lastSearchedTerm.current = debouncedSearchText
-      searchValues(debouncedSearchText)
-    }
-  }, [debouncedSearchText, hasLoadedInitial, shouldFetchValues, searchValues])
+  }, [debouncedSearchText, isOpen, shouldFetchValues, searchValues])
 
   // Handle dropdown toggle
   const handleDropdownToggle = useCallback(() => {
@@ -90,7 +82,6 @@ export function useFilterValueSelectorState({
     // Reset search when closing dropdown
     if (!newIsOpen) {
       setSearchText('')
-      lastSearchedTerm.current = ''
     }
   }, [isOpen])
 
@@ -179,6 +170,7 @@ export function useFilterValueSelectorState({
     dropdownRef,
     isTimeDimension,
     shouldShowComboBox,
+    categories,
     distinctValues,
     valuesLoading,
     valuesError,

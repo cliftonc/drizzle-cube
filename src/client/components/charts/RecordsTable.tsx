@@ -17,7 +17,7 @@ import { useCubeMeta } from '../../providers/CubeProvider.js'
 import { ChartEmptyState } from './ChartStates.js'
 import { getIcon } from '../../icons/index.js'
 import { buildRowUrl } from '../../utils/rowLinkUtils.js'
-import { getDimensionCategories, getCategory, type CategoryEntries } from '../../utils/dimensionCategories.js'
+import { getDimensionCategories, type CategoryEntries } from '../../utils/dimensionCategories.js'
 import { DEFAULT_COLUMN_WIDTH, renderCellValue, type RenderedCell } from '../../utils/recordsTableUtils.js'
 import { useColumnWidths, useRecordsColumns, useRecordsPaging } from './recordsTableHooks.js'
 import type { ChartProps, ColumnFormatConfig } from '../../types.js'
@@ -271,13 +271,7 @@ function Row({ row, columns, columnFormats, categoriesByColumn, colorPalette, hr
         const format = columnFormats[column]
         const align = format?.align ?? defaultAlign(format)
         const value = row[column]
-        let cell = renderCellValue(value, format, paletteColors)
-        if (cell.kind === 'badge') {
-          const category = getCategory(categoriesByColumn.get(column), value, paletteColors)
-          if (category) {
-            cell = { ...cell, text: category.label ?? cell.text, color: category.color }
-          }
-        }
+        const cell = renderCellValue(value, format, paletteColors, categoriesByColumn.get(column))
         // A link column links its own cells, and that link wins over the row
         // link and over drill for the cell; the row link still covers the rest.
         const cellHref = cellLinkUrl(format, cell, row)

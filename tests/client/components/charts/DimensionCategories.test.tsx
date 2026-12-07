@@ -1,5 +1,5 @@
 import { cloneElement, type ReactElement } from 'react'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,8 @@ import DataTable from '../../../../src/client/components/charts/DataTable.js'
 import PieChart from '../../../../src/client/components/charts/PieChart.js'
 import RecordsTable from '../../../../src/client/components/charts/RecordsTable.js'
 import FilterConfigModal from '../../../../src/client/components/AnalysisBuilder/FilterConfigModal.js'
+import DashboardFilterPanel from '../../../../src/client/components/DashboardFilterPanel.js'
+import FilterChip from '../../../../src/client/components/DashboardFilters/FilterChip.js'
 import { buildDrillQuery } from '../../../../src/client/utils/drillQueryBuilder.js'
 import type { ChartDataPointClickEvent } from '../../../../src/client/types/drill.js'
 import { server } from '../../../client-setup/msw-server.js'
@@ -44,6 +46,8 @@ const metadata = {
         type: 'string',
         meta: { categories: {
           [rawId]: { label, color: { paletteIndex: 1, fallback: color } },
+          '': { label: 'Changes requested (missing ID)', color: '#6b7280' },
+          'invalid\x00id': { label: 'Changes requested (invalid ID)' },
           reviewed: { label: 'Reviewed', color: '#0369a1' },
           Unknown: { label: 'Unclassified' }
         } }
@@ -58,6 +62,7 @@ const rows = [
   { [member]: 'future_event', [measure]: 1 },
   { [member]: 'reviewed', [measure]: 1 },
   { [member]: 'Unknown', [measure]: 1 },
+  { [member]: '', [measure]: 0 },
   { [member]: null, [measure]: 1 }
 ]
 
@@ -73,6 +78,7 @@ describe('PREvents.eventType categories', () => {
       expectedColor: color
     }
   ])('$name in both renderers and drills by the raw ID', async ({ colorPalette, expectedColor }) => {
+    const user = userEvent.setup()
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
     server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)))
@@ -107,7 +113,7 @@ describe('PREvents.eventType categories', () => {
       if (!sector) throw new Error('Mapped pie slice was not rendered')
       return sector
     })
-    fireEvent.click(slice)
+    await user.click(slice)
     expect(onClick).toHaveBeenCalledOnce()
     const drill = buildDrillQuery(
       { id: 'details', label: 'Details', type: 'details', scope: 'portlet', targetDimension: 'PREvents.prNumber' },
@@ -118,7 +124,61 @@ describe('PREvents.eventType categories', () => {
     expect(drill.query.filters).toEqual([equalityFilter])
   })
 
+  it('keeps pie hover tied to the slice when metadata arrives with matching labels', async () => {
+    const user = userEvent.setup()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    const dimension = metadata.cubes[0].dimensions[0]
+    const sharedLabels = { ...dimension, meta: { categories: {
+      [rawId]: { label, color }, reviewed: { label, color: '#0369a1' }
+    } } }
+    let sendMetadata = () => {}
+    const pendingMetadata = new Promise<void>(resolve => { sendMetadata = resolve })
+    server.use(http.get('*/cubejs-api/v1/meta', async () => {
+      await pendingMetadata
+      return HttpResponse.json({ cubes: [{ ...metadata.cubes[0], dimensions: [sharedLabels] }] })
+    }))
+    const props = {
+      data: [{ [member]: rawId, [measure]: 1250 }, { [member]: 'reviewed', [measure]: 750 }],
+      chartConfig: { xAxis: [member], yAxis: [measure] },
+      queryObject: { dimensions: [member], measures: [measure] }
+    }
+    const { rerender } = renderWithProviders(<PieChart {...props} />)
+
+    try {
+      await user.hover(await screen.findByText(rawId))
+    } finally {
+      sendMetadata()
+    }
+    expect(await screen.findAllByLabelText(`${label} legend icon`)).toHaveLength(2)
+    const items = screen.getAllByRole('listitem')
+    const pie = screen.getByTestId('pie')
+    const findSlice = (fill: string) => pie.querySelector(`.recharts-pie-sector path[fill="${fill}"]`)
+
+    await waitFor(() => {
+      expect(findSlice(color)).toHaveAttribute('fill-opacity', '1')
+      expect(findSlice('#0369a1')).toHaveAttribute('fill-opacity', '0.3')
+    })
+    await user.hover(items[1])
+    await waitFor(() => {
+      expect(findSlice(color)).toHaveAttribute('fill-opacity', '0.3')
+      expect(findSlice('#0369a1')).toHaveAttribute('fill-opacity', '1')
+    })
+
+    // Leaving the legend can replace sector nodes while Recharts restores their styles.
+    await user.unhover(items[1])
+    const firstSlice = findSlice(color)
+    if (!firstSlice) throw new Error('Expected the first pie slice')
+    await user.hover(firstSlice)
+    const tooltipValue = await within(pie).findByText('1,250')
+    expect(tooltipValue.parentElement).toHaveTextContent(label)
+
+    rerender(<PieChart {...props} displayConfig={{ showLegend: false }} />)
+    expect(await within(pie).findByText(`${label} 63%`)).toBeInTheDocument()
+  })
+
   it('defaults records-table badges to the cube and keeps raw-value color overrides', async () => {
+    const user = userEvent.setup()
     server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)))
     const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
     const props = {
@@ -135,8 +195,9 @@ describe('PREvents.eventType categories', () => {
     const badge = await screen.findByText(label)
     expect(badge).toHaveStyle({ color: paletteColor })
     expect(screen.getByText('Reviewed')).toHaveStyle({ color: '#0369a1' })
+    expect(screen.getByText('Changes requested (missing ID)')).toHaveStyle({ color: '#6b7280' })
     expect(screen.getByText('future_event')).toBeInTheDocument()
-    fireEvent.click(badge)
+    await user.click(badge)
     expect(onClick).toHaveBeenCalledWith(expect.objectContaining({ xValue: rawId }))
 
     rerender(
@@ -193,5 +254,63 @@ describe('PREvents.eventType categories', () => {
     await user.click(await screen.findByRole('button', { name: label }))
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(onSave).toHaveBeenCalledWith(equalityFilter)
+  })
+
+  it.each(['inline', 'setup'] as const)('searches and saves stored IDs in the dashboard %s picker', async (picker) => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const legacyId = 'legacy_changes_requested'
+    const otherId = 'another_event'
+    const otherLabel = `${label} (${rawId})`
+    const selectedLabel = `${otherLabel} [2]`
+    const categoryIds = Array.from({ length: 450 }, (_, index) => `workflow-${String(index).padStart(32, '0')}`)
+    const categories = {
+      ...Object.fromEntries(categoryIds.map((id, index) => [id, { label: `${label} for workflow ${index}` }])),
+      '': { label },
+      'invalid\x00id': { label },
+      [legacyId]: { label: 'Changes   requested ' },
+      [rawId]: { label },
+      [otherId]: { label: otherLabel }
+    }
+    const dashboardSchema = { cubes: [{ ...metadata.cubes[0], dimensions: [
+      { ...metadata.cubes[0].dimensions[0], meta: { categories } }
+    ] }] }
+    const initialFilter = { id: 'events', label: 'Event type', filter: { member, operator: 'equals' as const, values: [] } }
+    const searchedQueries: unknown[] = []
+    server.use(
+      http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(dashboardSchema)),
+      http.get('*/cubejs-api/v1/load', () => HttpResponse.json({ data: [{ [member]: 'future_event' }] })),
+      http.post('*/cubejs-api/v1/load', async ({ request }) => {
+        searchedQueries.push(await request.json())
+        return HttpResponse.json({ data: [{ [member]: legacyId }, { [member]: rawId }, { [member]: otherId }] })
+      })
+    )
+    renderWithProviders(picker === 'inline'
+      ? <FilterChip filter={initialFilter} schema={dashboardSchema} isEditMode={false} onChange={onChange} />
+      : <DashboardFilterPanel dashboardFilters={[initialFilter]} schema={dashboardSchema} editable isEditMode
+          dashboardConfig={{ portlets: [{
+            id: 'events-table', title: 'Events', query: JSON.stringify({ dimensions: [member] }), w: 1, h: 1, x: 0, y: 0
+          }] }} onDashboardFiltersChange={() => {}} onFilterDefinitionsChange={onChange} />)
+
+    if (picker === 'inline') await user.click(screen.getByRole('button', { name: 'Event type' }))
+    else await user.click(screen.getAllByRole('button', { name: 'Edit filter' })[0])
+    await user.click(screen.getByRole('button', { name: 'Select value...' }))
+    expect(await screen.findByRole('button', { name: 'future_event' })).toBeInTheDocument()
+    await user.type(screen.getByPlaceholderText(/search/i), label)
+    await waitFor(() => expect(searchedQueries).toContainEqual({ query: expect.objectContaining({
+      limit: 25,
+      filters: [{ or: [labelSearch.or[0], { ...equalityFilter, values: [...categoryIds, legacyId, rawId, otherId] }] }]
+    }) }))
+    expect(await screen.findByRole('button', { name: otherLabel })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `${label} (${legacyId})` })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: selectedLabel }))
+    expect(screen.getByText(selectedLabel, { selector: 'span' })).toBeInTheDocument()
+    const savedFilter = { ...initialFilter, filter: equalityFilter }
+    if (picker === 'setup') {
+      await user.click(screen.getByRole('button', { name: 'Done' }))
+      expect(onChange).toHaveBeenCalledWith([expect.objectContaining(savedFilter)])
+    } else {
+      expect(onChange).toHaveBeenCalledWith(savedFilter)
+    }
   })
 })

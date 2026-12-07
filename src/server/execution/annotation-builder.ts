@@ -14,6 +14,7 @@ import type {
   DimensionAnnotation,
   TimeDimensionAnnotation
 } from '../types/index.js'
+import { getDimensionCategoryMeta } from '../dimension-category-meta.js'
 
 /** Attach display metadata from the current cube definitions, including on cache hits. */
 export function withDimensionCategoryAnnotations(
@@ -24,13 +25,11 @@ export function withDimensionCategoryAnnotations(
   for (const [member, annotation] of Object.entries(result.annotation.dimensions)) {
     if (annotation.type !== 'string') continue
     const [cubeName, fieldName] = member.split('.')
-    const dimension = cubes.get(cubeName)?.dimensions[fieldName]
-    if (dimension?.type !== 'string' || dimension.shown === false) continue
-    const categories = dimension.meta?.categories
-    if (!categories) continue
+    const meta = getDimensionCategoryMeta(cubes.get(cubeName)?.dimensions[fieldName])
+    if (!meta) continue
 
     dimensions ??= { ...result.annotation.dimensions }
-    dimensions[member] = { ...annotation, meta: { categories } }
+    dimensions[member] = { ...annotation, meta }
   }
 
   return dimensions ? { ...result, annotation: { ...result.annotation, dimensions } } : result
