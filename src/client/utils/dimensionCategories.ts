@@ -25,9 +25,10 @@ export function createCategoryLabeler(categories: CategoryEntries | undefined, v
   const labelsById = new Map<string, string>()
   const labelCounts = new Map<string, number>()
   for (const value of [...Object.keys(categories), ...values]) {
-    if (typeof value !== 'string' || isDiscardedFilterValue(value) || labelsById.has(value)) continue
-    const label = normalizeCategoryLabel(getCategory(categories, value)?.label ?? value)
-    labelsById.set(value, label)
+    const id = getCategoryKey(value)
+    if (id === undefined || isDiscardedFilterValue(id) || labelsById.has(id)) continue
+    const label = normalizeCategoryLabel(getCategory(categories, id)?.label ?? id)
+    labelsById.set(id, label)
     labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
   }
 
@@ -44,9 +45,10 @@ export function createCategoryLabeler(categories: CategoryEntries | undefined, v
     usedLabels.add(optionLabel)
   }
 
-  return (value: unknown) => typeof value === 'string'
-    ? labelsById.get(value) ?? getCategory(categories, value)?.label ?? value
-    : String(value)
+  return (value: unknown) => {
+    const id = getCategoryKey(value)
+    return id === undefined ? String(value) : labelsById.get(id) ?? getCategory(categories, id)?.label ?? id
+  }
 }
 
 export function getCategory(
@@ -54,9 +56,10 @@ export function getCategory(
   value: unknown,
   paletteColors?: readonly string[]
 ) {
-  if (!categories || typeof value !== 'string' || !Object.hasOwn(categories, value)) return
+  const id = getCategoryKey(value)
+  if (!categories || id === undefined || !Object.hasOwn(categories, id)) return
 
-  const entry = categories[value]
+  const entry = categories[id]
   if (!isRecord(entry)) return
   let color = entry.color
   if (isRecord(color)) {
@@ -73,6 +76,10 @@ export function getCategory(
   }
 }
 
+function getCategoryKey(value: unknown): string | undefined {
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') return String(value)
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -81,6 +88,6 @@ export function normalizeCategoryLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ')
 }
 
-function isHexColor(value: unknown): value is string {
+export function isHexColor(value: unknown): value is string {
   return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value)
 }

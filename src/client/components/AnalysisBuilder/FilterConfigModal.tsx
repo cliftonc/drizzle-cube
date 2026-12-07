@@ -15,6 +15,7 @@ import type { SimpleFilter, FilterOperator } from '../../types.js'
 import type { MetaResponse, DateRangeType } from '../../shared/types.js'
 import { DATE_RANGE_OPTIONS } from '../../shared/types.js'
 import { FILTER_OPERATORS, getAvailableOperators } from '../../shared/filters/index.js'
+import { COMBO_OPERATORS } from '../../shared/filters/operators.js'
 import {
   convertDateRangeTypeToValue,
   requiresNumberInput
@@ -98,8 +99,7 @@ export default function FilterConfigModal({
 
   // Should use combo box for value selection
   const shouldShowComboBox = useCallback(() => {
-    const comboOperators = ['equals', 'notEquals', 'in', 'notIn']
-    return comboOperators.includes(filter.operator) && isDimensionField && !isTimeField
+    return COMBO_OPERATORS.includes(filter.operator) && isDimensionField && !isTimeField
   }, [filter.operator, isDimensionField, isTimeField])()
 
   // Fetch distinct values for combo box

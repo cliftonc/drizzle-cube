@@ -7,7 +7,7 @@ import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStat
 import { resolveChartAxisFields } from './chartAxisResolution.js'
 import { CHART_COLORS } from '../../utils/chartConstants.js'
 import { transformChartDataWithSeries, formatTimeValue, getFieldGranularity, formatAxisValue } from '../../utils/chartUtils.js'
-import { getDimensionCategories, getCategory, type CategoryEntries } from '../../utils/dimensionCategories.js'
+import { getDimensionCategories, getCategory, isHexColor, type CategoryEntries } from '../../utils/dimensionCategories.js'
 import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
 import type { ChartProps, CubeQuery } from '../../types.js'
@@ -15,7 +15,7 @@ import type { ChartProps, CubeQuery } from '../../types.js'
 interface PieSlice {
   name: string
   legendKey: string
-  xValue: string | null
+  xValue: string | number | bigint | null
   value: number
   color?: string
 }
@@ -33,9 +33,10 @@ function buildPieData(
   seriesFields: string[],
   queryObject: CubeQuery | undefined,
   getFieldLabel: (field: string) => string,
-  { categories, paletteColors }: {
+  { categories, paletteColors, unknownLabel }: {
     categories?: CategoryEntries
     paletteColors: readonly string[]
+    unknownLabel: string
   }
 ): { pieData: PieSlice[]; originalLength: number } {
   let pieData: PieSlice[]
@@ -66,18 +67,32 @@ function buildPieData(
     const granularity = getFieldGranularity(queryObject, xField)
     pieData = data.map(item => {
       const rawValue: unknown = item[xField]
-      const categoryValue = categories && (typeof rawValue === 'string' || rawValue === null) ? rawValue : undefined
-      let label = categoryValue ?? (formatTimeValue(rawValue, granularity) || String(rawValue) || 'Unknown')
+      const categoryValue = categories && (
+        rawValue === null || typeof rawValue === 'string' || typeof rawValue === 'number' || typeof rawValue === 'bigint'
+      ) ? rawValue : undefined
+      let label = unknownLabel
+      if (rawValue !== '' && rawValue != null) {
+        label = categoryValue !== undefined ? String(categoryValue) : formatTimeValue(rawValue, granularity)
+      }
       if (typeof rawValue === 'boolean') {
         label = rawValue ? 'Active' : 'Inactive'
       } else if (categoryValue === undefined && (label === 'true' || label === 'false')) {
         label = label === 'true' ? 'Active' : 'Inactive'
       }
       const category = getCategory(categories, rawValue, paletteColors)
+      let legendKey = label
+      if (typeof rawValue === 'string' || rawValue === null) {
+        legendKey = JSON.stringify(rawValue)
+      } else if (typeof rawValue === 'number' || typeof rawValue === 'bigint') {
+        legendKey = `${typeof rawValue}:${rawValue}`
+      }
+      let xValue: PieSlice['xValue'] = categoryValue ?? label
+      if (rawValue == null) xValue = null
+      else if (rawValue === '') xValue = ''
       return {
         name: category?.label ?? label,
-        legendKey: typeof rawValue === 'string' || rawValue === null ? JSON.stringify(rawValue) : label,
-        xValue: categoryValue === undefined ? label : categoryValue,
+        legendKey,
+        xValue,
         color: category?.color,
         value: typeof item[yAxisFields[0]] === 'string'
           ? parseFloat(item[yAxisFields[0]])
@@ -96,6 +111,29 @@ function buildPieData(
   )
 
   return { pieData, originalLength }
+}
+
+function getPieColors(slices: PieSlice[], paletteColors: readonly string[]): string[] {
+  const reserved = new Set(slices.flatMap(({ color }) => color ? [color.toLowerCase()] : []))
+  if (reserved.size === 0) {
+    return slices.map((_, index) => {
+      const color = paletteColors[index % paletteColors.length]
+      return isHexColor(color) ? color : CHART_COLORS[index % CHART_COLORS.length]
+    })
+  }
+
+  const palette = paletteColors.filter(isHexColor)
+  const fallback = palette.length > 0 && palette.length === paletteColors.length ? palette : CHART_COLORS
+  const available = palette.filter(color => {
+    const key = color.toLowerCase()
+    if (reserved.has(key)) return false
+    reserved.add(key)
+    return true
+  })
+  const unreserved = available.length > 0 ? available : fallback.filter(color => !reserved.has(color.toLowerCase()))
+  const automaticColors = unreserved.length > 0 ? unreserved : fallback
+  let next = 0
+  return slices.map(({ color }, index) => color ?? (automaticColors[next++ % automaticColors.length] || CHART_COLORS[index % CHART_COLORS.length]))
 }
 
 const PieChart = React.memo(function PieChart({
@@ -151,7 +189,11 @@ const PieChart = React.memo(function PieChart({
       seriesFields,
       queryObject,
       getFieldLabel,
-      { categories: getDimensionCategories(metadata?.meta, xField, metadata?.dimensionAnnotations), paletteColors }
+      {
+        categories: getDimensionCategories(metadata?.meta, xField, metadata?.dimensionAnnotations),
+        paletteColors,
+        unknownLabel: t('chart.runtime.unknownValue')
+      }
     )
 
     if (pieData.length === 0) {
@@ -169,6 +211,7 @@ const PieChart = React.memo(function PieChart({
     }
 
     const hoveredSliceExists = pieData.some(slice => slice.legendKey === hoveredLegend)
+    const sliceColors = getPieColors(pieData, paletteColors)
   
     return (
       <ChartContainer height={height}>
@@ -186,7 +229,7 @@ const PieChart = React.memo(function PieChart({
             cursor={drillEnabled ? 'pointer' : undefined}
             onClick={(sliceData, index, event) => {
               const xValue = pieData[index]?.xValue
-              if (onDataPointClick && drillEnabled && xValue) {
+              if (onDataPointClick && drillEnabled && xValue != null && xValue !== '') {
                 onDataPointClick({
                   dataPoint: { ...sliceData },
                   clickedField: yAxisFields[0],
@@ -200,7 +243,7 @@ const PieChart = React.memo(function PieChart({
             {pieData.map((entry, index) => (
               <Cell
                 key={`cell-${index}`}
-                fill={entry.color ?? (paletteColors[index % paletteColors.length] || CHART_COLORS[index % CHART_COLORS.length])}
+                fill={sliceColors[index]}
                 fillOpacity={hoveredSliceExists && entry.legendKey !== hoveredLegend ? 0.3 : 1}
               />
             ))}

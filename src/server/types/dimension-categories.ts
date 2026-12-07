@@ -4,6 +4,7 @@ export type DimensionCategories = Readonly<Partial<Record<string, {
   color?: string | {
     /** Zero-based position in the active palette's series colors. */
     paletteIndex: number
+    /** A six-digit hex color (#RRGGBB) used when the swatch is unavailable. */
     fallback?: string
   }
 }>>>

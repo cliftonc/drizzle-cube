@@ -8,10 +8,9 @@ import type { ChangeEvent } from 'react'
 import { useFilterValues } from '../../../hooks/useFilterValues.js'
 import { useDebounce } from '../../../hooks/useDebounce.js'
 import { getDimensionCategories } from '../../../utils/dimensionCategories.js'
+import { COMBO_OPERATORS } from '../../../shared/filters/operators.js'
 import { FILTER_OPERATORS } from '../types.js'
 import type { FilterValueSelectorProps } from '../types.js'
-
-const COMBO_OPERATORS = ['equals', 'notEquals', 'in', 'notIn']
 
 export function useFilterValueSelectorState({
   fieldName,

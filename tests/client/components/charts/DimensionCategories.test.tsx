@@ -7,10 +7,13 @@ import DataTable from '../../../../src/client/components/charts/DataTable.js'
 import PieChart from '../../../../src/client/components/charts/PieChart.js'
 import RecordsTable from '../../../../src/client/components/charts/RecordsTable.js'
 import FilterConfigModal from '../../../../src/client/components/AnalysisBuilder/FilterConfigModal.js'
+import AnalysisFilterItem from '../../../../src/client/components/AnalysisBuilder/AnalysisFilterItem.js'
+import PortletFilterConfigModal from '../../../../src/client/components/PortletFilterConfigModal.js'
 import DashboardFilterPanel from '../../../../src/client/components/DashboardFilterPanel.js'
 import FilterChip from '../../../../src/client/components/DashboardFilters/FilterChip.js'
 import { buildDrillQuery } from '../../../../src/client/utils/drillQueryBuilder.js'
 import type { ChartDataPointClickEvent } from '../../../../src/client/types/drill.js'
+import type { SimpleFilter } from '../../../../src/client/types.js'
 import { server } from '../../../client-setup/msw-server.js'
 import { renderWithProviders } from '../../../client-setup/test-utils.js'
 
@@ -27,7 +30,7 @@ const label = 'Changes requested'
 const color = '#b45309'
 const paletteColor = '#ef4444'
 const palette = { name: 'sample', label: 'Sample', colors: ['#3b82f6', paletteColor], gradient: [] }
-const equalityFilter = { member, operator: 'equals', values: [rawId] }
+const equalityFilter = { member, operator: 'equals', values: [rawId] } satisfies SimpleFilter
 const labelSearch = { or: [
   { member, operator: 'contains', values: [label] },
   equalityFilter
@@ -124,13 +127,13 @@ describe('PREvents.eventType categories', () => {
     expect(drill.query.filters).toEqual([equalityFilter])
   })
 
-  it('keeps pie hover tied to the slice when metadata arrives with matching labels', async () => {
+  it.each([rawId, 200, 200n])('keeps pie hover for raw value %s when metadata arrives', async rawValue => {
     const user = userEvent.setup()
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
     const dimension = metadata.cubes[0].dimensions[0]
     const sharedLabels = { ...dimension, meta: { categories: {
-      [rawId]: { label, color }, reviewed: { label, color: '#0369a1' }
+      [String(rawValue)]: { label, color }, reviewed: { label, color: '#0369a1' }
     } } }
     let sendMetadata = () => {}
     const pendingMetadata = new Promise<void>(resolve => { sendMetadata = resolve })
@@ -139,14 +142,14 @@ describe('PREvents.eventType categories', () => {
       return HttpResponse.json({ cubes: [{ ...metadata.cubes[0], dimensions: [sharedLabels] }] })
     }))
     const props = {
-      data: [{ [member]: rawId, [measure]: 1250 }, { [member]: 'reviewed', [measure]: 750 }],
+      data: [{ [member]: rawValue, [measure]: 1250 }, { [member]: 'reviewed', [measure]: 750 }],
       chartConfig: { xAxis: [member], yAxis: [measure] },
       queryObject: { dimensions: [member], measures: [measure] }
     }
     const { rerender } = renderWithProviders(<PieChart {...props} />)
 
     try {
-      await user.hover(await screen.findByText(rawId))
+      await user.hover(await screen.findByText(String(rawValue)))
     } finally {
       sendMetadata()
     }
@@ -175,6 +178,141 @@ describe('PREvents.eventType categories', () => {
 
     rerender(<PieChart {...props} displayConfig={{ showLegend: false }} />)
     expect(await within(pie).findByText(`${label} 63%`)).toBeInTheDocument()
+  })
+
+  it('reserves explicit category colors for pie slices and labels unmapped empty values', async () => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444']
+    const dimension = { ...metadata.cubes[0].dimensions[0], meta: { categories: {
+      [rawId]: { label, color: { paletteIndex: 3 } }
+    } } }
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({
+      cubes: [{ ...metadata.cubes[0], dimensions: [dimension] }]
+    })))
+
+    renderWithProviders(<PieChart
+      data={[rawId, 'created', 'merged', ''].map(value => ({ [member]: value, [measure]: 1 }))}
+      queryObject={{ dimensions: [member], measures: [measure] }}
+      chartConfig={{ xAxis: [member], yAxis: [measure] }}
+      colorPalette={{ ...palette, colors }}
+    />)
+
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText(label)).toBeInTheDocument()
+    expect(within(pie).getByText('Unknown')).toBeInTheDocument()
+    await waitFor(() => {
+      const fills = Array.from(pie.querySelectorAll('.recharts-pie-sector path'), sector => sector.getAttribute('fill'))
+      expect(fills).toEqual([colors[3], colors[0], colors[1], colors[2]])
+    })
+  })
+
+  it.each([null, 'not-a-color'])('keeps a pie usable with invalid swatch %s', async swatch => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)))
+    const colors = [...palette.colors]
+    Reflect.set(colors, 0, swatch)
+    renderWithProviders(<PieChart
+      data={[rawId, 'unmapped'].map(value => ({ [member]: value, [measure]: 1 }))}
+      queryObject={{ dimensions: [member], measures: [measure] }}
+      chartConfig={{ xAxis: [member], yAxis: [measure] }}
+      colorPalette={{ ...palette, colors }}
+    />)
+
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText(label)).toBeInTheDocument()
+    await waitFor(() => {
+      const fills = Array.from(pie.querySelectorAll('.recharts-pie-sector path'), sector => sector.getAttribute('fill'))
+      expect(fills).toHaveLength(2)
+      expect(fills[0]).toBe(paletteColor)
+      expect(fills[1]).toMatch(/^#[\da-f]{6}$/i)
+      expect(fills[1]).not.toBe(paletteColor)
+    })
+  })
+
+  it('does not drill an unmapped empty pie slice using its display label', async () => {
+    const user = userEvent.setup()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({ cubes: [] })))
+    const onClick = vi.fn()
+    renderWithProviders(<PieChart
+      data={[{ [member]: '', [measure]: 1 }]}
+      queryObject={{ dimensions: [member], measures: [measure] }}
+      chartConfig={{ xAxis: [member], yAxis: [measure] }}
+      drillEnabled
+      onDataPointClick={onClick}
+    />)
+
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText('Unknown')).toBeInTheDocument()
+    const sector = await waitFor(() => {
+      const path = pie.querySelector('.recharts-pie-sector path')
+      if (!path) throw new Error('Unmapped pie slice was not rendered')
+      return path
+    })
+    await user.click(sector)
+    expect(onClick).not.toHaveBeenCalled()
+  })
+
+  it.each([200, 200n])('matches category keys for a stored numeric value %s', async value => {
+    const user = userEvent.setup()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    const dimension = { ...metadata.cubes[0].dimensions[0], meta: { categories: {
+      '200': { label: 'OK', color }
+    } } }
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({
+      cubes: [{ ...metadata.cubes[0], dimensions: [dimension] }]
+    })))
+    const query = { dimensions: [member], measures: [measure] }
+    const data = [{ [member]: value, [measure]: 1 }]
+    const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
+    renderWithProviders(<>
+      <DataTable data={data} queryObject={query} />
+      <PieChart
+        data={data}
+        queryObject={query}
+        chartConfig={{ xAxis: [member], yAxis: [measure] }}
+        drillEnabled
+        onDataPointClick={onClick}
+      />
+    </>)
+
+    expect(await screen.findByRole('cell', { name: 'OK' })).toBeInTheDocument()
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText('OK')).toBeInTheDocument()
+    const sector = await waitFor(() => {
+      const path = pie.querySelector(`.recharts-pie-sector path[fill="${color}"]`)
+      if (!path) throw new Error('Mapped numeric pie slice was not rendered')
+      return path
+    })
+    await user.click(sector)
+    expect(onClick).toHaveBeenCalledWith(expect.objectContaining({ xValue: value }))
+  })
+
+  it.each([
+    { operator: 'equals', text: label },
+    { operator: 'contains', text: rawId }
+  ] satisfies { operator: SimpleFilter['operator']; text: string }[])(
+    'renders $operator consistently in the collapsed and portlet filter previews', ({ operator, text }) => {
+    const filter = { ...equalityFilter, operator }
+    renderWithProviders(<>
+      <AnalysisFilterItem filter={filter} schema={metadata} onRemove={vi.fn()} onUpdate={vi.fn()} />
+      <PortletFilterConfigModal
+        isOpen
+        onClose={vi.fn()}
+        dashboardFilters={[{ id: 'pr-events', label: 'Review events', filter }]}
+        currentMapping={[]}
+        onSave={vi.fn()}
+        portletTitle="PR Events"
+        schema={metadata}
+      />
+    </>)
+
+    expect(screen.getByTitle(`Event Type ${operator} ${text}`)).toHaveTextContent(text)
+    expect(screen.getByText(`${member} ${operator} ${text}`)).toBeInTheDocument()
   })
 
   it('defaults records-table badges to the cube and keeps raw-value color overrides', async () => {
