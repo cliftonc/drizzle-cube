@@ -37,6 +37,8 @@ import { useCubeFeatures } from '../../providers/CubeProvider.js'
 import { useDashboardRefreshTimer } from '../../hooks/dashboard/useDashboardRefreshTimer.js'
 import { useResponsiveDashboard } from '../../hooks/useResponsiveDashboard.js'
 import { ScrollContainerProvider } from '../../providers/ScrollContainerContext.js'
+import { DashboardUsageProvider } from '../../usage-events/DashboardUsageContext.js'
+import { useDashboardVisit } from '../../usage-events/useDashboardVisit.js'
 import { useDashboard } from '../../hooks/useDashboardHook.js'
 import { useDashboardImportExport } from '../../hooks/dashboard/useDashboardImportExport.js'
 import { useDashboardStore } from '../../stores/dashboardStore.js'
@@ -88,6 +90,8 @@ export default function DashboardCoordinator({
   onDashboardMetaChange,
   onPortletExpand,
   dateRangeHint: dateRangeHintProp,
+  dashboardId,
+  entryType,
   children
 }: DashboardProviderProps) {
   // Get features from context for conditional rendering
@@ -100,6 +104,8 @@ export default function DashboardCoordinator({
     () => (hintFrom !== undefined && hintTo !== undefined ? { from: hintFrom, to: hintTo } : undefined),
     [hintFrom, hintTo]
   )
+
+  const dashboardUsage = useDashboardVisit(dashboardId, entryType)
 
   // Responsive dashboard hook for three-tier layout strategy
   const {
@@ -1215,15 +1221,17 @@ export default function DashboardCoordinator({
 
   return (
     <DashboardContext.Provider value={value}>
-      <ScrollContainerProvider value={scrollContainer}>
-        <div
-          ref={combinedContainerRef}
-          className="dashboard-grid-container dc:w-full"
-          style={{ maxWidth: '100%', overflow: 'hidden' }}
-        >
-          {children}
-        </div>
-      </ScrollContainerProvider>
+      <DashboardUsageProvider value={dashboardUsage}>
+        <ScrollContainerProvider value={scrollContainer}>
+          <div
+            ref={combinedContainerRef}
+            className="dashboard-grid-container dc:w-full"
+            style={{ maxWidth: '100%', overflow: 'hidden' }}
+          >
+            {children}
+          </div>
+        </ScrollContainerProvider>
+      </DashboardUsageProvider>
     </DashboardContext.Provider>
   )
 }

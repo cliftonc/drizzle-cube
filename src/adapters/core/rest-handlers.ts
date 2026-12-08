@@ -1,6 +1,5 @@
 /**
- * Framework-agnostic REST handlers for the non-`/load` Cube.js endpoints:
- * `meta`, `sql` (GET+POST), `dry-run` (GET+POST), `batch`, and `explain`.
+ * Framework-agnostic REST handlers for every REST endpoint except `/load`.
  *
  * Each handler runs the validate/execute/format flow against an {@link HttpPort}
  * with no framework types inside. Response shapes, status codes, and error
@@ -12,6 +11,13 @@
 import type { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { SemanticQuery, SecurityContext, ExplainOptions } from '../../server/index.js'
 import { QueryValidationError } from '../../server/index.js'
+import {
+  USAGE_EVENT_LIMITS,
+  supportedUsageEventVersions,
+  usageEventBodyBytes,
+  type UsageEventInput
+} from '../../shared/usage-events/catalog.js'
+import { validateUsageEvent } from '../../shared/usage-events/validate.js'
 import {
   handleDryRun,
   handleBatchRequest,
@@ -36,6 +42,12 @@ export interface RestHandlers {
   handleDryRunPost<TRes>(port: HttpPort<TRes>, getBaseSecurityContext: BaseSecurityContextThunk): Promise<TRes>
   handleBatchPost<TRes>(port: HttpPort<TRes>, getBaseSecurityContext: BaseSecurityContextThunk): Promise<TRes>
   handleExplainPost<TRes>(port: HttpPort<TRes>, getBaseSecurityContext: BaseSecurityContextThunk): Promise<TRes>
+  /**
+   * Accepts a batch of browser usage events, `{ events: [...] }`, for the
+   * compiler's usage-event sinks: 202 once it is valid and the host's
+   * `allowRequest` agrees, then dispatch without waiting for the sinks.
+   */
+  handleEventsPost<TRes>(port: HttpPort<TRes>, getBaseSecurityContext: BaseSecurityContextThunk): Promise<TRes>
 }
 
 /** The 400 body of a failed dry-run, with the reasons of a refused query. */
@@ -46,6 +58,13 @@ function dryRunFailure(error: unknown) {
     ...(error instanceof QueryValidationError && error.reasons.length > 0 && { reasons: error.reasons }),
     ...(error instanceof QueryValidationError && error.issues.length > 0 && { issues: error.issues })
   }
+}
+
+function batchTooLarge() {
+  return formatErrorResponse(
+    `A usage-event batch is limited to ${USAGE_EVENT_LIMITS.maxBatchBytes} bytes and ${USAGE_EVENT_LIMITS.maxEventsPerBatch} events`,
+    413
+  )
 }
 
 export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHandlers {
@@ -84,8 +103,12 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
       // context — there is no context-free metadata path. A throwing extractor
       // surfaces as a 500 here, matching the other REST handlers.
       const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
+      // The browser sends usage events only when this field says a sink is registered.
+      const usageEvents = semanticLayer.usageEvents.enabled
+        ? { events: supportedUsageEventVersions() }
+        : undefined
       // Metadata is cached per cube set (fast path)
-      return port.send(200, formatMetaResponse(semanticLayer.getMetadata(securityContext)))
+      return port.send(200, formatMetaResponse(semanticLayer.getMetadata(securityContext), usageEvents))
     } catch (error) {
       // codeql[js/log-injection] error source is internal, not user-controlled
       console.error('Metadata error:', error)
@@ -249,6 +272,68 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
     }
   }
 
+  async function handleEventsPost<TRes>(
+    port: HttpPort<TRes>,
+    getBaseSecurityContext: BaseSecurityContextThunk
+  ): Promise<TRes> {
+    const registry = semanticLayer.usageEvents
+    if (!registry.enabled) {
+      return port.send(404, formatErrorResponse('Usage events are not enabled on this server', 404))
+    }
+    // Hono and Next.js parse a body whatever its type. Requiring JSON keeps a
+    // cross-site form or sendBeacon request, which a browser sends with cookies
+    // and no preflight, from creating events under the viewer's identity.
+    const mediaType = port.getHeader('content-type')?.split(';')[0].trim().toLowerCase()
+    if (mediaType !== 'application/json') {
+      return port.send(415, formatErrorResponse('Usage events must be sent as application/json', 415))
+    }
+    try {
+      // Hono and Next.js set no body limit, so the bound is enforced here: on the
+      // declared length before the body is read, and on the parsed body for
+      // requests that declare none.
+      if (Number(port.getHeader('content-length')) > USAGE_EVENT_LIMITS.maxBatchBytes) {
+        return port.send(413, batchTooLarge())
+      }
+      const body = await port.getBody()
+      if (usageEventBodyBytes(body) > USAGE_EVENT_LIMITS.maxBatchBytes) {
+        return port.send(413, batchTooLarge())
+      }
+
+      const batch = typeof body === 'object' && body !== null && 'events' in body ? body.events : undefined
+      if (!Array.isArray(batch)) {
+        return port.send(400, formatErrorResponse('Request body must contain an "events" array', 400))
+      }
+      if (batch.length > USAGE_EVENT_LIMITS.maxEventsPerBatch) {
+        return port.send(413, batchTooLarge())
+      }
+
+      const events: UsageEventInput[] = []
+      for (const [index, value] of batch.entries()) {
+        const result = validateUsageEvent(value)
+        if (!result.ok) {
+          return port.send(400, formatErrorResponse(`events[${index}]: ${result.error}`, 400))
+        }
+        events.push(result.event)
+      }
+
+      const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
+      const allowed = await registry.allowRequest({ securityContext, getHeader: (n) => port.getHeader(n) })
+      if (!allowed) {
+        return port.send(429, formatErrorResponse('Too many usage-event requests', 429))
+      }
+
+      const response = port.send(202, { accepted: events.length })
+      void registry.dispatch(events, securityContext, 'browser')
+      return response
+    } catch (error) {
+      console.error('Usage-event request error:', sanitizeForLog(error))
+      return port.send(500, formatErrorResponse(
+        error instanceof Error ? error.message : 'Usage-event request failed',
+        500
+      ))
+    }
+  }
+
   return {
     handleMetaGet,
     handleSqlGet,
@@ -256,6 +341,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
     handleDryRunGet,
     handleDryRunPost,
     handleBatchPost,
-    handleExplainPost
+    handleExplainPost,
+    handleEventsPost
   }
 }

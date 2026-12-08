@@ -10,7 +10,8 @@ import type {
   CubeValidationIssue,
   CubeValidationReason,
   ExplainResult,
-  ExplainOptions
+  ExplainOptions,
+  UsageEventPayload
 } from '../types.js'
 import { capToShownRows, maxAgeHeaders, resolveMaxAgeSeconds, type MaxAgeOptions } from './maxAge.js'
 import { resultSetServedAgeMs, shownRowsAgeMs } from '../utils/freshness.js'
@@ -99,6 +100,19 @@ export class CubeClient {
     if (token) {
       this.headers['Authorization'] = token
     }
+  }
+
+  /**
+   * Whether `other` sends requests to the same API URL with the same headers,
+   * token and credentials mode, so a request either client sends would reach
+   * the server as the same caller.
+   */
+  hasSameCredentials(other: CubeClient): boolean {
+    const headers = Object.entries(this.headers)
+    return this.apiUrl === other.apiUrl
+      && this.credentials === other.credentials
+      && headers.length === Object.keys(other.headers).length
+      && headers.every(([name, value]) => other.headers[name] === value)
   }
 
   /**
@@ -264,6 +278,26 @@ export class CubeClient {
     }
 
     return response.json()
+  }
+
+  /**
+   * Send a batch of usage events to `POST /events` with this client's headers
+   * and token. Resolves once the server accepts the batch. Rejects with a
+   * `CubeQueryError` carrying the status when the server refuses it, and with
+   * the fetch error when no answer arrives. A host that authenticates with
+   * cookies sends the cookies the browser holds when the request leaves.
+   */
+  async sendEvents(events: readonly UsageEventPayload[]): Promise<void> {
+    const response = await fetch(`${this.apiUrl}/events`, {
+      method: 'POST',
+      headers: { ...this.headers, 'Content-Type': 'application/json' },
+      credentials: this.credentials,
+      body: JSON.stringify({ events })
+    })
+
+    if (!response.ok) {
+      throw await toQueryError(response, 'Sending usage events failed')
+    }
   }
 
   /**

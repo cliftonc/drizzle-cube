@@ -53,6 +53,8 @@ export interface PortletQueryResults {
   resultSet: ReturnType<typeof useCubeLoadQuery>['resultSet']
   isLoading: boolean
   isFetching: boolean
+  /** Whether the rows shown belong to the previous query while the current one loads */
+  isPlaceholderData: boolean
   error: unknown
   multiQueryData: unknown[] | null
   flowChartData: FlowChartData | null
@@ -165,6 +167,14 @@ export function usePortletQueryResults(params: UsePortletQueryResultsParams): Po
     single: singleQueryResult.isFetching
   })
 
+  const isPlaceholderData = pickByMode({
+    retention: false,
+    flow: false,
+    funnel: false,
+    multi: multiQueryResult.isPlaceholderData,
+    single: singleQueryResult.isPlaceholderData
+  })
+
   const error = pickByMode({
     retention: retentionQueryResult.error,
     flow: flowQueryResult.error,
@@ -236,6 +246,7 @@ export function usePortletQueryResults(params: UsePortletQueryResultsParams): Po
     resultSet,
     isLoading,
     isFetching,
+    isPlaceholderData,
     error,
     multiQueryData,
     flowChartData,

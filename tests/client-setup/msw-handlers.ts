@@ -125,8 +125,43 @@ export const handlers = [
       },
       query: query
     })
+  }),
+
+  // POST /events - Usage events. The default meta reports no usage-event sink,
+  // so the default server answers like one without a sink.
+  http.post('*/cubejs-api/v1/events', () => {
+    return HttpResponse.json({ error: 'Usage events are not enabled on this server' }, { status: 404 })
   })
 ]
+
+/** `/meta`'s usage-event field, as a server with a usage-event sink reports it. */
+export const mockUsageEventsMeta = {
+  events: { 'dashboard.view': [1], 'dashboard.filter_change': [1], 'portlet.export': [1] }
+}
+
+/** One `POST /events` request as the server received it. */
+export interface RecordedUsageEventRequest {
+  authorization: string | null
+  events: Array<Record<string, unknown>>
+}
+
+/**
+ * Records every `POST /events` request. Each request is answered with the next
+ * entry of `responses`, and the last entry repeats: a status code, or
+ * `'network-error'` for a request that gets no answer.
+ */
+export function createUsageEventsHandler(responses: Array<number | 'network-error'> = [202]) {
+  const requests: RecordedUsageEventRequest[] = []
+  const handler = http.post('*/cubejs-api/v1/events', async ({ request }) => {
+    const body = await request.json() as { events: Array<Record<string, unknown>> }
+    requests.push({ authorization: request.headers.get('authorization'), events: body.events })
+    const response = responses[Math.min(requests.length, responses.length) - 1]
+    if (response === 'network-error') return HttpResponse.error()
+    if (response < 300) return HttpResponse.json({ accepted: body.events.length }, { status: response })
+    return HttpResponse.json({ error: `Refused with ${response}` }, { status: response })
+  })
+  return { handler, requests }
+}
 
 // Helper to create custom response handlers for specific test scenarios
 export function createLoadHandler(data: unknown[], annotation?: Record<string, unknown>) {
@@ -180,4 +215,18 @@ export function createMetaHandler(meta: typeof mockMeta) {
   return http.get('*/cubejs-api/v1/meta', () => {
     return HttpResponse.json(meta)
   })
+}
+
+/**
+ * Answers `/meta` with `body` only once `release()` is called, so a test can act
+ * while metadata is still loading.
+ */
+export function createHeldMetaHandler(body: object) {
+  let release = () => {}
+  const released = new Promise<void>(resolve => { release = resolve })
+  const handler = http.get('*/cubejs-api/v1/meta', async () => {
+    await released
+    return HttpResponse.json(body)
+  })
+  return { handler, release }
 }

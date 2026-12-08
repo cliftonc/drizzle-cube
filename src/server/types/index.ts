@@ -33,6 +33,8 @@ export * from './utils.js'
 // Cache types
 export * from './cache.js'
 
+export * from './usage-events.js'
+
 // NOTE: defineCube (a runtime helper) is intentionally NOT re-exported here.
 // The types package must not import runtime modules — doing so created a
 // types/index.ts → cube-utils.ts → types cycle. Import defineCube from

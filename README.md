@@ -301,6 +301,10 @@ Compose multiple charts into dashboards with grid layouts, filters, themes, and 
 
 **[Try the Dashboard Builder →](https://try.drizzle-cube.dev/)**
 
+### Usage Events
+
+Learn how people use your dashboards. With a sink registered on the server, dashboards report each visit, view-mode filter change and export to `POST /cubejs-api/v1/events`. The server adds the person and tenant from the security context and hands the events to your sinks, such as an analytics client. Events carry IDs, counts and member names, never filter values or data. Without a sink, nothing changes. See [docs/usage-events.md](docs/usage-events.md).
+
 Validation surfaces missing mode prerequisites and engine capability differences before execution. See the [analysis documentation](https://www.drizzle-cube.dev/client/analysis-builder/) for detailed mode configuration.
 
 ## AI & MCP Integration
@@ -369,6 +373,7 @@ The plugin repository is the source of truth for installation and configuration:
 
 - **AnalysisBuilder** - interactive query builder for ad-hoc exploration.
 - **AnalyticsDashboard** - dashboard composition with application-owned persistence.
+- **Usage events** - optional dashboard view, filter and export events, delivered to sinks you register on the server.
 - **Data browser** - metadata-driven field exploration.
 - **Analysis modes** - query, funnel, flow, and retention.
 - **Charts** - 26 built-in chart types, including Cartesian, pie, KPI, funnel, Sankey, sunburst, heatmap, retention, statistical, financial, profile, and gauge visualizations.

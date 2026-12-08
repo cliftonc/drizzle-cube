@@ -12,7 +12,7 @@
 
 import React, { useEffect, useId, useState } from 'react'
 import { useTranslation } from '../../hooks/useTranslation.js'
-import type { DashboardFilter, CubeMeta } from '../../types.js'
+import type { DashboardFilter, CubeMeta, PortletConfig } from '../../types.js'
 import { useCompactFilterBar } from './useCompactFilterBar.js'
 import { DesktopLayout, MobileLayout, type CompactFilterBarViewProps } from './CompactFilterBarParts.js'
 
@@ -25,6 +25,7 @@ interface CompactFilterBarProps {
   /** Shows the date controls (features.dateRangeFilter, default true) */
   allowDateRange?: boolean
   onDashboardFiltersChange: (filters: DashboardFilter[], changedFilterId: string) => void
+  portlets?: PortletConfig[]
   onAddFilter?: () => void
   onEditFilter?: (filterId: string) => void
   onRemoveFilter?: (filterId: string) => void
@@ -73,13 +74,14 @@ const CompactFilterBar: React.FC<CompactFilterBarProps> = ({
   allowDateFilterCreation,
   allowDateRange = true,
   onDashboardFiltersChange,
+  portlets,
   onAddFilter,
   onEditFilter,
   onRemoveFilter
 }) => {
   const { t } = useTranslation()
   const readOnlyDescriptionId = useId()
-  const bar = useCompactFilterBar(dashboardFilters, onDashboardFiltersChange, allowDateFilterCreation)
+  const bar = useCompactFilterBar(dashboardFilters, onDashboardFiltersChange, { allowDateFilterCreation, isEditMode, portlets })
   const isDesktop = useIsDesktop()
   const showDateControls = allowDateRange && bar.showDateControls
 

@@ -17,7 +17,8 @@ import { CubeApiProvider, useCubeApi } from './CubeApiProvider.js'
 import { CubeMetaProvider } from './CubeMetaProvider.js'
 import { useCubeMeta } from './CubeMetaContext.js'
 import { CubeFeaturesProvider, useCubeFeatures } from './CubeFeaturesProvider.js'
-import type { CubeQueryOptions, CubeApiOptions, FeaturesConfig, DashboardLayoutMode, CubeMeta, FieldLabelMap } from '../types.js'
+import { UsageEventsProvider } from './UsageEventsProvider.js'
+import type { CubeQueryOptions, CubeApiOptions, FeaturesConfig, DashboardLayoutMode, CubeMeta, FieldLabelMap, UsageEventsClientOptions } from '../types.js'
 import type { CubeClient } from '../client/CubeClient.js'
 import type { BatchCoordinator } from '../client/BatchCoordinator.js'
 import type { ChartDefinition } from '../charts/chartPlugin.js'
@@ -94,6 +95,11 @@ interface CubeProviderProps {
   translations?: Record<string, string>
   /** Enable i18n debug mode — logs console warnings for missing translation keys. */
   debugI18n?: boolean
+  /**
+   * Usage-event options. The dashboard components emit usage events whenever
+   * the server's `/meta` reports a usage-event sink; without one they send nothing.
+   */
+  usageEvents?: UsageEventsClientOptions
   children: ReactNode
 }
 
@@ -119,6 +125,7 @@ export function CubeProvider({
   locale,
   translations,
   debugI18n,
+  usageEvents,
   children
 }: CubeProviderProps) {
   // Enable/disable i18n debug mode (warns on missing keys)
@@ -172,9 +179,11 @@ export function CubeProvider({
           batchDelayMs={batchDelayMs}
         >
           <CubeMetaProvider>
-            <CubeFeaturesProvider features={features} dashboardModes={dashboardModes}>
-              {children}
-            </CubeFeaturesProvider>
+            <UsageEventsProvider getClientContext={usageEvents?.getClientContext}>
+              <CubeFeaturesProvider features={features} dashboardModes={dashboardModes}>
+                {children}
+              </CubeFeaturesProvider>
+            </UsageEventsProvider>
           </CubeMetaProvider>
         </CubeApiProvider>
       </QueryClientProvider>

@@ -10,7 +10,7 @@ import { DrillBreadcrumb } from '../DrillBreadcrumb.js'
 import { PortletChart } from './PortletChart.js'
 import { hasIntrinsicChartHeight } from './intrinsicChartHeight.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
-import type { ChartAxisConfig, ChartDisplayConfig, ChartExportHandler, ChartPagination, ChartType, CubeQuery } from '../../types.js'
+import type { ChartAxisConfig, ChartDisplayConfig, ChartExportHandler, ChartPagination, ChartProps, ChartType, CubeQuery } from '../../types.js'
 import type { FlowChartData } from '../../types/flow.js'
 import type { RetentionChartData } from '../../types/retention.js'
 import type { ColorPalette } from '../../utils/colorPalettes.js'
@@ -53,8 +53,12 @@ export interface PortletChartViewProps {
   onViewStateChange?: (state: unknown) => void
   /** Registers the export of the chart (`ChartProps.onExportReady`) */
   onExportReady?: (handler: ChartExportHandler | null) => void
+  /** Receives each export the chart runs (`ChartProps.onExported`) */
+  onExported?: ChartProps['onExported']
   /** The id of the latest portlet Refresh (`ChartProps.refreshId`) */
   refreshId?: string | null
+  /** Receives the data reports of a chart that loads its own data (`ChartProps.onDataStateChange`) */
+  onDataStateChange?: ChartProps['onDataStateChange']
 }
 
 export function PortletChartView(props: PortletChartViewProps) {
@@ -86,7 +90,9 @@ export function PortletChartView(props: PortletChartViewProps) {
     initialViewState,
     onViewStateChange,
     onExportReady,
-    refreshId
+    onExported,
+    refreshId,
+    onDataStateChange
   } = props
 
   const hasIntrinsicHeight = hasIntrinsicChartHeight(chartType, displayConfig)
@@ -144,8 +150,10 @@ export function PortletChartView(props: PortletChartViewProps) {
               initialViewState={initialViewState}
               onViewStateChange={onViewStateChange}
               onExportReady={onExportReady}
+              onExported={onExported}
               refreshId={refreshId}
               title={title}
+              onDataStateChange={onDataStateChange}
             />
           </div>
         </div>

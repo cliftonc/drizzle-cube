@@ -5,6 +5,7 @@ import type {
   ChartAxisConfig,
   ChartDisplayConfig,
   ChartExportHandler,
+  ChartProps,
   ChartType,
   DashboardFilter,
   DashboardFilterMapping,
@@ -26,6 +27,7 @@ import FilterFieldChip from './dashboardPortletCard/FilterFieldChip.js'
 import { useCubeFeatures } from '../providers/CubeFeaturesProvider.js'
 import { isRefreshFeatureEnabled, resolveEffectiveRefresh } from '../utils/freshness.js'
 import { buildContainerClassName, buildHeaderClassName, buildContainerStyle, resolveDisplayModes } from './dashboardPortletCard/cardStyles.js'
+import { usePortletExported } from '../usage-events/usePortletExported.js'
 
 interface PortletChartBodyProps {
   isTransparent: boolean
@@ -48,6 +50,7 @@ interface PortletChartBodyProps {
   onDebugDataReady: (data: PortletDebugDataEntry) => void
   onFreshnessChange?: (freshness: PortletFreshness) => void
   onExportReady?: (handler: ChartExportHandler | null) => void
+  onExported?: ChartProps['onExported']
 }
 
 const PortletChartBody = React.memo(function PortletChartBody({
@@ -71,6 +74,7 @@ const PortletChartBody = React.memo(function PortletChartBody({
   onDebugDataReady,
   onFreshnessChange,
   onExportReady,
+  onExported,
 }: PortletChartBodyProps) {
   return (
     <div
@@ -96,6 +100,7 @@ const PortletChartBody = React.memo(function PortletChartBody({
         onDebugDataReady={onDebugDataReady}
         onFreshnessChange={onFreshnessChange}
         onExportReady={onExportReady}
+        onExported={onExported}
       />
     </div>
   )
@@ -180,6 +185,11 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
   }, [])
   const chartExport = chartExportEnabled ? registeredChartExport : null
 
+  // On a dashboard with a dashboard ID, each export of this card sends one
+  // usage event: the built-in export reports itself, a chart reports its own.
+  const exportReporting = usePortletExported(portlet.id)
+  const onExported = exportReporting?.onExported
+
   // Copy/export/refresh action state and handlers
   const {
     chartContainerRef,
@@ -191,7 +201,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
     setIsHoveringRefresh,
     handleExportXlsx,
     handleCopyToClipboard
-  } = usePortletCardActions({ portletTitle: portlet.title, debugData, chartExport })
+  } = usePortletCardActions({ portletTitle: portlet.title, debugData, chartExport, startExport: exportReporting?.startExport })
 
   const hasSelectedFilter = selectedFilterId
     ? mappingIncludesFilter(portlet.dashboardFilterMapping, selectedFilterId)
@@ -430,6 +440,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
         onDebugDataReady={handleDebugDataReady}
         onFreshnessChange={setFreshness}
         onExportReady={chartExportEnabled ? handleExportReady : undefined}
+        onExported={onExported}
       />
     </div>
   )

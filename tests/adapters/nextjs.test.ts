@@ -33,6 +33,7 @@ import {
   createDryRunHandler,
   createBatchHandler,
   createCubeHandlers,
+  createEventsHandler,
   createMcpRpcHandler,
   createOptionsHandler,
   type NextAdapterOptions,
@@ -48,6 +49,15 @@ import {
 import { testSecurityContexts } from '../helpers/enhanced-test-data'
 import { createTestCubesForCurrentDatabase } from '../helpers/test-cubes'
 import { SemanticLayerCompiler } from '../../src/server'
+import {
+  batchClaimingUser,
+  oversizedBatch,
+  recordedUserIds,
+  recordingUsageEvents,
+  tooManyEventsBatch,
+  unknownEventBatch,
+  viewEvent
+} from '../helpers/usage-events'
 
 // Mock Next.js environment
 const mockNextUrl = {
@@ -861,6 +871,111 @@ describe('Next.js Adapter', () => {
       expect(metaResponse.status).toBe(200)
       const metaData = await metaResponse.json() as any
       expect(metaData.cubes.some((c: any) => c.name === 'Employees')).toBe(true)
+    })
+  })
+
+  describe('usage events', () => {
+    it('accepts a batch through createEventsHandler with identity from the security context', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const handler = createEventsHandler({ ...adapterOptions, usageEvents: options })
+
+      const response = await handler(createMockNextRequest('POST', batchClaimingUser('someone-else')))
+
+      expect(response.status).toBe(202)
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      await vi.waitFor(() => expect(recordedUserIds(batches)).toEqual(['1']))
+    })
+
+    it.each([
+      ['an unknown event name', 400, unknownEventBatch],
+      ['a body over the byte bound', 413, oversizedBatch],
+      ['more events than the count bound', 413, tooManyEventsBatch]
+    ])('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
+      const { options, batches } = recordingUsageEvents()
+      const handler = createEventsHandler({ ...adapterOptions, usageEvents: options })
+
+      const response = await handler(createMockNextRequest('POST', body))
+
+      expect(response.status).toBe(status)
+      expect(batches).toEqual([])
+    })
+
+    it('refuses a cross-site text/plain batch with 415 and dispatches nothing', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const handler = createEventsHandler({ ...adapterOptions, usageEvents: options })
+
+      const response = await handler(createMockNextRequest('POST', { events: [viewEvent()] }, undefined, {
+        'Content-Type': 'text/plain;charset=UTF-8',
+        Origin: 'https://evil.example',
+        Cookie: 'session=victim'
+      }))
+
+      expect(response.status).toBe(415)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(batches).toEqual([])
+    })
+
+    it('answers 405 for a method other than POST', async () => {
+      const handler = createEventsHandler({ ...adapterOptions, usageEvents: recordingUsageEvents().options })
+      const response = await handler(createMockNextRequest('GET'))
+      expect(response.status).toBe(405)
+    })
+
+    it('answers 404 with no sink, and createCubeHandlers leaves out events and the /meta field', async () => {
+      const response = await createEventsHandler(adapterOptions)(createMockNextRequest('POST', { events: [viewEvent()] }))
+      expect(response.status).toBe(404)
+
+      const handlers = createCubeHandlers(adapterOptions)
+      expect(handlers.events).toBeUndefined()
+      const meta = await handlers.meta(createMockNextRequest('GET'))
+      expect(await meta.json()).not.toHaveProperty('usageEvents')
+    })
+
+    it('reports the /meta field and accepts events through createCubeHandlers', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const handlers = createCubeHandlers({ ...adapterOptions, usageEvents: options })
+
+      const meta = await (await handlers.meta(createMockNextRequest('GET'))).json() as {
+        usageEvents: { events: Record<string, number[]> }
+      }
+      expect(meta.usageEvents.events).toHaveProperty('dashboard.view', [1])
+
+      const events = handlers.events
+      if (!events) throw new Error('createCubeHandlers must include events when a sink is registered')
+      const response = await events(createMockNextRequest('POST', batchClaimingUser('someone-else')))
+      expect(response.status).toBe(202)
+      await vi.waitFor(() => expect(recordedUserIds(batches)).toEqual(['1']))
+    })
+
+    it("uses an injected compiler's registry and warns once across createCubeHandlers", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const injected = recordingUsageEvents()
+        const ignored = recordingUsageEvents()
+        const injectedLayer = new SemanticLayerCompiler({
+          drizzle: drizzleDb,
+          schema: currentSchema,
+          engineType: getTestDatabaseType() as 'postgres' | 'mysql' | 'sqlite',
+          usageEvents: injected.options
+        })
+        const { cubes } = adapterOptions
+        if (!cubes) throw new Error('test fixture must define cubes')
+        cubes.forEach((cube) => injectedLayer.registerCube(cube))
+
+        const handlers = createCubeHandlers({ ...adapterOptions, semanticLayer: injectedLayer, usageEvents: ignored.options })
+        const events = handlers.events
+        if (!events) throw new Error('createCubeHandlers must include events when a sink is registered')
+        const response = await events(createMockNextRequest('POST', { events: [viewEvent()] }))
+        expect(response.status).toBe(202)
+        await injectedLayer.usageEvents.drain()
+
+        expect(injected.batches).toHaveLength(1)
+        expect(ignored.batches).toEqual([])
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(String(warn.mock.calls[0][0])).toContain('usageEvents')
+      } finally {
+        warn.mockRestore()
+      }
     })
   })
 })

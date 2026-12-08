@@ -29,6 +29,7 @@ import type {
   DashboardLayoutMode,
   DashboardMeta,
   DateRangeHint,
+  DashboardEntryType,
   PortletExpandPayload
 } from '../types.js'
 
@@ -63,6 +64,10 @@ interface DashboardGridProps {
   onPortletExpand?: (payload: PortletExpandPayload) => void
   /** Time window the host applies itself; features.autoGranularity reads it */
   dateRangeHint?: DateRangeHint
+  /** The host's ID for this dashboard; with it the dashboard sends one view usage event per visit */
+  dashboardId?: string
+  /** How the viewer reached this dashboard, read when a visit starts */
+  entryType?: DashboardEntryType
 }
 
 export default function DashboardGrid(props: DashboardGridProps) {

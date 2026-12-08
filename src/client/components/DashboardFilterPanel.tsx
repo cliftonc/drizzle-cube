@@ -228,6 +228,7 @@ const DashboardFilterPanel: React.FC<DashboardFilterPanelProps> = ({
           schema={schema}
           isEditMode={false}
           onDashboardFiltersChange={onDashboardFiltersChange}
+          portlets={dashboardConfig.portlets}
           allowDateFilterCreation={false}
           allowDateRange={allowDateRange}
         />

@@ -2,10 +2,10 @@
  * Next.js App Router adapter for Drizzle Cube
  * Provides Cube.js-compatible API endpoints as Next.js route handlers
  *
- * The Cube.js REST endpoints (`load`/`meta`/`sql`/`dry-run`/`batch`/`explain`) and
- * MCP POST are served by the framework-agnostic core (`src/adapters/core`); each
- * handler factory only maps `NextRequest`/`NextResponse` to a port and routes by
- * HTTP method. The endpoints that stay inline are the AI-discovery helpers
+ * The REST endpoints and MCP POST are served by the framework-agnostic core
+ * (`src/adapters/core`); each handler factory only maps
+ * `NextRequest`/`NextResponse` to a port and routes by HTTP method. The
+ * endpoints that stay inline are the AI-discovery helpers
  * (`discover`/`suggest`/`validate`/`mcp-load`, which are Next.js-only) and the
  * transport-bound flows (agent/chat SSE, MCP GET stream).
  */
@@ -18,7 +18,8 @@ import type {
   DrizzleDatabase,
   Cube,
   CacheConfig,
-  RLSSetupFn
+  RLSSetupFn,
+  UsageEventsOptions
 } from '../../server/index.js'
 import type { AgentConfig } from '../../server/agent/types.js'
 import { SemanticLayerCompiler } from '../../server/compiler.js'
@@ -47,6 +48,7 @@ import {
 } from './mcp-handler.js'
 import { resolveRequestLocale, withLocaleInSecurityContext } from '../locale.js'
 import { ensureClientRequestHeaders } from '../cors-headers.js'
+import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
 import {
   createCubeHttpHandler,
   withLocaleFromHeaders,
@@ -177,6 +179,17 @@ export interface NextAdapterOptions {
    * adapter's `semanticLayer` option.
    */
   semanticLayer?: SemanticLayerCompiler
+
+  /**
+   * Sinks for drizzle-cube's usage events, such as dashboard views, and how to
+   * identify the person and tenant behind a request. With a sink registered,
+   * `/meta` lists the supported events and the `events` handler accepts them;
+   * with none, that handler answers 404 and the browser sends nothing.
+   * Ignored, with a warning, when `semanticLayer` is provided: pass it to that
+   * compiler instead. Each standalone handler factory builds its own compiler,
+   * so to call `drain()` before shutdown, build the compiler yourself.
+   */
+  usageEvents?: UsageEventsOptions
 }
 
 export type RouteParams = Record<string, string | string[] | undefined>
@@ -202,6 +215,8 @@ export interface CubeHandlers {
   dryRun: RouteHandler
   batch: RouteHandler
   explain: RouteHandler
+  /** Accepts browser usage events. Present when the compiler has a usage-event sink. */
+  events?: RouteHandler
   mcpRpc?: RouteHandler
   agentChat?: RouteHandler
 }
@@ -215,10 +230,11 @@ function createSemanticLayer(
   // Reuse a pre-built compiler when one is injected (e.g. by createCubeHandlers)
   // so all handlers share a single metadata/result cache.
   if (options.semanticLayer) {
+    warnIfUsageEventsIgnored(options)
     return options.semanticLayer
   }
 
-  const { cubes, drizzle, schema, engineType, cache, rlsSetup } = options
+  const { cubes, drizzle, schema, engineType, cache, rlsSetup, usageEvents } = options
 
   // Validate required options
   if (!cubes || cubes.length === 0) {
@@ -231,7 +247,8 @@ function createSemanticLayer(
     schema,
     engineType,
     cache,
-    rlsSetup
+    rlsSetup,
+    usageEvents
   })
 
   // Register all provided cubes
@@ -505,6 +522,22 @@ export function createExplainHandler(
       return NextResponse.json({ error: 'Method not allowed' }, { status: 405 })
     }
     return httpHandler.handleExplainPost(createNextPort(request, corsHeaders(request)), baseContext(request, context))
+  }
+}
+
+/**
+ * Create events handler - Accept browser usage events for the registered sinks (POST via the core)
+ */
+export function createEventsHandler(
+  options: NextAdapterOptions
+): RouteHandler {
+  const { httpHandler, corsHeaders, baseContext } = createNextCore(options)
+
+  return async function eventsHandler(request: NextRequest, context?: RouteContext) {
+    if (request.method !== 'POST') {
+      return NextResponse.json(formatErrorResponse('Method not allowed - use POST', 405), { status: 405 })
+    }
+    return httpHandler.handleEventsPost(createNextPort(request, corsHeaders(request)), baseContext(request, context))
   }
 }
 
@@ -926,7 +959,7 @@ export function createCubeHandlers(
   // Build the semantic layer once and inject it into every handler so they all
   // share one metadata/result cache (cube registration runs a single time).
   const semanticLayer = createSemanticLayer(options)
-  const sharedOptions: NextAdapterOptions = { ...options, semanticLayer }
+  const sharedOptions: NextAdapterOptions = { ...options, semanticLayer, usageEvents: undefined }
 
   const handlers: CubeHandlers = {
     load: createLoadHandler(sharedOptions),
@@ -935,6 +968,10 @@ export function createCubeHandlers(
     dryRun: createDryRunHandler(sharedOptions),
     batch: createBatchHandler(sharedOptions),
     explain: createExplainHandler(sharedOptions)
+  }
+
+  if (semanticLayer.usageEvents.enabled) {
+    handlers.events = createEventsHandler(sharedOptions)
   }
 
   // Add MCP handlers if enabled
