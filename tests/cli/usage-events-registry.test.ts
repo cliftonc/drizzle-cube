@@ -102,6 +102,19 @@ describe('usage-event sink registry', () => {
     expect(after.batches).toEqual([[stampedView]])
   })
 
+  it('gives sinks the events as dispatched, even when the caller reuses an array right after', async () => {
+    const first = recordingSink('first')
+    const registry = registryWith({ sinks: [first.sink], identify })
+    const portletIds = ['p1']
+    const event: UsageEventInput = { ...viewEvent, attributes: { ...viewAttributes, [A.filterPortletIds]: portletIds } }
+
+    const dispatched = registry.dispatch([event], securityContext, 'server')
+    portletIds.length = 0
+    await dispatched
+
+    expect(first.batches[0][0].attributes[A.filterPortletIds]).toEqual(['p1'])
+  })
+
   it('reports events it cannot copy as a sink error instead of rejecting the dispatch', async () => {
     const onSinkError = vi.fn()
     const registry = registryWith({ sinks: [recordingSink('first').sink], identify, onSinkError })

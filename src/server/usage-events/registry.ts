@@ -163,6 +163,15 @@ export class UsageEventRegistry {
       )
       return
     }
+    // Each sink gets its own copy, taken as the batch is dispatched, so neither
+    // another sink nor the caller can change what this sink receives
+    let own: readonly UsageEvent[]
+    try {
+      own = structuredClone(events)
+    } catch (error) {
+      this.report(error, { stage: 'sink', sinkName: sink.name })
+      return
+    }
     this.unsettled.set(sink, calls)
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -173,9 +182,7 @@ export class UsageEventRegistry {
         reject(error)
       }, SINK_TIMEOUT_MS)
     })
-    // Each sink gets its own copy, so one that changes the events in place
-    // can't change what the others receive. A copy that fails is that sink's error.
-    const call = Promise.resolve().then(() => sink.handle(structuredClone(events), { signal: controller.signal }))
+    const call = Promise.resolve().then(() => sink.handle(own, { signal: controller.signal }))
     const settled = call.then(() => undefined, () => undefined)
     calls.add(settled)
     void settled.then(() => calls.delete(settled))
