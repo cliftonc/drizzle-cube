@@ -151,7 +151,9 @@ export class UsageEventRegistry {
       return
     }
 
-    await Promise.all(this.sinks.map((sink) => this.deliver(sink, stamped)))
+    // Each sink gets its own copy, so one that changes the events in place
+    // can't change what the others receive
+    await Promise.all(this.sinks.map((sink) => this.deliver(sink, structuredClone(stamped))))
   }
 
   private async deliver(sink: UsageEventSink, events: readonly UsageEvent[]): Promise<void> {

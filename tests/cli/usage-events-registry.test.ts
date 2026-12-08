@@ -89,6 +89,19 @@ describe('usage-event sink registry', () => {
     expect(second.batches).toEqual([[stampedView]])
   })
 
+  it('gives each sink its own copy, so a sink that changes the events leaves the others unaffected', async () => {
+    const redacting: UsageEventSink = {
+      name: 'redacts',
+      handle: (events) => { for (const event of events) Reflect.deleteProperty(event.attributes, A.userId) }
+    }
+    const after = recordingSink('after')
+    const registry = registryWith({ sinks: [redacting, after.sink], identify })
+
+    await registry.dispatch([viewEvent], securityContext, 'browser')
+
+    expect(after.batches).toEqual([[stampedView]])
+  })
+
   it('isolates a sink that throws and one that rejects, and reports each error', async () => {
     const thrown = new Error('sink threw')
     const rejected = new Error('sink rejected')

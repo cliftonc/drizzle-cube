@@ -53,7 +53,11 @@ export interface PortletQueryResults {
   resultSet: ReturnType<typeof useCubeLoadQuery>['resultSet']
   isLoading: boolean
   isFetching: boolean
-  /** Whether the rows shown belong to the previous query while the current one loads */
+  /**
+   * Whether the rows shown are not yet the current query's result: the
+   * previous query's rows while the current one loads, or a funnel's empty
+   * rows before its query has run
+   */
   isPlaceholderData: boolean
   error: unknown
   multiQueryData: unknown[] | null
@@ -167,10 +171,12 @@ export function usePortletQueryResults(params: UsePortletQueryResultsParams): Po
     single: singleQueryResult.isFetching
   })
 
+  // A funnel shows empty rows until its query succeeds, as when manual refresh
+  // holds a changed query until the viewer refreshes
   const isPlaceholderData = pickByMode({
     retention: false,
     flow: false,
-    funnel: false,
+    funnel: funnelQueryResult.status !== 'success',
     multi: multiQueryResult.isPlaceholderData,
     single: singleQueryResult.isPlaceholderData
   })
