@@ -151,9 +151,7 @@ export class UsageEventRegistry {
       return
     }
 
-    // Each sink gets its own copy, so one that changes the events in place
-    // can't change what the others receive
-    await Promise.all(this.sinks.map((sink) => this.deliver(sink, structuredClone(stamped))))
+    await Promise.all(this.sinks.map((sink) => this.deliver(sink, stamped)))
   }
 
   private async deliver(sink: UsageEventSink, events: readonly UsageEvent[]): Promise<void> {
@@ -175,7 +173,9 @@ export class UsageEventRegistry {
         reject(error)
       }, SINK_TIMEOUT_MS)
     })
-    const call = Promise.resolve().then(() => sink.handle(events, { signal: controller.signal }))
+    // Each sink gets its own copy, so one that changes the events in place
+    // can't change what the others receive. A copy that fails is that sink's error.
+    const call = Promise.resolve().then(() => sink.handle(structuredClone(events), { signal: controller.signal }))
     const settled = call.then(() => undefined, () => undefined)
     calls.add(settled)
     void settled.then(() => calls.delete(settled))

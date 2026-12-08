@@ -102,6 +102,17 @@ describe('usage-event sink registry', () => {
     expect(after.batches).toEqual([[stampedView]])
   })
 
+  it('reports events it cannot copy as a sink error instead of rejecting the dispatch', async () => {
+    const onSinkError = vi.fn()
+    const registry = registryWith({ sinks: [recordingSink('first').sink], identify, onSinkError })
+    const uncopyable: UsageEventInput = { ...viewEvent, attributes: { ...viewAttributes, [A.filterPortletIds]: new Proxy(['p1'], {}) } }
+
+    await expect(registry.dispatch([uncopyable], securityContext, 'server')).resolves.toBeUndefined()
+    await registry.drain()
+
+    expect(onSinkError.mock.calls.map(([, failure]) => failure)).toEqual([{ stage: 'sink', sinkName: 'first' }])
+  })
+
   it('isolates a sink that throws and one that rejects, and reports each error', async () => {
     const thrown = new Error('sink threw')
     const rejected = new Error('sink rejected')
