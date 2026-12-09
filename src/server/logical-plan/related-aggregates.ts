@@ -12,7 +12,8 @@ import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 import { multipliesRows } from './existence-joins.js'
 import { deduplicationRowSource } from './planner-utils.js'
-import type { JoinRef, QueryNode } from './types.js'
+import type { CTEPreAggregate, JoinRef, QueryNode } from './types.js'
+import { orientJoinKeys } from './cte-planner-helpers.js'
 
 function integral(column: Column) {
   return /^(?:(?:tiny|small|medium|big)?int(?:eger)?|(?:small|big)?serial)(?: unsigned)?$/i.test(column.getSQLType())
@@ -112,8 +113,13 @@ export function planRelatedAggregates({ primaryCube, joins, preAggregations, cub
   for (const member of dimensions) {
     const [cube, field] = member.split('.')
     const dimension = cubes.get(cube)?.dimensions[field]
-    if (!dimension || dimension.correlatesOn || !is(dimension.sql, Column) || dimension.sql.table !== tables.get(cube)) return
-    groups.push({ member, column: dimension.sql })
+    if (!dimension || dimension.correlatesOn || !tables.has(cube)) return
+    if (is(dimension.sql, Column)) {
+      if (dimension.sql.table !== tables.get(cube)) return
+      groups.push({ member, column: dimension.sql })
+    } else {
+      groups.push({ member, expression: dimension.sql })
+    }
   }
   return { child, parent, groups }
 }
@@ -142,7 +148,23 @@ const multiplicitySensitiveMeasures = new Set<Measure['type']>([
   'sum', 'count', 'avg', 'stddev', 'stddevSamp', 'variance', 'varianceSamp', 'median', 'percentile', 'p95', 'p99'
 ])
 
-/** Refuse a final fallback that leaves the primary's aggregate reading repeated rows. */
+/** Each group identifies one parent through its integral key or the equality-joined FK. */
+function groupFixesParent(join: JoinRef, cte: CTEPreAggregate | undefined, grouped: Set<Column>, context: QueryContext, engine?: OptimiserEngineType) {
+  const base = resolveCubeBase(join.target.cube, context)
+  if (!is(base.from, Table) || base.joins?.length || cte?.intermediateJoins?.length) return false
+  const keys = getNonNullablePrimaryKey(base.from, engine)
+  // Re-projecting an owner key for a downstream join adds no new CTE groups.
+  if (cte?.downstreamJoinKeys?.some(edge => edge.throughJunction || edge.joinKeys.some(
+    ({ sourceColumnObj }) => !sourceColumnObj || !keys.includes(sourceColumnObj)
+  ))) return false
+  const equalityJoin = !join.joinDef.on.some(edge => edge.as)
+  const joinKeys = cte?.joinKeys ?? orientJoinKeys(join.joinDef.on, join.joinDef.relationship === 'hasMany')
+  return keys.length > 0 && keys.every(key => integral(key) && (grouped.has(key) || equalityJoin && joinKeys.some(
+    ({ sourceColumnObj, targetColumnObj }) => targetColumnObj === key && sourceColumnObj && integral(sourceColumnObj) && grouped.has(sourceColumnObj)
+  )))
+}
+
+/** Refuse a fallback that repeats owner rows or collapses distinct parent subtotals. */
 export function mixedAggregateFallbackDiagnostic(
   plan: QueryNode,
   cubes: Map<string, Cube>,
@@ -159,17 +181,24 @@ export function mixedAggregateFallbackDiagnostic(
   const retainsMultiplyingJoin = source.joins.some(join =>
     multipliesRows(join) && !cteCubes.has(join.target.name) &&
     (legacyKeys || !groupsByWitnessKey(dimensions, join, context, engine)))
-  if (!retainsMultiplyingJoin) return
+  // Even without a hasMany join, one computed group can contain several
+  // parents. MAX of their subtotals would discard all but the largest.
+  const groupDefinitions = plan.dimensions.map(({ cube, localName }) => cube.cube.dimensions[localName])
+  const computedGroup = groupDefinitions.some(dim => dim && (dim.correlatesOn || !is(dim.sql, Column)))
+  if (!retainsMultiplyingJoin && !computedGroup) return
 
   const primary = source.primaryCube.name
-  const parentNames = new Set(source.joins.filter(join =>
-    join.sourceCubeName === primary && join.relationship === 'belongsTo').map(join => join.target.name))
-  if (!parentNames.size) return
+  const parentJoins = new Map(source.joins.filter(join => join.relationship === 'belongsTo').map(join => [join.target.name, join]))
+  if (!parentJoins.size) return
 
-  const preAggregatedParents = new Set(source.ctes.filter(cte =>
-    cte.cteReason === 'fanOutPrevention' && parentNames.has(cte.cube.name)).map(cte => cte.cube.name))
   const filteredMembers = new Set(flattenFilters(plan.filters).map(({ member }) => member))
   const requestedMembers = new Set([...plan.measures.map(({ name }) => name), ...filteredMembers])
+  const groupedColumns = new Set(groupDefinitions.flatMap(dim =>
+    [dim?.sql, dim?.correlatesOn].filter((column): column is Column => is(column, Column))))
+  const parentSubtotals = new Map(source.ctes.filter(cte =>
+    cte.cteReason === 'fanOutPrevention' && parentJoins.has(cte.cube.name)).map(cte => [cte.cube.name, cte]))
+  const owners = new Set<string>()
+  const unsafeComputed = new Set<string>()
   const multiplied: string[] = []
   const related: string[] = []
   for (const member of requestedMembers) {
@@ -181,24 +210,40 @@ export function mixedAggregateFallbackDiagnostic(
       const [owner, measureName] = dependency.split('.')
       const measure = cubes.get(owner)?.measures[measureName]
       if (!measure) continue
+      owners.add(owner)
+      const parentJoin = parentJoins.get(owner)
+      if (computedGroup && parentJoin && measure.type !== 'min' && measure.type !== 'max') {
+        const subtotal = parentSubtotals.get(owner)
+        const oneParent = groupFixesParent(parentJoin, subtotal, groupedColumns, context, engine)
+        // Raw COUNT DISTINCT ignores repeated rows. A CTE count in HAVING
+        // is re-summed instead. AVG of one parent's repeated value is safe.
+        const safeHaving = (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
+          (measure.type === 'countDistinct' && !subtotal?.measures.includes(dependency))
+        if ((filteredMembers.has(member) && !safeHaving) || (subtotal && !oneParent)) {
+          unsafeComputed.add(member)
+        }
+      }
       if (owner === primary && (legacyKeys || multiplicitySensitiveMeasures.has(measure.type))) {
         readsMultipliedPrimary = true
       }
       // Legacy keys SQL has no HAVING. A parent read only by HAVING may
       // remain a raw join because the CTE planner uses the selected measures.
-      if (parentNames.has(owner) && (filteredMembers.has(member) || !legacyKeys && preAggregatedParents.has(owner))) {
+      if (parentJoin?.sourceCubeName === primary && (filteredMembers.has(member) || !legacyKeys && parentSubtotals.has(owner))) {
         readsRelated = true
       }
     }
     if (readsMultipliedPrimary) multiplied.push(member)
     if (readsRelated) related.push(member)
   }
-  if (!multiplied.length || !related.length) return
-
-  const members = [...new Set([...multiplied, ...related])]
+  const members = new Set(owners.size > 1 ? unsafeComputed : [])
+  if (retainsMultiplyingJoin && multiplied.length && related.length) {
+    for (const member of [...multiplied, ...related]) members.add(member)
+  }
+  if (!members.size) return
+  const affected = [...members]
   return {
     key: 'server.errors.mixedAggregateGrain',
-    params: { members: members.join(', ') },
-    members
+    params: { members: affected.join(', ') },
+    members: affected
   }
 }

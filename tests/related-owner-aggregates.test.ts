@@ -53,6 +53,31 @@ describe('aggregates from related record owners', () => {
 
   afterAll(() => close?.())
 
+  it('counts each salary once per computed happiness level alongside the productivity average', async () => {
+    const level = 'Productivity.happinessLevel'
+    const average = 'Productivity.avgLinesOfCode'
+    const salary = 'Employees.totalSalary'
+    const { data: employees } = await executor.executeQuery({ dimensions: ['Employees.id'], measures: [salary] })
+    const { data: members } = await executor.executeQuery({ dimensions: [level, 'Productivity.employeeId'] })
+    const { data: averages } = await executor.executeQuery({ dimensions: [level], measures: [average] })
+
+    const salaries = new Map(employees.map(row => [Number(row['Employees.id']), Number(row[salary])]))
+    const totals = new Map<string, number>()
+    for (const row of members) {
+      const group = String(row[level])
+      const value = salaries.get(Number(row['Productivity.employeeId']))
+      if (value !== undefined) totals.set(group, (totals.get(group) ?? 0) + value)
+    }
+
+    const { data } = await executor.executeQuery({ measures: [average, salary], dimensions: [level] })
+    expect(totals.size).toBeGreaterThan(1)
+    expect(new Map(data.map(row => [String(row[level]), Number(row[salary])]))).toEqual(totals)
+    expect(data).toHaveLength(averages.length)
+    for (const row of averages) {
+      expect(Number(data.find(group => group[level] === row[level])?.[average])).toBeCloseTo(Number(row[average]))
+    }
+  })
+
   async function qualifyingRecords() {
     const qualifying = await executor.executeQuery({
       dimensions: ['Productivity.employeeId'],
@@ -122,6 +147,16 @@ describe('aggregates from related record owners', () => {
       filters: [...filters, { member: 'Employees.totalSalary', operator: 'gt', values: [1000000] }]
     },
     {
+      measures: ['Productivity.avgLinesOfCode', 'Employees.totalSalary'],
+      dimensions: ['Productivity.happinessLevel'],
+      filters: [{ member: 'Employees.totalSalary', operator: 'gt', values: [1000000] }]
+    },
+    {
+      measures: ['Productivity.avgLinesOfCode'],
+      dimensions: ['Productivity.happinessLevel'],
+      filters: [{ member: 'Employees.totalSalary', operator: 'gt', values: [1000000] }]
+    },
+    {
       measures: ['Employees.totalSalary', 'Departments.totalBudget'],
       filters,
       timeDimensions: [{ dimension: 'Productivity.date', granularity: 'year' }]
@@ -150,6 +185,38 @@ describe('aggregates from related record owners', () => {
     { measures: ['Employees.totalSalary', 'Departments.positiveBudget'], filters }
   ] satisfies SemanticQuery[])('refuses the mixed fallback for %j', async query => {
     await expect(executor.executeQuery(query)).rejects.toThrow(/cannot preserve aggregate totals.*joined rows/i)
+  })
+
+  it('keeps the parent subtotal when the computed group also identifies one employee', async () => {
+    const query = {
+      measures: ['Productivity.avgLinesOfCode', 'Employees.totalSalary'],
+      dimensions: ['Productivity.happinessLevel', 'Productivity.employeeId']
+    }
+    const { data } = await executor.executeQuery(query)
+    const filtered = await executor.executeQuery({
+      ...query, filters: [{ member: 'Productivity.avgLinesOfCode', operator: 'gt', values: [0] }]
+    })
+    const expected = data.filter(row => Number(row['Productivity.avgLinesOfCode']) > 0)
+    expect(expected.length).toBeGreaterThan(0)
+    expect(filtered.data).toHaveLength(expected.length)
+    expect(filtered.data).toEqual(expect.arrayContaining(expected))
+  })
+
+  it.each([true, false])('keeps a parent average in HAVING when grouped by its FK (selected: %s)', async selected => {
+    const dimensions = ['Productivity.happinessLevel', 'Productivity.employeeId']
+    const child = 'Productivity.avgLinesOfCode'
+    const parent = 'Employees.avgSalary'
+    const measures = selected ? [child, parent] : [child]
+    const { data } = await executor.executeQuery({ dimensions, measures: [child, parent] })
+    const expected = data.filter(row => Number(row[parent]) > 100000).map(row =>
+      Object.fromEntries([...dimensions, ...measures].map(key => [key, row[key]])))
+    expect(expected.length).toBeGreaterThan(0)
+    expect(expected.length).toBeLessThan(data.length)
+    const result = await executor.executeQuery({
+      dimensions, measures, filters: [{ member: parent, operator: 'gt', values: [100000] }]
+    })
+    expect(result.data).toHaveLength(expected.length)
+    expect(result.data).toEqual(expect.arrayContaining(expected))
   })
 
   it('keeps calculated measures and HAVING that use duplicate-insensitive inputs', async () => {
@@ -235,7 +302,10 @@ it('uses both parts of each related owner key in each group', async () => {
     })
     const tasksCube = defineCube('Tasks', {
       sql: () => ({ from: tasks, where: sql`true` }),
-      dimensions: { category: { name: 'category', type: 'string', sql: tasks.category } },
+      dimensions: {
+        category: { name: 'category', type: 'string', sql: tasks.category },
+        bucket: { name: 'bucket', type: 'string', sql: () => sql`case when ${tasks.category} = ${'A'} then ${'first'} end` }
+      },
       measures: {}
     })
     const staffCube = defineCube('Staff', {
@@ -279,6 +349,21 @@ it('uses both parts of each related owner key in each group', async () => {
       { 'Tasks.category': 'C', 'Staff.salary': 40, 'Branches.budget': 200, 'Branches.countWithBudget': 1 },
       { 'Tasks.category': 'D', 'Staff.salary': 50, 'Branches.budget': null, 'Branches.countWithBudget': 0 }
     ])
+    const bucketQuery: SemanticQuery = {
+      measures: ['Staff.salary', 'Branches.budget'],
+      dimensions: ['Tasks.bucket'],
+      order: { 'Tasks.bucket': 'asc' }
+    }
+    const { params } = await layer.dryRun(bucketQuery, { organisationId: 1 })
+    expect(params).toEqual(['A', 'first'])
+    const buckets = await layer.execute(bucketQuery, { organisationId: 1 })
+    expect(buckets.data).toEqual([
+      { 'Tasks.bucket': null, 'Staff.salary': 120, 'Branches.budget': 300 },
+      { 'Tasks.bucket': 'first', 'Staff.salary': 100, 'Branches.budget': 400 }
+    ])
+    await expect(layer.execute({
+      ...bucketQuery, filters: [{ member: 'Staff.salary', operator: 'gt', values: [0] }]
+    }, { organisationId: 1 })).rejects.toThrow(/cannot preserve aggregate totals/i)
   } finally {
     database.close()
   }
