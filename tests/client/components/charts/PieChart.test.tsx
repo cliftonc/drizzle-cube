@@ -11,7 +11,7 @@
  */
 
 import React from 'react'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import PieChart from '../../../../src/client/components/charts/PieChart'
 
@@ -437,12 +437,15 @@ describe('PieChart', () => {
   })
 
   describe('color palette support', () => {
-    it('should use custom color palette when provided', () => {
+    it('uses host palette colors as supplied without category colors', async ({ onTestFinished }) => {
+      const matchMedia = window.matchMedia
+      window.matchMedia = query => ({ ...matchMedia(query), matches: true })
+      onTestFinished(() => { window.matchMedia = matchMedia })
       const customPalette = {
         name: 'custom',
         label: 'Custom',
-        colors: ['#ff0000', '#00ff00', '#0000ff'],
-        gradient: ['#ffcccc', '#ff6666', '#ff0000'],
+        colors: ['rgb(255, 0, 0)', 'rgb(0, 128, 0)', '#fff'],
+        gradient: [],
       }
 
       const { container } = render(
@@ -453,8 +456,10 @@ describe('PieChart', () => {
         />
       )
 
-      const svg = container.querySelector('svg')
-      expect(svg).toBeInTheDocument()
+      await waitFor(() => {
+        const fills = Array.from(container.querySelectorAll('.recharts-pie-sector path'), slice => slice.getAttribute('fill'))
+        expect(fills).toEqual(customPalette.colors)
+      })
     })
   })
 

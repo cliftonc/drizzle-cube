@@ -55,7 +55,7 @@ const FilterChip: React.FC<FilterChipProps> = ({
     ? getDimensionCategories(schema, simpleFilter.member)
     : undefined
   const formatLabel = createCategoryLabeler(categories, values ?? [])
-  const displayValues = categories ? values?.map(value => typeof value === 'string' ? formatLabel(value) : value) : values
+  const displayValues = categories ? values?.map(value => value == null ? value : formatLabel(value)) : values
   const valueDisplay = formatFilterValueDisplay(displayValues || [], operator)
 
   /**

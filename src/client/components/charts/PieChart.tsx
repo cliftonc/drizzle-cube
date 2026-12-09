@@ -116,10 +116,9 @@ function buildPieData(
 function getPieColors(slices: PieSlice[], paletteColors: readonly string[]): string[] {
   const reserved = new Set(slices.flatMap(({ color }) => color ? [color.toLowerCase()] : []))
   if (reserved.size === 0) {
-    return slices.map((_, index) => {
-      const color = paletteColors[index % paletteColors.length]
-      return isHexColor(color) ? color : CHART_COLORS[index % CHART_COLORS.length]
-    })
+    return slices.map((_, index) =>
+      paletteColors[index % paletteColors.length] || CHART_COLORS[index % CHART_COLORS.length]
+    )
   }
 
   const palette = paletteColors.filter(isHexColor)
