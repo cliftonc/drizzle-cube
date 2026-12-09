@@ -57,7 +57,8 @@ function singleStoreLayer(db: SingleStoreDriverDatabase) {
     }),
     dimensions: {
       id: { name: 'id', type: 'number', primaryKey: true, sql: events.id },
-      bucket: { name: 'bucket', type: 'number', sql: events.bucket }
+      bucket: { name: 'bucket', type: 'number', sql: events.bucket },
+      band: { name: 'band', type: 'number', sql: sql`case when ${events.bucket} >= ${20} then 20 else 10 end` }
     },
     measures: {},
     joins: {
@@ -153,11 +154,13 @@ describe.skipIf(!port)('Aggregate owner grain on native SingleStore', () => {
     ])
   })
 
-  it('sums equal budgets from different departments and counts each related record once', async () => {
-    const { data } = await layer.execute(relatedAggregates, context)
+  it.each(['Events.bucket', 'Events.band'])('counts each related record once per %s', async dimension => {
+    const { data } = await layer.execute({
+      ...relatedAggregates, dimensions: [dimension], order: { [dimension]: 'asc' }
+    }, context)
     expect(data).toEqual([
-      { 'Events.bucket': 10, 'Employees.total': 600, 'Employees.sumIds': 6, 'Departments.total': 2000, 'Departments.count': 2 },
-      { 'Events.bucket': 20, 'Employees.total': 100, 'Employees.sumIds': 1, 'Departments.total': 1000, 'Departments.count': 1 }
+      { [dimension]: 10, 'Employees.total': 600, 'Employees.sumIds': 6, 'Departments.total': 2000, 'Departments.count': 2 },
+      { [dimension]: 20, 'Employees.total': 100, 'Employees.sumIds': 1, 'Departments.total': 1000, 'Departments.count': 1 }
     ])
   })
 })
