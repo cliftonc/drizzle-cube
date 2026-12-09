@@ -235,7 +235,8 @@ export function mixedAggregateFallbackDiagnostic(
     if (readsMultipliedPrimary) multiplied.push(member)
     if (readsRelated) related.push(member)
   }
-  const members = new Set(owners.size > 1 ? unsafeComputed : [])
+  // The computed-group check follows the two-owner contract of planRelatedAggregates.
+  const members = new Set(owners.size === 2 ? unsafeComputed : [])
   if (retainsMultiplyingJoin && multiplied.length && related.length) {
     for (const member of [...multiplied, ...related]) members.add(member)
   }
