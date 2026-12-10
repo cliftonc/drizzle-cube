@@ -182,13 +182,22 @@ Dashboard events need the host's ID for the dashboard. `AnalyticsDashboard`,
 | `dashboardId` | Your ID for this dashboard: at most 128 characters, without whitespace. Without it, the dashboard sends no events, as on a page that creates a new dashboard. A new ID starts a new visit, so change it together with the config it identifies. |
 | `entryType` | `'automatic'` when your app chose the dashboard for the viewer, such as a redirect to the last-viewed dashboard, or `'navigated'` (the default). It is read when the dashboard mounts or its `dashboardId` changes, and a visit restarted after 30 minutes hidden reuses it, so clearing a redirect marker after the landing doesn't change the visit. |
 
+When the route changes from A to B, your app may keep showing A while it loads
+B. Take the ID, React key, and config from the same loaded dashboard record.
+Passing B's route ID with A's config can count a view for B while A is still
+on screen.
+
 ```tsx
-<AnalyticsDashboard
-  key={dashboard.id}
-  config={dashboard.config}
-  dashboardId={dashboard.id}
-  entryType={cameFromRedirect ? 'automatic' : 'navigated'}
-/>
+const loadedDashboard = dashboardQuery.data
+
+return loadedDashboard ? (
+  <AnalyticsDashboard
+    key={loadedDashboard.id}
+    config={loadedDashboard.config}
+    dashboardId={loadedDashboard.id}
+    entryType={cameFromRedirect ? 'automatic' : 'navigated'}
+  />
+) : null
 ```
 
 ### Delivery
