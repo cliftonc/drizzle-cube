@@ -385,4 +385,26 @@ describe('drop zone item limits', () => {
     )
     expect(result).toEqual({ isValid: true, errors: [] })
   })
+
+  it('describes the limits of the optional zones of a host chart type', () => {
+    expect(buildChartRequirementsDescription(['pivotTable'], hostConfigs)).toEqual(
+      '\nChart config requirements by type:\n'
+        + '  pivotTable Optional: series=[dimension] (max 2), yAxis=[measure] (max 2).'
+    )
+  })
+
+  it('describes the limits of the optional zones of a built-in chart apart from its required zones', () => {
+    const [, , line] = buildChartRequirementsDescription(['scatter']).split('\n')
+
+    expect(line.slice(line.indexOf(' Requires '))).toEqual(
+      ' Requires xAxis=[dimension/timeDimension/measure] (max 1), yAxis=[measure] (max 1).'
+        + ' Optional: series=[dimension] (max 1).'
+    )
+  })
+
+  it('still describes a chart without a required or capped zone as auto-inferred', () => {
+    const [, , line] = buildChartRequirementsDescription(['table']).split('\n')
+
+    expect(line.slice(line.lastIndexOf('. ') + 2)).toEqual('chartConfig auto-inferred from query.')
+  })
 })

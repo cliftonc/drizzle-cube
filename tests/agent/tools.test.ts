@@ -1129,6 +1129,13 @@ describe('host chart types', () => {
     )
   })
 
+  it('should describe the item limit of an optional drop zone of a host chart type in add_portlet', () => {
+    const tools = getToolDefinitions({ chartTypes: [hostPivot] })
+    const addPortlet = tools.find((t) => t.name === 'add_portlet')!
+
+    expect(addPortlet.description).toContain('\n  hostPivot Optional: series=[dimension] (max 1).\n')
+  })
+
   it('should infer the chart config of a host chart type from its drop zones in add_portlet', async () => {
     const executor = createToolExecutor({
       semanticLayer,

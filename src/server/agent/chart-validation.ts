@@ -8,7 +8,7 @@
 
 import { t, isTranslationKey } from '../../i18n/runtime.js'
 import { chartConfigRegistry } from '../../client/charts/chartConfigRegistry.js'
-import type { ChartTypeConfig } from '../../client/charts/chartConfigs.js'
+import type { AxisDropZoneConfig, ChartTypeConfig } from '../../client/charts/chartConfigs.js'
 
 interface ValidationResult {
   isValid: boolean
@@ -337,9 +337,17 @@ function resolveConfigText(value: string | undefined): string {
   return isTranslationKey(value) ? t(value) : value
 }
 
+/** Describe a drop zone for the tool description, e.g. `series=[dimension] (max 1)`. */
+function describeZone(zone: AxisDropZoneConfig): string {
+  const accept = zone.acceptTypes?.join('/') ?? 'any'
+  const maxNote = zone.maxItems !== undefined ? ` (max ${zone.maxItems})` : ''
+  return `${zone.key}=[${accept}]${maxNote}`
+}
+
 /**
  * Build per-chart-type requirements text for the agent tool description.
- * Includes description, useCase, and drop zone requirements for each chart type.
+ * Includes description, useCase, the required drop zones, and the optional
+ * drop zones that have a maxItems limit, for each chart type.
  * `hostConfigs` adds the host chart types to the built-in charts.
  */
 export function buildChartRequirementsDescription(
@@ -363,12 +371,6 @@ export function buildChartRequirementsDescription(
       ? ' Query MUST set "ungrouped": true, which also means one cube plus its to-one joins — an ungrouped query cannot span a hasMany relationship.'
       : ''
 
-    const mandatoryZones = config.dropZones.filter(z => z.mandatory)
-    if (mandatoryZones.length === 0 && !config.skipQuery) {
-      lines.push(`  ${chartType}${contextSuffix}${grainNote} chartConfig auto-inferred from query.`)
-      continue
-    }
-
     if (config.skipQuery) {
       lines.push(
         `  ${chartType}${contextSuffix} Query optional: omit it for static text, `
@@ -377,12 +379,19 @@ export function buildChartRequirementsDescription(
       continue
     }
 
-    const zoneDescs = mandatoryZones.map(z => {
-      const accept = z.acceptTypes?.join('/') ?? 'any'
-      const maxNote = z.maxItems ? ` (max ${z.maxItems})` : ''
-      return `${z.key}=[${accept}]${maxNote}`
-    })
-    lines.push(`  ${chartType}${contextSuffix}${grainNote} Requires ${zoneDescs.join(', ')}.`)
+    // validateChartConfig rejects any zone over its maxItems, so the model
+    // must see the limit of an optional zone too.
+    const requiredZones = config.dropZones.filter(z => z.mandatory)
+    const cappedOptionalZones = config.dropZones.filter(z => !z.mandatory && z.maxItems !== undefined)
+    if (requiredZones.length === 0 && cappedOptionalZones.length === 0) {
+      lines.push(`  ${chartType}${contextSuffix}${grainNote} chartConfig auto-inferred from query.`)
+      continue
+    }
+
+    const zoneParts: string[] = []
+    if (requiredZones.length > 0) zoneParts.push(`Requires ${requiredZones.map(describeZone).join(', ')}.`)
+    if (cappedOptionalZones.length > 0) zoneParts.push(`Optional: ${cappedOptionalZones.map(describeZone).join(', ')}.`)
+    lines.push(`  ${chartType}${contextSuffix}${grainNote} ${zoneParts.join(' ')}`)
   }
 
   return lines.join('\n')
