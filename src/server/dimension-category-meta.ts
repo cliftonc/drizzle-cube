@@ -53,7 +53,6 @@ export function readDimensionCategories(categories: unknown, onInvalid?: () => v
   if (entries.length > 0) return Object.fromEntries(entries)
 }
 
-/** Shared projection for public metadata and the native Ossie field extension. */
 export function readDimensionCategorySettings(
   settings: { categories?: unknown; unmappedCategory?: unknown } | undefined,
   onInvalid?: () => void

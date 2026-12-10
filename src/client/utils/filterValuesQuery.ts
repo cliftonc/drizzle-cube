@@ -14,9 +14,10 @@ export function buildFilterValuesQuery(member: string, searchTerm: string, prese
   const matchesLabel = (entry: unknown) => normalizeCategoryLabel(getCategoryLabel(entry) ?? '').toLowerCase().includes(needle)
   const defaultMatches = matchesLabel(presentation?.unmappedCategory)
   // If the default matches, exclude only explicit IDs whose labels do not match.
-  const ids = Object.entries(presentation?.categories ?? {})
-    .filter(([id, entry]) => !isDiscardedFilterValue(id) && matchesLabel(entry) !== defaultMatches)
-    .map(([id]) => id)
+  const ids: string[] = []
+  for (const [id, entry] of Object.entries(presentation?.categories ?? {})) {
+    if (!isDiscardedFilterValue(id) && matchesLabel(entry) !== defaultMatches) ids.push(id)
+  }
 
   let labelMatch: Filter | undefined
   if (defaultMatches) {

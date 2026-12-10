@@ -10,9 +10,11 @@ export function categoryKeyExpression(field: AnyColumn | SQL, engine: ReturnType
     case 'singlestore':
       return exact ? sql`CAST(${field} AS BINARY)` : sql`CAST(${field} AS CHAR)`
     case 'postgres':
-      return exact ? sql`CAST(${field} AS TEXT) COLLATE "C"` : sql`CAST(${field} AS TEXT)`
+      return exact ? sql`CAST(${field} AS TEXT) COLLATE "C"` : sql`CAST(${field} AS TEXT) COLLATE "default"`
     case 'sqlite':
       return sql`CAST(${field} AS TEXT) COLLATE BINARY`
+    case 'duckdb':
+      return sql`CAST(${field} AS VARCHAR) COLLATE "binary"`
     default:
       return sql`CAST(${field} AS VARCHAR)`
   }

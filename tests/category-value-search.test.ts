@@ -7,7 +7,23 @@ import { cleanQueryForServer } from '../src/client/shared/utils'
 import { getDimensionCategories } from '../src/client/utils/dimensionCategories'
 import { buildFilterValuesQuery } from '../src/client/utils/filterValuesQuery'
 import { defineCube, SemanticLayerCompiler, type SemanticQuery } from '../src/server'
+import { categoryKeyExpression } from '../src/server/adapters/category-key'
+import { createReadOnlyDuckDBConnection } from './helpers/databases/duckdb/setup'
 import { DATABASE_CONFIGS, getTestDatabaseType } from './helpers/test-database'
+
+it.skipIf(getTestDatabaseType() !== 'duckdb')('compares exact category keys on a case-insensitive DuckDB column', async () => {
+  const { db, close } = await createReadOnlyDuckDBConnection()
+  try {
+    const key = categoryKeyExpression(sql`id`, 'duckdb', 'notIn')
+    const rows = await db.execute(sql`
+      SELECT id FROM (VALUES ('Open' COLLATE NOCASE)) AS events(id)
+      WHERE ${key} NOT IN (${'open'}, ${'closed'})
+    `)
+    expect(rows).toEqual([{ id: 'Open' }])
+  } finally {
+    await close()
+  }
+})
 
 describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on an integer-backed string dimension', () => {
   const events = pgTable('category_search_events', {
