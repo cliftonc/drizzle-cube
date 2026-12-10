@@ -51,11 +51,13 @@ import { ensureClientRequestHeaders } from '../cors-headers.js'
 import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
 import {
   createCubeHttpHandler,
+  REST_CACHE_CONTROL,
   withLocaleFromHeaders,
   type CubeHttpHandler,
   type McpHttpPort,
   type BaseSecurityContextThunk
 } from '../core/index.js'
+import { readUsageEventBody } from '../core/event-body.js'
 
 export interface NextCorsOptions {
   /**
@@ -535,9 +537,14 @@ export function createEventsHandler(
 
   return async function eventsHandler(request: NextRequest, context?: RouteContext) {
     if (request.method !== 'POST') {
-      return NextResponse.json(formatErrorResponse('Method not allowed - use POST', 405), { status: 405 })
+      return NextResponse.json(formatErrorResponse('Method not allowed - use POST', 405), {
+        status: 405,
+        headers: { 'Cache-Control': REST_CACHE_CONTROL }
+      })
     }
-    return httpHandler.handleEventsPost(createNextPort(request, corsHeaders(request)), baseContext(request, context))
+    const port = createNextPort(request, corsHeaders(request))
+    port.getBody = () => readUsageEventBody(request)
+    return httpHandler.handleEventsPost(port, baseContext(request, context))
   }
 }
 

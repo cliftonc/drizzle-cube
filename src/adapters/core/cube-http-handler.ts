@@ -165,7 +165,8 @@ export function createCubeHttpHandler(options: CubeHttpHandlerOptions): CubeHttp
     handleDryRunPost: (port, ctx) => restHandlers.handleDryRunPost(withRestCacheHeaders(port), ctx),
     handleBatchPost: (port, ctx) => restHandlers.handleBatchPost(withRestCacheHeaders(port), ctx),
     handleExplainPost: (port, ctx) => restHandlers.handleExplainPost(withRestCacheHeaders(port), ctx),
-    handleEventsPost: (port, ctx) => restHandlers.handleEventsPost(withRestCacheHeaders(port), ctx),
+    handleEventsPost: (port, ctx, waitUntil) => restHandlers.handleEventsPost(withRestCacheHeaders(port), ctx, waitUntil),
+    prepareEventsPost: (port, ctx) => restHandlers.prepareEventsPost(withRestCacheHeaders(port), ctx),
     handleMcpPost,
     authorizeMcpStream
   }

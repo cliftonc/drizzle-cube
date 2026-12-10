@@ -26,6 +26,7 @@ import { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js'
 import type { MySql2Database } from 'drizzle-orm/mysql2'
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
+import { USAGE_EVENT_LIMITS } from '../../shared/usage-events/catalog.js'
 import {
   formatErrorResponse,
   type MCPOptions
@@ -37,6 +38,7 @@ import {
 import { ensureClientRequestHeaders } from '../cors-headers.js'
 import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
 import { createCubeHttpHandler, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
+import { UsageEventBodyError } from '../core/event-body.js'
 
 /**
  * Construct an {@link McpHttpPort} over an Express request/response pair.
@@ -131,7 +133,7 @@ export interface ExpressAdapterOptions {
   basePath?: string
 
   /**
-   * JSON body parser limit (default: '10mb')
+   * JSON body parser limit (default: '10mb'). The usage-events route has its own 64 KiB limit.
    */
   jsonLimit?: string
 
@@ -258,12 +260,6 @@ export function createCubeRouter(
     router.use(lazyCorsMiddleware(clientAwareCorsConfig))
   }
 
-  // JSON body parser with size limit
-  router.use(express.json({ limit: jsonLimit }))
-
-  // URL-encoded parser (for GET requests with complex queries)
-  router.use(express.urlencoded({ extended: true, limit: jsonLimit }))
-
   // Create semantic layer and register all cubes
   warnIfUsageEventsIgnored(options)
   const semanticLayer = options.semanticLayer ?? new SemanticLayerCompiler({
@@ -295,6 +291,33 @@ export function createCubeRouter(
   // Per-request base-context thunk: the user's extractSecurityContext closed
   // over the real Express req/res. The core merges the request locale on top.
   const baseContext = (req: Request, res: Response) => () => extractSecurityContext(req, res)
+
+  // Register before the router-wide parsers so this route can authenticate
+  // first and apply its own lower body limit.
+  if (semanticLayer.usageEvents.enabled) {
+    const parseBody = express.json({ limit: USAGE_EVENT_LIMITS.maxBatchBytes })
+    router.post(`${basePath}/events`, async (req: Request, res: Response) => {
+      const port = createExpressPort(req, res)
+      port.getBody = () => new Promise<unknown>((resolve, reject) => {
+        parseBody(req, res, (error?: unknown) => {
+          if (!error) {
+            resolve(req.body)
+            return
+          }
+          const status = typeof error === 'object' && 'status' in error ? error.status : undefined
+          if (status === 400 || status === 413 || status === 415) {
+            reject(new UsageEventBodyError(status, 'Unable to read usage-event request as JSON'))
+          } else {
+            reject(error)
+          }
+        })
+      })
+      await httpHandler.handleEventsPost(port, baseContext(req, res))
+    })
+  }
+
+  router.use(express.json({ limit: jsonLimit }))
+  router.use(express.urlencoded({ extended: true, limit: jsonLimit }))
 
   // ============================================
   // REST endpoints (all served via the core)
@@ -335,13 +358,6 @@ export function createCubeRouter(
   router.post(`${basePath}/explain`, async (req: Request, res: Response) => {
     await httpHandler.handleExplainPost(createExpressPort(req, res), baseContext(req, res))
   })
-
-  // Registered only with a sink, so a host's own route at this path keeps working.
-  if (semanticLayer.usageEvents.enabled) {
-    router.post(`${basePath}/events`, async (req: Request, res: Response) => {
-      await httpHandler.handleEventsPost(createExpressPort(req, res), baseContext(req, res))
-    })
-  }
 
   // ============================================
   // Agent (Agentic AI Notebook) Endpoint

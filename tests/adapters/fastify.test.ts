@@ -599,6 +599,29 @@ describe('Fastify Adapter', () => {
       }
     }
 
+    it('authenticates before Fastify parses JSON', async () => {
+      const extractSecurityContext = vi.fn(() => { throw new Error('Authentication failed') })
+      const { options } = recordingUsageEvents()
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await withEventsApp({ usageEvents: options, extractSecurityContext }, async (eventsApp) => {
+          const response = await eventsApp.inject({
+            method: 'POST',
+            url: '/cubejs-api/v1/events',
+            headers: { 'Content-Type': 'application/json' },
+            payload: '{"events":'
+          })
+
+          expect(response.statusCode).toBe(500)
+          expect(JSON.parse(response.payload).error).toBe('Authentication failed')
+          expect(response.headers['cache-control']).toBe('private, no-store')
+          expect(extractSecurityContext).toHaveBeenCalledOnce()
+        })
+      } finally {
+        log.mockRestore()
+      }
+    })
+
     it('routes POST /events under the base path and delivers with identity from the security context', async () => {
       const { options, batches } = recordingUsageEvents()
       await withEventsApp({ usageEvents: options, basePath: '/api/analytics' }, async (eventsApp) => {

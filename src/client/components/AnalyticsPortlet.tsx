@@ -20,6 +20,7 @@ import { resolvePortletDataState, resolvePortletRenderKind, type PortletRenderSt
 import { PortletChartView } from './analyticsPortlet/PortletChartView.js'
 import { PortletStateView } from './analyticsPortlet/PortletStates.js'
 import { useDashboardResultReport } from '../usage-events/useDashboardResultReport.js'
+import { stableStringify } from '../shared/queryKey.js'
 
 // Memoize component to prevent re-renders when props haven't changed
 const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPortletProps>(({
@@ -277,10 +278,11 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
   }
   const renderKind = resolvePortletRenderKind(renderState)
 
+  const selfLoadingChart = fetchesOwnData && renderKind === 'chart' ? chartType : null
   const onDataStateChange = useDashboardResultReport({
-    query,
-    fetchesOwnData,
-    queryDataState: resolvePortletDataState(renderState, isPlaceholderData)
+    queryKey: selfLoadingChart === null ? null : stableStringify(chartQuery),
+    selfLoadingChart,
+    queryDataState: resolvePortletDataState(renderState, renderKind, isPlaceholderData)
   })
 
   // Markdown disclosure state survives query loading. Other chart views reset

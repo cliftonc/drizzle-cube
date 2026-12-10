@@ -9,6 +9,7 @@ import { createTestDatabaseExecutor } from './helpers/test-database'
 import { createTestCubesForCurrentDatabase } from './helpers/test-cubes'
 import { SemanticLayerCompiler, USAGE_EVENT_ATTRIBUTE } from '../src/server'
 import type { Cube, DatabaseExecutor, SecurityContext, UsageEvent, UsageEventInput } from '../src/server'
+import { getUsageEventRegistry } from '../src/server/usage-events/registry'
 
 const A = USAGE_EVENT_ATTRIBUTE
 
@@ -37,22 +38,22 @@ describe('usage-event dispatch with a database', () => {
     try {
       const failure = new Error('identify failed')
       const batches: UsageEvent[][] = []
-      const onSinkError = vi.fn()
+      const onError = vi.fn()
       const compiler = new SemanticLayerCompiler({
         databaseExecutor: executor,
         usageEvents: {
           sinks: [{ name: 'sink', handle: (events) => { batches.push([...events]) } }],
           identify: () => { throw failure },
-          onSinkError
+          onError
         }
       })
       compiler.registerCube(employeesCube)
 
-      await expect(compiler.usageEvents.dispatch([viewEvent], securityContext, 'browser')).resolves.toBeUndefined()
+      await expect(getUsageEventRegistry(compiler).dispatch([viewEvent], securityContext, 'browser')).resolves.toBeUndefined()
       const result = await compiler.execute({ measures: ['Employees.count'] }, securityContext)
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(onSinkError.mock.calls).toEqual([[failure, { stage: 'identify' }]])
+      expect(onError.mock.calls).toEqual([[failure, { stage: 'identify' }]])
       expect(batches).toEqual([])
       expect(result.data).toHaveLength(1)
       expect(unhandled).not.toHaveBeenCalled()

@@ -547,6 +547,23 @@ describe('Express Adapter', () => {
   })
 
   describe('usage events', () => {
+    it('authenticates before the events route parses JSON', async () => {
+      const extractSecurityContext = vi.fn(() => { throw new Error('Authentication failed') })
+      const { options } = recordingUsageEvents()
+      const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options, extractSecurityContext }))
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const response = await request(eventsApp).post('/cubejs-api/v1/events')
+          .set('Content-Type', 'application/json').send('{"events":').expect(500)
+
+        expect(response.body.error).toBe('Authentication failed')
+        expect(response.headers['cache-control']).toBe('private, no-store')
+        expect(extractSecurityContext).toHaveBeenCalledOnce()
+      } finally {
+        log.mockRestore()
+      }
+    })
+
     it('routes POST /events under the base path and delivers with identity from the security context', async () => {
       const { options, batches } = recordingUsageEvents()
       const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options, basePath: '/api/analytics' }))

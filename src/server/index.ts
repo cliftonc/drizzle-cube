@@ -17,7 +17,6 @@ export type {
 } from './attribute-dimensions.js'
 export { QueryExecutor } from './executor.js'
 
-export type { UsageEventRegistry } from './usage-events/registry.js'
 export { USAGE_EVENT_ATTRIBUTE } from '../shared/usage-events/catalog.js'
 
 // Query-mode detection (single source of truth for comparison/funnel/flow/retention)

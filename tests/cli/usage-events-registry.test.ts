@@ -20,7 +20,7 @@ import type {
   UsageEventSink,
   UsageEventsOptions
 } from '../../src/server'
-import { MAX_IN_FLIGHT_DISPATCHES, MAX_UNSETTLED_CALLS_PER_SINK, SINK_TIMEOUT_MS } from '../../src/server/usage-events/registry'
+import { getUsageEventRegistry, MAX_IN_FLIGHT_DISPATCHES, MAX_UNSETTLED_CALLS_PER_SINK, SINK_TIMEOUT_MS } from '../../src/server/usage-events/registry'
 
 const A = USAGE_EVENT_ATTRIBUTE
 
@@ -68,7 +68,7 @@ function recordingSink(name: string): { sink: UsageEventSink; batches: UsageEven
 const hangingSink: UsageEventSink = { name: 'hangs', handle: () => new Promise<void>(() => {}) }
 
 function registryWith(options: UsageEventsOptions) {
-  return new SemanticLayerCompiler({ usageEvents: options }).usageEvents
+  return getUsageEventRegistry(new SemanticLayerCompiler({ usageEvents: options }))
 }
 
 describe('usage-event sink registry', () => {
@@ -116,21 +116,21 @@ describe('usage-event sink registry', () => {
   })
 
   it('reports events it cannot copy as a sink error instead of rejecting the dispatch', async () => {
-    const onSinkError = vi.fn()
-    const registry = registryWith({ sinks: [recordingSink('first').sink], identify, onSinkError })
+    const onError = vi.fn()
+    const registry = registryWith({ sinks: [recordingSink('first').sink], identify, onError })
     const uncopyable: UsageEventInput = { ...viewEvent, attributes: { ...viewAttributes, [A.filterPortletIds]: new Proxy(['p1'], {}) } }
 
     await expect(registry.dispatch([uncopyable], securityContext, 'server')).resolves.toBeUndefined()
     await registry.drain()
 
-    expect(onSinkError.mock.calls.map(([, failure]) => failure)).toEqual([{ stage: 'sink', sinkName: 'first' }])
+    expect(onError.mock.calls.map(([, failure]) => failure)).toEqual([{ stage: 'sink', sinkName: 'first' }])
   })
 
   it('isolates a sink that throws and one that rejects, and reports each error', async () => {
     const thrown = new Error('sink threw')
     const rejected = new Error('sink rejected')
     const healthy = recordingSink('healthy')
-    const onSinkError = vi.fn()
+    const onError = vi.fn()
     const registry = registryWith({
       sinks: [
         { name: 'throws', handle: () => { throw thrown } },
@@ -138,13 +138,13 @@ describe('usage-event sink registry', () => {
         healthy.sink
       ],
       identify,
-      onSinkError
+      onError
     })
 
     await expect(registry.dispatch([viewEvent], securityContext, 'browser')).resolves.toBeUndefined()
 
     expect(healthy.batches).toEqual([[stampedView]])
-    expect(onSinkError.mock.calls).toEqual([
+    expect(onError.mock.calls).toEqual([
       [thrown, { stage: 'sink', sinkName: 'throws' }],
       [rejected, { stage: 'sink', sinkName: 'rejects' }]
     ])
@@ -152,8 +152,8 @@ describe('usage-event sink registry', () => {
 
   it('cuts off a sink that never settles at the timeout, and drain resolves', async () => {
     vi.useFakeTimers()
-    const onSinkError = vi.fn()
-    const registry = registryWith({ sinks: [hangingSink], identify, onSinkError })
+    const onError = vi.fn()
+    const registry = registryWith({ sinks: [hangingSink], identify, onError })
 
     void registry.dispatch([viewEvent], securityContext, 'browser')
     let drained = false
@@ -165,22 +165,22 @@ describe('usage-event sink registry', () => {
     await vi.advanceTimersByTimeAsync(1)
     await drain
     expect(drained).toBe(true)
-    expect(onSinkError).toHaveBeenCalledTimes(1)
-    expect(onSinkError.mock.calls[0][0]).toBeInstanceOf(Error)
-    expect(String(onSinkError.mock.calls[0][0].message)).toContain(`${SINK_TIMEOUT_MS}ms`)
-    expect(onSinkError.mock.calls[0][1]).toEqual({ stage: 'sink', sinkName: 'hangs' })
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError.mock.calls[0][0]).toBeInstanceOf(Error)
+    expect(String(onError.mock.calls[0][0].message)).toContain(`${SINK_TIMEOUT_MS}ms`)
+    expect(onError.mock.calls[0][1]).toEqual({ stage: 'sink', sinkName: 'hangs' })
   })
 
   it('reports an identify that returns no identity object, without rejecting', async () => {
     const sink = recordingSink('sink')
-    const onSinkError = vi.fn()
+    const onError = vi.fn()
     // @ts-expect-error a JavaScript host can return nothing from identify
-    const registry = registryWith({ sinks: [sink.sink], identify: () => undefined, onSinkError })
+    const registry = registryWith({ sinks: [sink.sink], identify: () => undefined, onError })
 
     await expect(registry.dispatch([viewEvent], securityContext, 'browser')).resolves.toBeUndefined()
 
-    expect(onSinkError).toHaveBeenCalledTimes(1)
-    expect(onSinkError.mock.calls[0][1]).toEqual({ stage: 'identify' })
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError.mock.calls[0][1]).toEqual({ stage: 'identify' })
     expect(sink.batches).toEqual([])
   })
 
@@ -197,6 +197,15 @@ describe('usage-event sink registry', () => {
 
     expect(identifySpy).toHaveBeenCalledWith(securityContext)
     expect(sink.batches).toEqual([[stampedView]])
+  })
+
+  it('preserves zero as a user or tenant ID', async () => {
+    const sink = recordingSink('sink')
+    const registry = registryWith({ sinks: [sink.sink], identify: () => ({ userId: 0, tenantId: 0 }) })
+
+    await registry.dispatch([viewEvent], securityContext, 'browser')
+
+    expect(sink.batches[0][0].attributes).toMatchObject({ [A.userId]: '0', [A.tenantId]: '0' })
   })
 
   it('delivers an event with no user.id when the identity has no user ID', async () => {
@@ -237,7 +246,7 @@ describe('usage-event sink registry', () => {
       ],
       identify,
       // @ts-expect-error a JavaScript host can pass a hook that is not a function
-      onSinkError: 'not a function'
+      onError: 'not a function'
     })
 
     expect(warn).toHaveBeenCalledTimes(2)
@@ -262,16 +271,16 @@ describe('usage-event sink registry', () => {
   it('drops a dispatch past the in-flight cap and reports it', async () => {
     vi.useFakeTimers()
     const handle = vi.fn(hangingSink.handle)
-    const onSinkError = vi.fn()
-    const registry = registryWith({ sinks: [{ name: 'hangs', handle }], identify, onSinkError })
+    const onError = vi.fn()
+    const registry = registryWith({ sinks: [{ name: 'hangs', handle }], identify, onError })
 
     for (let i = 0; i < MAX_IN_FLIGHT_DISPATCHES; i++) {
       void registry.dispatch([viewEvent], securityContext, 'browser')
     }
-    await registry.dispatch([viewEvent], securityContext, 'browser')
+    expect(registry.dispatch([viewEvent], securityContext, 'browser')).toBeNull()
 
-    expect(onSinkError).toHaveBeenCalledTimes(1)
-    expect(onSinkError.mock.calls[0][1]).toEqual({ stage: 'capacity' })
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError.mock.calls[0][1]).toEqual({ stage: 'capacity' })
     await vi.advanceTimersByTimeAsync(0)
     expect(handle).toHaveBeenCalledTimes(MAX_IN_FLIGHT_DISPATCHES)
 
@@ -279,12 +288,44 @@ describe('usage-event sink registry', () => {
     await registry.drain()
   })
 
-  it('still resolves dispatch when onSinkError itself throws', async () => {
+  it('applies host limits and reopens capacity once a dispatch times out', async () => {
+    vi.useFakeTimers()
+    const handle = vi.fn(hangingSink.handle)
+    const healthy = recordingSink('healthy')
+    const onError = vi.fn()
+    const registry = registryWith({
+      sinks: [{ name: 'slow', handle }, healthy.sink],
+      identify,
+      onError,
+      sinkTimeoutMs: 25,
+      maxInFlightDispatches: 1,
+      maxUnsettledCallsPerSink: 1
+    })
+
+    const first = registry.dispatch([viewEvent], securityContext, 'browser')
+    expect(registry.dispatch([viewEvent], securityContext, 'browser')).toBeNull()
+    await vi.advanceTimersByTimeAsync(24)
+    expect(handle.mock.calls[0][1].signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await first
+    expect(handle.mock.calls[0][1].signal.aborted).toBe(true)
+
+    await registry.dispatch([viewEvent], securityContext, 'browser')
+    expect(handle).toHaveBeenCalledTimes(1)
+    expect(healthy.batches).toHaveLength(2)
+    expect(onError.mock.calls.map(([, failure]) => failure)).toEqual([
+      { stage: 'capacity' },
+      { stage: 'sink', sinkName: 'slow' },
+      { stage: 'capacity', sinkName: 'slow' }
+    ])
+  })
+
+  it('still resolves dispatch when onError itself throws', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const registry = registryWith({
       sinks: [{ name: 'throws', handle: () => { throw new Error('sink threw') } }],
       identify,
-      onSinkError: () => { throw new Error('reporter threw') }
+      onError: () => { throw new Error('reporter threw') }
     })
 
     await expect(registry.dispatch([viewEvent], securityContext, 'browser')).resolves.toBeUndefined()
@@ -297,7 +338,7 @@ describe('usage-event sink registry', () => {
     const registry = registryWith({
       sinks: [{ name: 'hangs', handle: (_events, { signal }) => { signals.push(signal); return new Promise<void>(() => {}) } }],
       identify,
-      onSinkError: () => {}
+      onError: () => {}
     })
 
     void registry.dispatch([viewEvent], securityContext, 'browser')
@@ -312,11 +353,11 @@ describe('usage-event sink registry', () => {
   it('counts a sink\'s calls past their timeout against its own limit until they settle', async () => {
     vi.useFakeTimers()
     const pending: Array<() => void> = []
-    const onSinkError = vi.fn()
+    const onError = vi.fn()
     const registry = registryWith({
       sinks: [{ name: 'slow', handle: () => new Promise<void>((resolve) => { pending.push(resolve) }) }],
       identify,
-      onSinkError
+      onError
     })
 
     for (let i = 0; i < MAX_UNSETTLED_CALLS_PER_SINK; i++) {
@@ -324,28 +365,28 @@ describe('usage-event sink registry', () => {
     }
     await vi.advanceTimersByTimeAsync(SINK_TIMEOUT_MS)
     await registry.drain()
-    onSinkError.mockClear()
+    onError.mockClear()
 
-    await registry.dispatch([viewEvent], securityContext, 'browser')
-    expect(onSinkError.mock.calls.map(([, failure]) => failure)).toEqual([{ stage: 'capacity', sinkName: 'slow' }])
+    expect(registry.dispatch([viewEvent], securityContext, 'browser')).toBeNull()
+    expect(onError.mock.calls.map(([, failure]) => failure)).toEqual([{ stage: 'capacity', sinkName: 'slow' }])
     await vi.advanceTimersByTimeAsync(0)
     expect(pending).toHaveLength(MAX_UNSETTLED_CALLS_PER_SINK)
 
     pending.forEach((resolve) => resolve())
     await vi.advanceTimersByTimeAsync(0)
-    onSinkError.mockClear()
-    void registry.dispatch([viewEvent], securityContext, 'browser')
+    onError.mockClear()
+    expect(registry.dispatch([viewEvent], securityContext, 'browser')).toBeInstanceOf(Promise)
     await vi.advanceTimersByTimeAsync(0)
     expect(pending).toHaveLength(MAX_UNSETTLED_CALLS_PER_SINK + 1)
-    expect(onSinkError).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
   })
 
   it('skips a stalled sink at its limit before its latest calls time out, so a burst still reaches the other sinks', async () => {
     vi.useFakeTimers()
     const handle = vi.fn(hangingSink.handle)
     const healthy = recordingSink('healthy')
-    const onSinkError = vi.fn()
-    const registry = registryWith({ sinks: [{ name: 'hangs', handle }, healthy.sink], identify, onSinkError })
+    const onError = vi.fn()
+    const registry = registryWith({ sinks: [{ name: 'hangs', handle }, healthy.sink], identify, onError })
 
     for (let i = 0; i < MAX_UNSETTLED_CALLS_PER_SINK - 1; i++) {
       void registry.dispatch([viewEvent], securityContext, 'browser')
@@ -360,9 +401,9 @@ describe('usage-event sink registry', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(handle).toHaveBeenCalledTimes(MAX_UNSETTLED_CALLS_PER_SINK)
 
-    onSinkError.mockClear()
+    onError.mockClear()
     await registry.dispatch([viewEvent], securityContext, 'browser')
-    expect(onSinkError.mock.calls.map(([, failure]) => failure)).toEqual([{ stage: 'capacity', sinkName: 'hangs' }])
+    expect(onError.mock.calls.map(([, failure]) => failure)).toEqual([{ stage: 'capacity', sinkName: 'hangs' }])
     expect(healthy.batches).toHaveLength(MAX_UNSETTLED_CALLS_PER_SINK - 1 + MAX_IN_FLIGHT_DISPATCHES + 1)
 
     await vi.advanceTimersByTimeAsync(SINK_TIMEOUT_MS)
@@ -372,28 +413,28 @@ describe('usage-event sink registry', () => {
   it('keeps delivering to the other sinks while one sink is at its limit of calls past their timeout', async () => {
     vi.useFakeTimers()
     const healthy = recordingSink('healthy')
-    const onSinkError = vi.fn()
-    const registry = registryWith({ sinks: [hangingSink, healthy.sink], identify, onSinkError })
+    const onError = vi.fn()
+    const registry = registryWith({ sinks: [hangingSink, healthy.sink], identify, onError })
 
     for (let i = 0; i < MAX_UNSETTLED_CALLS_PER_SINK; i++) {
       void registry.dispatch([viewEvent], securityContext, 'browser')
     }
     await vi.advanceTimersByTimeAsync(SINK_TIMEOUT_MS)
     await registry.drain()
-    onSinkError.mockClear()
+    onError.mockClear()
 
     await registry.dispatch([viewEvent], securityContext, 'browser')
     await registry.dispatch([viewEvent], securityContext, 'browser')
 
     expect(healthy.batches).toHaveLength(MAX_UNSETTLED_CALLS_PER_SINK + 2)
     expect(healthy.batches.at(-1)).toEqual([stampedView])
-    expect(onSinkError.mock.calls.map(([, failure]) => failure)).toEqual([
+    expect(onError.mock.calls.map(([, failure]) => failure)).toEqual([
       { stage: 'capacity', sinkName: 'hangs' },
       { stage: 'capacity', sinkName: 'hangs' }
     ])
   })
 
-  it('logs an onSinkError that rejects, without an unhandled rejection', async () => {
+  it('logs an onError that rejects, without an unhandled rejection', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const unhandled = vi.fn()
     process.on('unhandledRejection', unhandled)
@@ -401,14 +442,14 @@ describe('usage-event sink registry', () => {
       const registry = registryWith({
         sinks: [{ name: 'throws', handle: () => { throw new Error('sink threw') } }],
         identify,
-        onSinkError: async () => { throw new Error('reporter rejected') }
+        onError: async () => { throw new Error('reporter rejected') }
       })
 
       await expect(registry.dispatch([viewEvent], securityContext, 'browser')).resolves.toBeUndefined()
       await new Promise((resolve) => setTimeout(resolve, 0))
 
       expect(warn).toHaveBeenCalledTimes(1)
-      expect(String(warn.mock.calls[0][0])).toContain('onSinkError rejected')
+      expect(String(warn.mock.calls[0][0])).toContain('onError rejected')
       expect(unhandled).not.toHaveBeenCalled()
     } finally {
       process.off('unhandledRejection', unhandled)

@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import AnalyticsPortlet from '../../src/client/components/AnalyticsPortlet'
 import type { AnalyticsPortletProps, AnalyticsPortletRef, CubeResultSet, ChartAxisConfig } from '../../src/client/types'
+import { DashboardUsageProvider } from '../../src/client/usage-events/DashboardUsageContext'
 
 // Mock react-intersection-observer
 let mockInView = true
@@ -47,7 +48,7 @@ vi.mock('../../src/client/hooks/queries/useCubeLoadQuery', () => ({
 
 // Mock useMultiCubeLoadQuery (used for multi-query portlets)
 let mockUseMultiCubeLoadQueryResult = {
-  mergedData: null as unknown[] | null,
+  data: null as unknown[] | null,
   queryResults: [] as any[],
   isLoading: false,
   isFetching: false,
@@ -136,6 +137,11 @@ vi.mock('../../src/client/charts/ChartLoader', () => ({
       <button type="button" onClick={() => props.onExportReady?.(mockChartExport)}>
         Register export
       </button>
+      {props.onDataStateChange && (
+        <button type="button" onClick={() => props.onDataStateChange({ state: 'usable' })}>
+          Report loaded data
+        </button>
+      )}
     </div>
   ),
   isValidChartType: (chartType: string) => [
@@ -248,7 +254,7 @@ describe('AnalyticsPortlet', () => {
       clearCache: vi.fn()
     }
     mockUseMultiCubeLoadQueryResult = {
-      mergedData: null,
+      data: null,
       queryResults: [],
       isLoading: false,
       isFetching: false,
@@ -600,7 +606,7 @@ describe('AnalyticsPortlet', () => {
     })
 
     it('should pass a multi-query chart the first query with the measures of every query', () => {
-      mockUseMultiCubeLoadQueryResult.mergedData = [
+      mockUseMultiCubeLoadQueryResult.data = [
         { 'Test.name': 'A', 'Test.count': 10, __queryIndex: 0, __queryLabel: 'Query 1' },
         { 'Test.name': 'A', 'Other.total': 5, __queryIndex: 1, __queryLabel: 'Query 2' }
       ]
@@ -708,18 +714,23 @@ describe('AnalyticsPortlet', () => {
   })
 
   describe('configuration required state', () => {
-    it('should show configuration required when chartConfig is missing for mandatory fields', () => {
+    it('does not report a result while the mandatory chart configuration is missing', () => {
       mockUseCubeLoadQueryResult.resultSet = createMockResultSet([])
+      const addUsableResult = vi.fn(() => () => {})
 
       const { container } = render(
-        <AnalyticsPortlet
-          query={JSON.stringify({ measures: ['Test.count'] })}
-          chartType="bar"
-          chartConfig={undefined}
-        />
+        <DashboardUsageProvider value={{ addUsableResult, emit: vi.fn(), bind: () => vi.fn() }}>
+          <AnalyticsPortlet
+            query={JSON.stringify({ measures: ['Test.count'] })}
+            chartType="bar"
+            chartConfig={undefined}
+            eagerLoad
+          />
+        </DashboardUsageProvider>
       )
 
       expect(container.textContent).toContain('Configuration Required')
+      expect(addUsableResult).not.toHaveBeenCalled()
     })
   })
 
@@ -823,6 +834,65 @@ describe('AnalyticsPortlet', () => {
       return { ref, ...result }
     }
 
+    it('waits for a remounted chart to report even when its query stays the same', async () => {
+      const addUsableResult = vi.fn(() => () => {})
+      const usage = { addUsableResult, emit: vi.fn(), bind: () => vi.fn() }
+      const card = (configured: boolean) => (
+        <DashboardUsageProvider value={usage}>
+          <AnalyticsPortlet
+            query={JSON.stringify(ownDataQuery)}
+            chartType="ownData"
+            chartConfig={configured ? { yAxis: ['Test.count'] } : undefined}
+            eagerLoad
+          />
+        </DashboardUsageProvider>
+      )
+      const { getByRole, queryByRole, rerender } = render(card(true))
+      await userEvent.click(getByRole('button', { name: 'Report loaded data' }))
+      expect(addUsableResult).toHaveBeenCalledTimes(1)
+
+      rerender(card(false))
+      expect(queryByRole('button', { name: 'Report loaded data' })).not.toBeInTheDocument()
+      rerender(card(true))
+      expect(addUsableResult).toHaveBeenCalledTimes(1)
+
+      await userEvent.click(getByRole('button', { name: 'Report loaded data' }))
+      expect(addUsableResult).toHaveBeenCalledTimes(2)
+    })
+
+    it('waits for the chart to report again when dashboard filters change its effective query', async () => {
+      const removeUsableResult = vi.fn()
+      const addUsableResult = vi.fn(() => removeUsableResult)
+      const usage = { addUsableResult, emit: vi.fn(), bind: () => vi.fn() }
+      const card = (status: string) => (
+        <DashboardUsageProvider value={usage}>
+          <AnalyticsPortlet
+            query={JSON.stringify(ownDataQuery)}
+            chartType="ownData"
+            chartConfig={{ yAxis: ['Test.count'] }}
+            dashboardFilters={[{
+              id: 'status',
+              label: 'Status',
+              filter: { member: 'Test.status', operator: 'equals', values: [status] }
+            }]}
+            eagerLoad
+          />
+        </DashboardUsageProvider>
+      )
+      const { getByRole, rerender } = render(card('active'))
+      await userEvent.click(getByRole('button', { name: 'Report loaded data' }))
+      expect(addUsableResult).toHaveBeenCalledOnce()
+
+      rerender(card('active'))
+      expect(removeUsableResult).not.toHaveBeenCalled()
+      rerender(card('inactive'))
+      expect(removeUsableResult).toHaveBeenCalledOnce()
+      expect(addUsableResult).toHaveBeenCalledOnce()
+
+      await userEvent.click(getByRole('button', { name: 'Report loaded data' }))
+      expect(addUsableResult).toHaveBeenCalledTimes(2)
+    })
+
     it('should skip the Cube query and pass the chart the query that a portlet chart gets', async () => {
       const { useCubeLoadQuery } = await import('../../src/client/hooks/queries/useCubeLoadQuery')
       const dashboardFilters = [{
@@ -903,21 +973,27 @@ describe('AnalyticsPortlet', () => {
   })
 
   describe('charts that read one query only', () => {
-    it('should show the one-query message in place of the chart for a multi-query portlet', () => {
+    it('does not report results from multiple queries it cannot show', () => {
+      mockUseMultiCubeLoadQueryResult.data = []
+      const addUsableResult = vi.fn(() => () => {})
+
       const { queryByTestId, getByText } = render(
-        <AnalyticsPortlet
-          query={JSON.stringify({
-            queries: [{ measures: ['Test.count'] }, { measures: ['Other.total'] }],
-            mergeStrategy: 'concat'
-          })}
-          chartType="oneQueryOnly"
-          chartConfig={{ yAxis: ['Test.count'] }}
-          eagerLoad
-        />
+        <DashboardUsageProvider value={{ addUsableResult, emit: vi.fn(), bind: () => vi.fn() }}>
+          <AnalyticsPortlet
+            query={JSON.stringify({
+              queries: [{ measures: ['Test.count'] }, { measures: ['Other.total'] }],
+              mergeStrategy: 'concat'
+            })}
+            chartType="oneQueryOnly"
+            chartConfig={{ yAxis: ['Test.count'] }}
+            eagerLoad
+          />
+        </DashboardUsageProvider>
       )
 
       expect(queryByTestId('oneQueryOnly-chart')).not.toBeInTheDocument()
       expect(getByText('This chart type shows one query only')).toBeInTheDocument()
+      expect(addUsableResult).not.toHaveBeenCalled()
     })
   })
 

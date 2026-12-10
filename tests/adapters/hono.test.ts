@@ -700,6 +700,33 @@ describe('Hono Adapter', () => {
         body: JSON.stringify(body)
       })
 
+    it('gives the current Hono execution context that request’s delivery promise', async () => {
+      const compilerWaitUntil = vi.fn()
+      const { options, batches } = recordingUsageEvents({ waitUntil: compilerWaitUntil })
+      const eventsApp = createCubeRoutes(createRoutesOptions({ usageEvents: options }))
+      const firstWaitUntil = vi.fn<(work: Promise<void>) => void>()
+      const secondWaitUntil = vi.fn<(work: Promise<void>) => void>()
+      const request = () => new Request('http://localhost/cubejs-api/v1/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: [viewEvent()] })
+      })
+      const firstContext = { waitUntil: firstWaitUntil, passThroughOnException: vi.fn(), props: {} }
+      const secondContext = { waitUntil: secondWaitUntil, passThroughOnException: vi.fn(), props: {} }
+
+      const firstResponse = await eventsApp.fetch(request(), undefined, firstContext)
+      const secondResponse = await eventsApp.fetch(request(), undefined, secondContext)
+
+      expect(firstResponse.status).toBe(202)
+      expect(secondResponse.status).toBe(202)
+      expect(firstWaitUntil).toHaveBeenCalledOnce()
+      expect(secondWaitUntil).toHaveBeenCalledOnce()
+      expect(firstWaitUntil.mock.calls[0][0]).not.toBe(secondWaitUntil.mock.calls[0][0])
+      await Promise.all([firstWaitUntil.mock.calls[0][0], secondWaitUntil.mock.calls[0][0]])
+      expect(compilerWaitUntil).not.toHaveBeenCalled()
+      expect(batches).toHaveLength(2)
+    })
+
     it('routes POST /events under the base path and delivers with identity from the security context', async () => {
       const { options, batches } = recordingUsageEvents()
       const eventsApp = createCubeRoutes(createRoutesOptions({ usageEvents: options, basePath: '/api/analytics' }))
@@ -713,6 +740,21 @@ describe('Hono Adapter', () => {
       expect(response.status).toBe(202)
       expect(response.headers.get('cache-control')).toBe('private, no-store')
       await vi.waitFor(() => expect(recordedUserIds(batches)).toEqual(['1']))
+    })
+
+    it('keeps the parsed event body readable by host middleware after the route', async () => {
+      const { options } = recordingUsageEvents()
+      const host = new Hono()
+      const read = vi.fn()
+      host.use('*', async (c, next) => {
+        await next()
+        read(await c.req.json())
+      })
+      host.route('/', createCubeRoutes(createRoutesOptions({ usageEvents: options })))
+      const body = { events: [viewEvent()] }
+
+      expect((await postEvents(host, '/cubejs-api/v1/events', body)).status).toBe(202)
+      expect(read).toHaveBeenCalledWith(body)
     })
 
     it.each([

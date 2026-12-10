@@ -438,11 +438,12 @@ fastify.register(cubePlugin, {
 
 The body is `{ "events": [...] }` as `application/json`, at most 50 events and 64 KiB. Responses:
 
-- `202 { "accepted": n }`: the batch is valid. Sinks receive it after the response, each under a timeout, so a slow or failing sink never delays the request.
+- `202 { "accepted": n }`: the batch passed validation and was admitted for dispatch. The endpoint does not wait for sink promises to settle.
 - `400`: the body has no `events` array, or an event is not in the catalog or breaks its schema. The whole batch is dropped.
 - `413`: the batch is over 64 KiB or 50 events.
 - `415`: the request is not `application/json`, such as a cross-site form or `sendBeacon` request.
 - `429`: `allowRequest` returned something other than `true`.
+- `503`: the compiler or all of its sinks are at capacity.
 - Without a sink, the adapter registers no event route, so a route of your own at that path keeps working, and `/meta` has no `usageEvents` field.
 
 User and tenant IDs come from `identify(securityContext)`, never from the
@@ -452,6 +453,10 @@ an analytics session ID, reaches sinks as `untrustedClientContext`.
 If you pass `semanticLayer`, give `usageEvents` to that `SemanticLayerCompiler`
 instead; the adapter's own option is then ignored with a warning. Owning the
 compiler also lets you call `semanticLayer.usageEvents.drain()` before shutdown.
+
+For `/events`, `extractSecurityContext` runs in `onRequest` so authorization can
+finish before body parsing. Prepare any authentication state it reads in an
+earlier `onRequest` hook or in the extractor itself.
 
 See [docs/usage-events.md](../../../docs/usage-events.md) for the events, what
 counts as a dashboard view, and the client setup.

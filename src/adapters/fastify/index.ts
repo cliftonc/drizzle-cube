@@ -27,6 +27,7 @@ import { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js'
 import type { MySql2Database } from 'drizzle-orm/mysql2'
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
+import { USAGE_EVENT_LIMITS } from '../../shared/usage-events/catalog.js'
 import {
   formatErrorResponse,
   type MCPOptions
@@ -37,7 +38,7 @@ import {
 } from '../mcp-transport.js'
 import { ensureClientRequestHeaders } from '../cors-headers.js'
 import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
-import { createCubeHttpHandler, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
+import { createCubeHttpHandler, REST_CACHE_CONTROL, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
 
 /** Read a Fastify request header as a single string (first value when an array). */
 function readFastifyHeader(request: FastifyRequest, name: string): string | undefined {
@@ -316,9 +317,21 @@ export const cubePlugin: FastifyPluginCallback<FastifyAdapterOptions> = function
 
   // Registered only with a sink, so a host's own route at this path keeps working.
   if (semanticLayer.usageEvents.enabled) {
-    fastify.post(`${basePath}/events`, postOptions, (request, reply) =>
-      httpHandler.handleEventsPost(createFastifyPort(request, reply), baseContext(request))
-    )
+    const admitted = new WeakMap<FastifyRequest, () => Promise<FastifyReply>>()
+    fastify.post(`${basePath}/events`, {
+      bodyLimit: Math.min(bodyLimit, USAGE_EVENT_LIMITS.maxBatchBytes),
+      onRequest: async (request, reply) => {
+        // Fastify's own parser can respond before the route handler runs.
+        reply.header('Cache-Control', REST_CACHE_CONTROL)
+        const admission = await httpHandler.prepareEventsPost(createFastifyPort(request, reply), baseContext(request))
+        if (admission.kind === 'rejected') return admission.response
+        admitted.set(request, admission.handle)
+      }
+    }, (request) => {
+      const handle = admitted.get(request)
+      if (!handle) throw new Error('Usage-event request did not pass admission')
+      return handle()
+    })
   }
 
   // ============================================

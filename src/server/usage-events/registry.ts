@@ -15,6 +15,15 @@ export const SINK_TIMEOUT_MS = 5_000
 export const MAX_IN_FLIGHT_DISPATCHES = 100
 export const MAX_UNSETTLED_CALLS_PER_SINK = 100
 
+/** Shared by the separately bundled server and adapters. */
+export const usageEventRegistryKey = Symbol.for('drizzle-cube.usage-event-registry')
+
+export function getUsageEventRegistry(compiler: {
+  readonly [usageEventRegistryKey]: UsageEventRegistry
+}): UsageEventRegistry {
+  return compiler[usageEventRegistryKey]
+}
+
 function warn(message: string, error?: unknown): void {
   if (error === undefined) console.warn(`[drizzle-cube] ${message}`)
   else console.warn(`[drizzle-cube] ${message}`, error)
@@ -32,12 +41,26 @@ function hookOrWarn<T>(name: string, hook: T | undefined): T | undefined {
   return undefined
 }
 
+function limitOrDefault(name: string, value: number | undefined, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (value === undefined) return fallback
+  if (Number.isSafeInteger(value) && value > 0 && value <= max) return value
+  warn(`usageEvents.${name} must be a positive integer at most ${max}; using ${fallback}.`)
+  return fallback
+}
+
+function identityId(value: string | number | undefined): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
 function stamp(event: UsageEventInput, identity: UsageEventIdentity, source: UsageEventSource): UsageEvent {
   const attributes = Object.fromEntries(
     Object.entries(event.attributes).filter(([key]) => !USAGE_EVENT_IDENTITY_ATTRIBUTES.has(key))
   )
-  if (identity.userId) attributes[USAGE_EVENT_ATTRIBUTE.userId] = identity.userId
-  if (identity.tenantId) attributes[USAGE_EVENT_ATTRIBUTE.tenantId] = identity.tenantId
+  const userId = identityId(identity.userId)
+  const tenantId = identityId(identity.tenantId)
+  if (userId !== undefined) attributes[USAGE_EVENT_ATTRIBUTE.userId] = userId
+  if (tenantId !== undefined) attributes[USAGE_EVENT_ATTRIBUTE.tenantId] = tenantId
 
   return {
     name: event.name,
@@ -58,8 +81,11 @@ export class UsageEventRegistry {
   private readonly sinks: readonly UsageEventSink[]
   private readonly identify?: UsageEventsOptions['identify']
   private readonly allowRequestHook?: UsageEventsOptions['allowRequest']
-  private readonly onSinkError?: UsageEventsOptions['onSinkError']
+  private readonly onError?: UsageEventsOptions['onError']
   private readonly waitUntil?: UsageEventsOptions['waitUntil']
+  private readonly sinkTimeoutMs: number
+  private readonly maxInFlightDispatches: number
+  private readonly maxUnsettledCallsPerSink: number
   private readonly inFlight = new Set<Promise<void>>()
   /**
    * Each sink's calls that have not settled, including calls still running
@@ -84,36 +110,45 @@ export class UsageEventRegistry {
       warn('usageEvents.identify is not a function; events will carry no user or tenant ID.')
     }
     this.allowRequestHook = hookOrWarn('allowRequest', options?.allowRequest)
-    this.onSinkError = hookOrWarn('onSinkError', options?.onSinkError)
+    this.onError = hookOrWarn('onError', options?.onError)
     this.waitUntil = hookOrWarn('waitUntil', options?.waitUntil)
+    this.sinkTimeoutMs = limitOrDefault('sinkTimeoutMs', options?.sinkTimeoutMs, SINK_TIMEOUT_MS, 2_147_483_647)
+    this.maxInFlightDispatches = limitOrDefault('maxInFlightDispatches', options?.maxInFlightDispatches, MAX_IN_FLIGHT_DISPATCHES)
+    this.maxUnsettledCallsPerSink = limitOrDefault('maxUnsettledCallsPerSink', options?.maxUnsettledCallsPerSink, MAX_UNSETTLED_CALLS_PER_SINK)
   }
 
   /**
    * Stamps each event with its source and the identity `identify` returns for
    * the security context, then hands the batch to every sink. The returned
-   * promise never rejects; failures go to `onSinkError`.
+   * promise never rejects; failures go to `onError`. Returns null when the
+   * compiler or all its sinks are at capacity.
    */
   dispatch(
     events: readonly UsageEventInput[],
     securityContext: SecurityContext,
-    source: UsageEventSource
-  ): Promise<void> {
+    source: UsageEventSource,
+    waitUntil = this.waitUntil
+  ): Promise<void> | null {
     if (!this.enabled || events.length === 0) return Promise.resolve()
-    if (this.inFlight.size >= MAX_IN_FLIGHT_DISPATCHES) {
+    if (this.inFlight.size >= this.maxInFlightDispatches) {
       this.report(
-        new Error(`Dropped ${events.length} usage event(s): ${MAX_IN_FLIGHT_DISPATCHES} dispatches are still running.`),
+        new Error(`Dropped ${events.length} usage event(s): ${this.maxInFlightDispatches} dispatches are still running.`),
         { stage: 'capacity' }
       )
-      return Promise.resolve()
+      return null
+    }
+    if (this.sinks.every((sink) => this.isSinkAtCapacity(sink))) {
+      for (const sink of this.sinks) this.reportSinkCapacity(sink)
+      return null
     }
 
     const run = this.run(events, securityContext, source)
     this.inFlight.add(run)
     void run.then(() => this.inFlight.delete(run))
 
-    if (this.waitUntil) {
+    if (waitUntil) {
       try {
-        this.waitUntil(run)
+        waitUntil(run)
       } catch (error) {
         this.report(error, { stage: 'waitUntil' })
       }
@@ -155,14 +190,11 @@ export class UsageEventRegistry {
   }
 
   private async deliver(sink: UsageEventSink, events: readonly UsageEvent[]): Promise<void> {
-    const calls = this.unsettled.get(sink) ?? new Set<Promise<void>>()
-    if (calls.size >= MAX_UNSETTLED_CALLS_PER_SINK) {
-      this.report(
-        new Error(`Skipped usage-event sink "${sink.name}": ${MAX_UNSETTLED_CALLS_PER_SINK} of its calls have not settled.`),
-        { stage: 'capacity', sinkName: sink.name }
-      )
+    if (this.isSinkAtCapacity(sink)) {
+      this.reportSinkCapacity(sink)
       return
     }
+    const calls = this.unsettled.get(sink) ?? new Set<Promise<void>>()
     // Each sink gets its own copy, taken as the batch is dispatched, so neither
     // another sink nor the caller can change what this sink receives
     let own: readonly UsageEvent[]
@@ -177,10 +209,10 @@ export class UsageEventRegistry {
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        const error = new Error(`Usage-event sink "${sink.name}" timed out after ${SINK_TIMEOUT_MS}ms.`)
+        const error = new Error(`Usage-event sink "${sink.name}" timed out after ${this.sinkTimeoutMs}ms.`)
         controller.abort(error)
         reject(error)
-      }, SINK_TIMEOUT_MS)
+      }, this.sinkTimeoutMs)
     })
     const call = Promise.resolve().then(() => sink.handle(own, { signal: controller.signal }))
     const settled = call.then(() => undefined, () => undefined)
@@ -195,17 +227,28 @@ export class UsageEventRegistry {
     }
   }
 
+  private isSinkAtCapacity(sink: UsageEventSink): boolean {
+    return (this.unsettled.get(sink)?.size ?? 0) >= this.maxUnsettledCallsPerSink
+  }
+
+  private reportSinkCapacity(sink: UsageEventSink): void {
+    this.report(
+      new Error(`Skipped usage-event sink "${sink.name}": ${this.maxUnsettledCallsPerSink} of its calls have not settled.`),
+      { stage: 'capacity', sinkName: sink.name }
+    )
+  }
+
   private report(error: unknown, failure: UsageEventFailure): void {
-    if (!this.onSinkError) {
+    if (!this.onError) {
       warn(`usage-event dispatch failed (${failure.stage === 'sink' ? `sink "${failure.sinkName}"` : failure.stage}):`, error)
       return
     }
     try {
-      void Promise.resolve(this.onSinkError(error, failure)).catch((hookError: unknown) => {
-        warn('usageEvents.onSinkError rejected:', hookError)
+      void Promise.resolve(this.onError(error, failure)).catch((hookError: unknown) => {
+        warn('usageEvents.onError rejected:', hookError)
       })
     } catch (hookError) {
-      warn('usageEvents.onSinkError threw:', hookError)
+      warn('usageEvents.onError threw:', hookError)
     }
   }
 }

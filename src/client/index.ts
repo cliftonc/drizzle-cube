@@ -259,6 +259,7 @@ export type {
   ChartAxisConfig,
   ChartDisplayConfig,
   ChartProps,
+  ChartDataState,
   ChartExportHandler,
   ColorPalette,
   CubeQuery,

@@ -322,7 +322,7 @@ describe('UsageEventsProvider', () => {
     expect(events.requests[0].events[0].clientContext).toEqual({ 'session.id': 'session-1' })
   })
 
-  it('drops empty and oversized client-context entries and keeps at most the entry limit', async () => {
+  it('drops invalid client-context entries and keeps at most the entry limit', async () => {
     serveMeta(metaWithSink)
     const events = createUsageEventsHandler()
     server.use(events.handler)
@@ -336,6 +336,8 @@ describe('UsageEventsProvider', () => {
           campaign: null,
           ['k'.repeat(USAGE_EVENT_LIMITS.maxClientContextKeyLength + 1)]: 'value',
           long: 'v'.repeat(USAGE_EVENT_LIMITS.maxClientContextValueLength + 1),
+          'session\n.id': 'bad key',
+          control: 'bad\nvalue',
           ...numbered
         })
       }

@@ -472,13 +472,16 @@ createCubeRouter({
 })
 ```
 
-The body is `{ "events": [...] }` as `application/json`, at most 50 events and 64 KiB. Responses:
+The body is `{ "events": [...] }` as `application/json`, at most 50 events and 64 KiB. The router applies this limit to `/events` and uses `jsonLimit` for its other routes. Mount the router before any app-wide body parser so its own authentication and body limit run before the body is read.
 
-- `202 { "accepted": n }`: the batch is valid. Sinks receive it after the response, each under a timeout, so a slow or failing sink never delays the request.
+Responses:
+
+- `202 { "accepted": n }`: the batch passed validation and was admitted for dispatch. The endpoint does not wait for sink promises to settle.
 - `400`: the body has no `events` array, or an event is not in the catalog or breaks its schema. The whole batch is dropped.
 - `413`: the batch is over 64 KiB or 50 events.
 - `415`: the request is not `application/json`, such as a cross-site form or `sendBeacon` request.
 - `429`: `allowRequest` returned something other than `true`.
+- `503`: the compiler or all of its sinks are at capacity.
 - Without a sink, the adapter registers no event route, so a route of your own at that path keeps working, and `/meta` has no `usageEvents` field.
 
 User and tenant IDs come from `identify(securityContext)`, never from the

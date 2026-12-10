@@ -11,12 +11,11 @@ adapters register no event route, so a route of your own at that path keeps
 working, and the browser sends no extra requests.
 
 ```
-browser components ──▶ POST /cubejs-api/v1/events ──▶ validate ──▶ 202
-                                                          │
-                       identify(securityContext) ◀────────┘ once the 202 is built
-                                  │
-                                  ▼
-                       every sink, each under a timeout
+browser components ──▶ POST /cubejs-api/v1/events ──▶ authenticate ──▶ validate
+                                                                       │
+                         available sinks ◀── identify ◀── admit batch ◀─┘
+                         (each under a timeout)                 │
+                                                                └──▶ 202
 ```
 
 drizzle-cube puts identifiers, enum values, counts and cube member names in
@@ -27,7 +26,7 @@ context holds what your `getClientContext` returns (see
 
 ## Server setup
 
-Pass `usageEvents` to your adapter. Each event reaches every sink.
+Pass `usageEvents` to your adapter. It sends each admitted batch to the sinks that have capacity.
 
 ```typescript
 import { createCubeApp } from 'drizzle-cube/adapters/hono'
@@ -72,25 +71,23 @@ option is then ignored, with a warning.
 | Option | Required | Description |
 | --- | --- | --- |
 | `sinks` | yes | Where events go. With an empty list, drizzle-cube behaves as if the option were absent. |
-| `identify` | yes | Maps a request's security context to `{ userId?, tenantId?, attributes? }`. Identity comes only from here, never from the browser. Return no `userId` when the security context has none, never a placeholder. `attributes` holds a few scalars, such as the user's role, which sinks receive as `identityAttributes`. |
-| `allowRequest` | no | Your rate limit for browser event requests, called once a batch passes validation. Any answer but `true` refuses the request with `429` and drops the batch. |
-| `onSinkError` | no | Receives every dispatch failure with its stage: `identify` threw, a sink threw, rejected or timed out, a batch or one sink was skipped at capacity, or `waitUntil` threw. It may be async; a rejection is logged. Without it, failures go to `console.warn`. |
-| `waitUntil` | no | Receives each dispatch's promise, for serverless platforms that stop work once the response is sent, such as Vercel's or Cloudflare's `waitUntil`. |
+| `identify` | yes | Synchronously maps the security context to `{ userId?, tenantId?, attributes? }`. String and numeric IDs become string event attributes. Omit a missing ID. Sinks receive the scalar `attributes` as `identityAttributes`. |
+| `allowRequest` | no | Your rate limit for browser event requests, called once a batch passes validation. Any answer but `true` refuses the request with `429`. |
+| `sinkTimeoutMs` | no | Time before a sink call is aborted. Defaults to 5,000 milliseconds. |
+| `maxInFlightDispatches` | no | Concurrent dispatches per compiler. Defaults to 100. At capacity, `/events` returns `503`. |
+| `maxUnsettledCallsPerSink` | no | Pending calls per sink, including calls that timed out and have yet to settle. Defaults to 100. |
+| `onError` | no | Receives failures from `identify`, a sink, capacity or `waitUntil`. It may be async. Without it, failures go to `console.warn`. |
+| `waitUntil` | no | Receives each dispatch's promise for serverless runtimes that stop work after a response. Hono uses the request's execution context when it provides `waitUntil`. |
 
-drizzle-cube calls `identify` and starts every sink as soon as it has built
-the `202`. Express and Fastify have been handed that response by then. Hono and
-Next.js send it only when the handler returns, so on those two, `identify` and
-the synchronous part of each sink run before the response goes out. Keep them
-quick, and put a sink's real work behind I/O, such as a network call or a queue
-write, which doesn't hold the response.
+drizzle-cube calls `identify` when it admits a batch. Keep it quick. The endpoint
+returns without waiting for sink promises to settle. Keep the synchronous part
+of each sink quick too, since it can run before the framework sends the response.
 
-Each sink call has a 5-second timeout, and a sink that throws, rejects or times
-out never affects the other sinks or the request. At the timeout, drizzle-cube
-aborts the `signal` the sink received. Each call counts against that sink's own
-limit until it settles, even after its timeout. A sink with 100 calls that
-haven't settled is skipped and reported to `onSinkError` with stage `capacity`
-and its `sinkName`, while the other sinks still receive the batch. When 100 dispatches are running,
-a new batch is dropped for every sink and reported with stage `capacity`.
+At the timeout, drizzle-cube aborts the sink's `signal`. Each call counts
+against that sink's own limit until it settles. A sink at its limit is skipped
+and reported to `onError` with stage `capacity` and its `sinkName`. Other sinks
+can still receive the batch. The dispatch limit is shared across tenants on
+the compiler. Use `allowRequest` for tenant or user rate limits.
 
 Before shutdown, `await semanticLayer.usageEvents.drain()` waits for dispatches
 in flight to deliver or time out. This needs a compiler you own.
@@ -137,18 +134,20 @@ the server accepts:
 ```
 
 `POST /cubejs-api/v1/events` takes `{ "events": [...] }` as `application/json`,
-at most 50 events and 64 KiB. It runs your `extractSecurityContext`, like every
-other route. The adapters register it only when a sink is registered.
+at most 50 events and 64 KiB. It checks the content type, then runs your
+`extractSecurityContext` before reading or validating the body. The adapters
+register it only when a sink is registered.
 
 | Status | When |
 | --- | --- |
-| `202 { "accepted": n }` | The batch is valid and has been handed to the sinks. A batch dropped after that, at capacity or because `identify` threw, is reported to `onSinkError`. On Hono and Next.js, `identify` and the synchronous part of each sink run before this response goes out. |
+| `202 { "accepted": n }` | The batch passed validation and was admitted for dispatch. Delivery failures, including a saturated sink or a throwing `identify`, go to `onError`. |
 | `400` | The body has no `events` array, or an event is not in the catalog or breaks its schema. The whole batch is dropped. |
 | `404` | No sink is registered (Next.js `createEventsHandler`; the other adapters register no route). |
 | `413` | The batch is over 64 KiB or 50 events. |
-| `415` | The request is not `application/json`. A cross-site form or `sendBeacon` request can't create events with the viewer's cookies. On Fastify, Fastify's own body check can answer a `text/plain` body with `400` first. Either way, no events are created. |
+| `415` | The request is not `application/json`. A cross-site form or `sendBeacon` request can't create events with the viewer's cookies. |
 | `429` | `allowRequest` refused the request. |
 | `500` | An unexpected error, such as `extractSecurityContext` or `allowRequest` throwing. |
+| `503` | The compiler is at its concurrent dispatch limit, or every sink is at its pending-call limit. |
 
 drizzle-cube's responses carry `Cache-Control: private, no-store`. Next.js hosts get an
 `events` handler from `createCubeHandlers` when a sink is registered, or can use
@@ -169,9 +168,9 @@ of your own, such as your analytics session ID, pass `getClientContext`:
 ```
 
 It is called once per event, when the event happens. At most 8 entries are
-kept; an entry with an empty value, a key over 64 characters or a value over
-256 characters is left out. If it throws, or the context it returns throws when
-read, the event goes without context.
+kept. Entries with empty values, control characters, keys over 64 characters
+or values over 256 characters are left out. If the hook or the context it returns
+throws, the event goes without context.
 
 ### Dashboard props
 
@@ -234,7 +233,7 @@ is visible.
 | `drizzle_cube.entry_type` | `automatic` or `navigated` |
 
 - **A visit** is one dashboard mount for one `dashboardId`. It ends when the dashboard unmounts or its ID changes. Inside one mount, returning to the page after 30 minutes hidden starts a new visit with the mount's entry type, so a tab left open counts again. A restore from the browser's back-forward cache starts a new visit as `navigated`, because the viewer went Back or Forward.
-- **Usable** comes from query state: a result for the card's current query, an empty one included. A failed query, data still shown from a previous query, and a card with no query to run, such as a Markdown card without a query, never count. A dashboard whose queries all fail sends no view.
+- **Usable** means a rendered chart has a result for the card's current query, an empty one included. Configuration messages, failed queries, placeholders from a previous query, and cards with no query to run never count. A dashboard whose queries all fail sends no view.
 - **Not counted:** results while the page is hidden or still prerendering (they count once the page is shown), charts in the Expand modal or the portlet analysis builder, and portlets outside a dashboard, such as the notebook or a standalone `AnalyticsPortlet`.
 
 ### `dashboard.filter_change`

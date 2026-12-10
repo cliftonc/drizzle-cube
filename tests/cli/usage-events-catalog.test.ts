@@ -153,7 +153,9 @@ describe('usage-event catalog', () => {
     ['a client context value longer than the bound', {
       clientContext: { 'session.id': 's'.repeat(USAGE_EVENT_LIMITS.maxClientContextValueLength + 1) }
     }, 'session.id'],
-    ['a client context value that is not a string', { clientContext: { 'session.id': 7 } }, 'session.id']
+    ['a client context value that is not a string', { clientContext: { 'session.id': 7 } }, 'session.id'],
+    ['a client context key with a control character', { clientContext: { 'session\n.id': 'value' } }, 'control characters'],
+    ['a client context value with a control character', { clientContext: { 'session.id': 'line\nline' } }, 'control characters']
   ])('rejects %s', (_label, fields, mentioned) => {
     expect(errorOf({ ...viewEvent, ...fields })).toContain(mentioned)
   })

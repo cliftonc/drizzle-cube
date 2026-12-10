@@ -27,7 +27,7 @@ import {
   type UsageEventInput,
   type UsageEventName
 } from '../../shared/usage-events/catalog.js'
-import { validateUsageEvent } from '../../shared/usage-events/validate.js'
+import { hasUsageEventControlCharacter, validateUsageEvent } from '../../shared/usage-events/validate.js'
 import { randomUuid } from '../usage-events/randomUuid.js'
 import type { UsageEventPayload, UsageEventsClientOptions } from '../types.js'
 import { useCubeApi } from './CubeApiProvider.js'
@@ -127,9 +127,11 @@ function readClientContext(getClientContext: UsageEventsClientOptions['getClient
         const [key, value] = entry
         return key.length > 0
           && key.length <= USAGE_EVENT_LIMITS.maxClientContextKeyLength
+          && !hasUsageEventControlCharacter(key)
           && typeof value === 'string'
           && value.length > 0
           && value.length <= USAGE_EVENT_LIMITS.maxClientContextValueLength
+          && !hasUsageEventControlCharacter(value)
       })
       .slice(0, USAGE_EVENT_LIMITS.maxClientContextEntries)
     return entries.length > 0 ? Object.fromEntries(entries) : undefined

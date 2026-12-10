@@ -11,6 +11,8 @@
 import type { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { SemanticQuery, SecurityContext, ExplainOptions } from '../../server/index.js'
 import { QueryValidationError } from '../../server/index.js'
+import { getUsageEventRegistry } from '../../server/usage-events/registry.js'
+import type { UsageEventsOptions } from '../../server/types/usage-events.js'
 import {
   USAGE_EVENT_LIMITS,
   supportedUsageEventVersions,
@@ -26,12 +28,17 @@ import {
   formatErrorResponse
 } from '../utils.js'
 import type { HttpPort } from './http-port.js'
+import { UsageEventBodyError } from './event-body.js'
 import { readCacheOptions } from './cache-options.js'
 import {
   resolveSecurityContext,
   sanitizeForLog,
   type BaseSecurityContextThunk
 } from './security-context.js'
+
+type EventsPostAdmission<TRes> =
+  | { kind: 'rejected'; response: TRes }
+  | { kind: 'ready'; handle: () => Promise<TRes> }
 
 /** REST handlers keyed by endpoint; each closes over the shared semantic layer. */
 export interface RestHandlers {
@@ -44,10 +51,19 @@ export interface RestHandlers {
   handleExplainPost<TRes>(port: HttpPort<TRes>, getBaseSecurityContext: BaseSecurityContextThunk): Promise<TRes>
   /**
    * Accepts a batch of browser usage events, `{ events: [...] }`, for the
-   * compiler's usage-event sinks: 202 once it is valid and the host's
-   * `allowRequest` agrees, then dispatch without waiting for the sinks.
+   * compiler's usage-event sinks. Responds 202 when a valid batch is queued
+   * for dispatch, without waiting for the sinks.
    */
-  handleEventsPost<TRes>(port: HttpPort<TRes>, getBaseSecurityContext: BaseSecurityContextThunk): Promise<TRes>
+  handleEventsPost<TRes>(
+    port: HttpPort<TRes>,
+    getBaseSecurityContext: BaseSecurityContextThunk,
+    waitUntil?: UsageEventsOptions['waitUntil']
+  ): Promise<TRes>
+  /** Run the admission checks before a framework parses the body. */
+  prepareEventsPost<TRes>(
+    port: HttpPort<TRes>,
+    getBaseSecurityContext: BaseSecurityContextThunk
+  ): Promise<EventsPostAdmission<TRes>>
 }
 
 /** The 400 body of a failed dry-run, with the reasons of a refused query. */
@@ -272,29 +288,59 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
     }
   }
 
-  async function handleEventsPost<TRes>(
+  function eventRequestFailure<TRes>(error: unknown, port: HttpPort<TRes>): TRes {
+    console.error('Usage-event request error:', sanitizeForLog(error))
+    return port.send(500, formatErrorResponse(
+      error instanceof Error ? error.message : 'Usage-event request failed',
+      500
+    ))
+  }
+
+  async function prepareEventsPost<TRes>(
     port: HttpPort<TRes>,
-    getBaseSecurityContext: BaseSecurityContextThunk
-  ): Promise<TRes> {
-    const registry = semanticLayer.usageEvents
-    if (!registry.enabled) {
-      return port.send(404, formatErrorResponse('Usage events are not enabled on this server', 404))
+    getBaseSecurityContext: BaseSecurityContextThunk,
+    waitUntil?: UsageEventsOptions['waitUntil']
+  ): Promise<EventsPostAdmission<TRes>> {
+    const reject = (status: number, body: unknown): EventsPostAdmission<TRes> =>
+      ({ kind: 'rejected', response: port.send(status, body) })
+    if (!semanticLayer.usageEvents.enabled) {
+      return reject(404, formatErrorResponse('Usage events are not enabled on this server', 404))
     }
     // Hono and Next.js parse a body whatever its type. Requiring JSON keeps a
     // cross-site form or sendBeacon request, which a browser sends with cookies
     // and no preflight, from creating events under the viewer's identity.
     const mediaType = port.getHeader('content-type')?.split(';')[0].trim().toLowerCase()
     if (mediaType !== 'application/json') {
-      return port.send(415, formatErrorResponse('Usage events must be sent as application/json', 415))
+      return reject(415, formatErrorResponse('Usage events must be sent as application/json', 415))
     }
     try {
-      // Hono and Next.js set no body limit, so the bound is enforced here: on the
-      // declared length before the body is read, and on the parsed body for
-      // requests that declare none.
+      const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
       if (Number(port.getHeader('content-length')) > USAGE_EVENT_LIMITS.maxBatchBytes) {
-        return port.send(413, batchTooLarge())
+        return reject(413, batchTooLarge())
       }
-      const body = await port.getBody()
+      return { kind: 'ready', handle: () => finishEventsPost(port, securityContext, waitUntil) }
+    } catch (error) {
+      return { kind: 'rejected', response: eventRequestFailure(error, port) }
+    }
+  }
+
+  async function finishEventsPost<TRes>(
+    port: HttpPort<TRes>,
+    securityContext: SecurityContext,
+    waitUntil?: UsageEventsOptions['waitUntil']
+  ): Promise<TRes> {
+    let body: unknown
+    try {
+      body = await port.getBody()
+    } catch (error) {
+      if (error instanceof UsageEventBodyError) {
+        return port.send(error.status, error.status === 413 ? batchTooLarge() : formatErrorResponse(error.message, error.status))
+      }
+      return eventRequestFailure(error, port)
+    }
+    try {
+      // The adapter enforces the raw size. Retain this check for custom ports
+      // and hosts whose middleware has already parsed the body.
       if (usageEventBodyBytes(body) > USAGE_EVENT_LIMITS.maxBatchBytes) {
         return port.send(413, batchTooLarge())
       }
@@ -316,22 +362,29 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
         events.push(result.event)
       }
 
-      const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
+      const registry = getUsageEventRegistry(semanticLayer)
       const allowed = await registry.allowRequest({ securityContext, getHeader: (n) => port.getHeader(n) })
       if (!allowed) {
         return port.send(429, formatErrorResponse('Too many usage-event requests', 429))
       }
 
-      const response = port.send(202, { accepted: events.length })
-      void registry.dispatch(events, securityContext, 'browser')
-      return response
+      const dispatched = registry.dispatch(events, securityContext, 'browser', waitUntil)
+      if (dispatched === null) {
+        return port.send(503, formatErrorResponse('Usage-event dispatch is at capacity', 503))
+      }
+      return port.send(202, { accepted: events.length })
     } catch (error) {
-      console.error('Usage-event request error:', sanitizeForLog(error))
-      return port.send(500, formatErrorResponse(
-        error instanceof Error ? error.message : 'Usage-event request failed',
-        500
-      ))
+      return eventRequestFailure(error, port)
     }
+  }
+
+  async function handleEventsPost<TRes>(
+    port: HttpPort<TRes>,
+    getBaseSecurityContext: BaseSecurityContextThunk,
+    waitUntil?: UsageEventsOptions['waitUntil']
+  ): Promise<TRes> {
+    const admission = await prepareEventsPost(port, getBaseSecurityContext, waitUntil)
+    return admission.kind === 'ready' ? admission.handle() : admission.response
   }
 
   return {
@@ -342,6 +395,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
     handleDryRunPost,
     handleBatchPost,
     handleExplainPost,
-    handleEventsPost
+    handleEventsPost,
+    prepareEventsPost
   }
 }

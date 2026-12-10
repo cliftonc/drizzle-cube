@@ -39,6 +39,17 @@ import { handleAgentChatRequest } from './agent-handler.js'
 import { ensureClientRequestHeaders } from '../cors-headers.js'
 import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
 import { createCubeHttpHandler, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
+import { readUsageEventBody } from '../core/event-body.js'
+
+function requestWaitUntil(c: Context): UsageEventsOptions['waitUntil'] {
+  try {
+    const executionContext = c.executionCtx
+    return executionContext.waitUntil?.bind(executionContext)
+  } catch {
+    // Hono throws for executionCtx outside a worker.
+    return undefined
+  }
+}
 
 /**
  * Construct an {@link McpHttpPort} over a Hono `Context`.
@@ -263,7 +274,15 @@ export function createCubeRoutes(
   app.post(`${basePath}/explain`, (c) => httpHandler.handleExplainPost(createHonoPort(c), baseContext(c)))
   // Registered only with a sink, so a host's own route at this path keeps working.
   if (semanticLayer.usageEvents.enabled) {
-    app.post(`${basePath}/events`, (c) => httpHandler.handleEventsPost(createHonoPort(c), baseContext(c)))
+    app.post(`${basePath}/events`, (c) => {
+      const port = createHonoPort(c)
+      const getParsedBody = port.getBody
+      port.getBody = () => c.req.raw.bodyUsed ? getParsedBody() : readUsageEventBody(c.req.raw, (text) => {
+        // Keep the body available to Hono middleware after the route's read.
+        c.req.raw = new Request(c.req.raw, { body: text })
+      })
+      return httpHandler.handleEventsPost(port, baseContext(c), requestWaitUntil(c))
+    })
   }
 
   // ============================================

@@ -19,9 +19,9 @@ export type UsageEventIdentityValue = string | number | boolean
 /** Who is behind a request, as the host's `identify` reports it. */
 export interface UsageEventIdentity {
   /** Becomes the event's `user.id`. An event without one is not attributed to a person. */
-  userId?: string
+  userId?: string | number
   /** Becomes the event's `drizzle_cube.tenant.id`. */
-  tenantId?: string
+  tenantId?: string | number
   /** A few scalar values for sinks, such as the user's role. */
   attributes?: Readonly<Record<string, UsageEventIdentityValue>>
 }
@@ -61,14 +61,14 @@ export interface UsageEventSink {
   /**
    * Receives each dispatched batch, under a timeout. On Hono and Next.js its
    * synchronous part runs before the response goes out, so keep that part
-   * quick. A throw or rejection goes to `onSinkError` and
+   * quick. A throw or rejection goes to `onError` and
    * never reaches other sinks or the request. Each call counts against this
    * sink's own limit until it settles, even after its timeout.
    */
   handle(events: readonly UsageEvent[], context: UsageEventSinkContext): void | Promise<void>
 }
 
-/** Which step of a dispatch failed, as reported to `onSinkError`. */
+/** Which step of a dispatch failed, as reported to `onError`. */
 export type UsageEventFailure =
   /** The host's `identify` threw. The batch was not delivered to any sink. */
   | { stage: 'identify' }
@@ -108,19 +108,33 @@ export interface UsageEventsOptions {
    * The host's rate limit for browser event requests. The event endpoint calls
    * it once a batch passes validation; any answer but `true` refuses the
    * request with 429 and drops the batch. drizzle-cube keeps no rate-limit
-   * state of its own, so without it every valid batch is accepted.
+   * state of its own, so without it any valid batch can use shared capacity.
    */
   allowRequest?: (context: UsageEventRequestContext) => boolean | Promise<boolean>
+  /** Milliseconds before a sink call is aborted. Defaults to 5,000. */
+  sinkTimeoutMs?: number
+  /** Maximum concurrent dispatches across this compiler. Defaults to 100. */
+  maxInFlightDispatches?: number
+  /** Maximum unsettled calls per sink, including timed-out calls. Defaults to 100. */
+  maxUnsettledCallsPerSink?: number
   /**
    * Receives every dispatch failure: a throwing `identify`, a sink that throws,
    * rejects or times out, a batch dropped at capacity, or a throwing
    * `waitUntil`. Without it, failures are logged with `console.warn`. It may
    * return a promise; a rejection is logged, never thrown.
    */
-  onSinkError?: (error: unknown, failure: UsageEventFailure) => void | Promise<void>
+  onError?: (error: unknown, failure: UsageEventFailure) => void | Promise<void>
   /**
    * Receives each dispatch's promise, for serverless platforms that stop work
-   * once a response is sent, such as Vercel's or Cloudflare's `waitUntil`.
+   * once a response is sent, such as Vercel's `waitUntil`. A request-bound
+   * hook supplied by the adapter takes precedence.
    */
   waitUntil?: (promise: Promise<void>) => void
+}
+
+/** Usage-event status and shutdown controls on a compiler. */
+export interface UsageEventsLifecycle {
+  readonly enabled: boolean
+  /** Wait for in-flight dispatches to deliver or time out before shutdown. */
+  drain(): Promise<void>
 }

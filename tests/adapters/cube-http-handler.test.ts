@@ -3,7 +3,7 @@ import { createCubeHttpHandler } from '../../src/adapters/core'
 import type { HttpPort } from '../../src/adapters/core'
 import { QueryValidationError, USAGE_EVENT_ATTRIBUTE } from '../../src/server'
 import type { UsageEventRequestContext, UsageEventsOptions } from '../../src/server'
-import { UsageEventRegistry } from '../../src/server/usage-events/registry'
+import { UsageEventRegistry, usageEventRegistryKey } from '../../src/server/usage-events/registry'
 import {
   batchClaimingUser,
   oversizedBatch,
@@ -389,7 +389,11 @@ describe('createCubeHttpHandler — POST /events', () => {
   function handlerWith(options?: UsageEventsOptions) {
     const usageEvents = new UsageEventRegistry(options)
     const handler = createCubeHttpHandler({
-      semanticLayer: createStubSemanticLayer({ usageEvents, getMetadata: vi.fn(() => []) }),
+      semanticLayer: createStubSemanticLayer({
+        usageEvents,
+        [usageEventRegistryKey]: usageEvents,
+        getMetadata: vi.fn(() => [])
+      }),
       onError: vi.fn()
     })
     return { handler, usageEvents }
@@ -428,6 +432,45 @@ describe('createCubeHttpHandler — POST /events', () => {
     expect(port.sent[0].status).toBe(202)
     release()
     await usageEvents.drain()
+  })
+
+  it('authenticates before trying to read the JSON body', async () => {
+    const { handler } = handlerWith(recordingUsageEvents().options)
+    const port = jsonPort()
+    const readBody = vi.spyOn(port, 'getBody')
+    const getSecurityContext = vi.fn(() => { throw new Error('Authentication failed') })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const response = await handler.handleEventsPost(port, getSecurityContext)
+
+      expect(response).toMatchObject({ status: 500, body: { error: 'Authentication failed' } })
+      expect(getSecurityContext).toHaveBeenCalledOnce()
+      expect(readBody).not.toHaveBeenCalled()
+      expect(port.headersSet['Cache-Control']).toBe('private, no-store')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('returns 503 when the batch cannot enter the dispatch queue', async () => {
+    let release = () => {}
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const { handler, usageEvents } = handlerWith({
+      sinks: [{ name: 'slow', handle: () => pending }],
+      identify: () => ({}),
+      maxInFlightDispatches: 1,
+      onError: () => {}
+    })
+    try {
+      const first = await handler.handleEventsPost(jsonPort({ body: { events: [viewEvent()] } }), getBaseSC)
+      const second = await handler.handleEventsPost(jsonPort({ body: { events: [viewEvent()] } }), getBaseSC)
+
+      expect(first.status).toBe(202)
+      expect(second).toMatchObject({ status: 503, body: { error: 'Usage-event dispatch is at capacity' } })
+    } finally {
+      release()
+      await usageEvents.drain()
+    }
   })
 
   it.each([
@@ -473,10 +516,12 @@ describe('createCubeHttpHandler — POST /events', () => {
     const { handler, usageEvents } = handlerWith(options)
     const port = createFakePort({ body: { events: [viewEvent()] }, headers })
 
-    await handler.handleEventsPost(port, getBaseSC)
+    const getSecurityContext = vi.fn(getBaseSC)
+    await handler.handleEventsPost(port, getSecurityContext)
     await usageEvents.drain()
 
     expect(port.sent[0].status).toBe(415)
+    expect(getSecurityContext).not.toHaveBeenCalled()
     expect(batches).toEqual([])
   })
 

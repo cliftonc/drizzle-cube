@@ -1030,11 +1030,12 @@ export interface ChartProps {
   title?: string
   /**
    * Set only on a card of a dashboard that has a `dashboardId`, for a chart
-   * whose config sets `fetchesOwnData`. Call it with `usable` once the chart
-   * shows a result for its current query, an empty result included, and with
-   * `failed` when loading fails. Call it again after the query changes. The
-   * dashboard counts these reports toward its view like the query results of
-   * other cards; a chart that never reports does not count.
+   * whose config sets `fetchesOwnData`. Report `usable` after the current
+   * query's own load completes and the chart shows its result, including an
+   * empty result. Report `failed` if that load fails. When the query changes,
+   * wait for the new query's load to finish before reporting again. A change
+   * to this callback alone does not make the previous query's rows current.
+   * The dashboard counts reports toward its view like other cards' results.
    */
   onDataStateChange?: (change: { state: ChartDataState }) => void
   /**

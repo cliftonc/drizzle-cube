@@ -106,16 +106,16 @@ export function resolvePortletRenderKind(p: PortletRenderStateParams): PortletRe
 }
 
 /**
- * What the portlet's query state means for a dashboard view: `usable` for a
- * current result, an empty one included; `failed` for an error; null while
- * nothing current has loaded. It reads query state, not the view, so data kept
- * from a previous query (placeholder data) never counts, and neither does a
- * portlet with no query to run, such as a Markdown card.
+ * A dashboard view counts a chart that shows a current query result, including
+ * an empty result. An error view reports a failure. Loading, placeholder data
+ * and charts without a query report no result.
  */
-export function resolvePortletDataState(p: PortletRenderStateParams, isPlaceholderData: boolean): DashboardDataState {
-  if (p.shouldSkipQuery) return null
-  if (!p.eagerLoad && !p.isVisible) return null
-  if (p.error) return 'failed'
-  if (p.isLoading || isPlaceholderData || !hasValidDataForMode(p)) return null
+export function resolvePortletDataState(
+  p: PortletRenderStateParams,
+  renderKind: PortletRenderKind,
+  isPlaceholderData: boolean
+): DashboardDataState {
+  if (renderKind === 'error') return 'failed'
+  if (renderKind !== 'chart' || p.shouldSkipQuery || isPlaceholderData || !hasValidDataForMode(p)) return null
   return 'usable'
 }
