@@ -34,22 +34,27 @@ export function createCategoryLabeler(presentation: CategoryPresentation | undef
 
   const labelsById = new Map<string, string>()
   const labelCounts = new Map<string, number>()
-  const defaultLabelIds = new Set<string>()
+  const defaultIds = new Set<string>()
+  const defaultLabel = getCategoryLabel(presentation.unmappedCategory)
   for (const value of [...Object.keys(presentation.categories ?? {}), ...values]) {
     const id = getCategoryKey(value)
     if (id === undefined || isDiscardedFilterValue(id) || labelsById.has(id)) continue
     const category = getCategory(presentation, id)
+    if (category?.usesDefault) {
+      defaultIds.add(id)
+      labelsById.set(id, defaultLabel === undefined ? id : `${normalizeCategoryLabel(defaultLabel)} (${id})`)
+      continue
+    }
     const label = normalizeCategoryLabel(category?.label ?? id)
     labelsById.set(id, label)
-    if (category?.usesDefaultLabel) defaultLabelIds.add(id)
-    else labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
   }
 
   // Reserve the original labels so a disambiguated option cannot shadow another option.
   const usedLabels = new Set(labelCounts.keys())
   for (const [id, label] of labelsById) {
-    if (!defaultLabelIds.has(id) && labelCounts.get(label) === 1) continue
-    const baseLabel = defaultLabelIds.has(id) ? `${label} (${id})` : normalizeCategoryLabel(`${label} (${id})`)
+    if (!defaultIds.has(id) && labelCounts.get(label) === 1) continue
+    const baseLabel = defaultIds.has(id) ? label : normalizeCategoryLabel(`${label} (${id})`)
     let optionLabel = baseLabel
     for (let suffix = 2; usedLabels.has(normalizeCategoryLabel(optionLabel)); suffix++) {
       optionLabel = `${baseLabel} [${suffix}]`
@@ -89,7 +94,7 @@ export function getCategory(
   const label = getCategoryLabel(entry)
   return {
     label: label ?? (mapped ? undefined : id),
-    usesDefaultLabel: !mapped && label !== undefined,
+    usesDefault: !mapped,
     color: isHexColor(color) ? color : undefined
   }
 }

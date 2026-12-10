@@ -484,6 +484,29 @@ describe('PREvents.eventType categories', () => {
     expect(onSave).toHaveBeenCalledWith(equalityFilter)
   })
 
+  it('preserves original whitespace in color-only picker options and standalone chips', async () => {
+    const ids = ['A\u00a0\u00a0B', 'A B']
+    const schema = withCategories({ unmappedCategory: { color } })
+    server.use(
+      http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)),
+      http.get('*/cubejs-api/v1/load', () => HttpResponse.json({ data: ids.map(id => ({ [member]: id })) }))
+    )
+    const user = userEvent.setup()
+    const onSave = vi.fn()
+    renderWithProviders(<>
+      <FilterChip filter={{ id: 'events', label: 'Events', filter: { ...equalityFilter, values: [ids[0]] } }}
+        schema={schema} isEditMode={false} onChange={vi.fn()} />
+      <FilterConfigModal filter={{ ...equalityFilter, values: [] }} schema={schema} onSave={onSave} onCancel={() => {}} />
+    </>)
+    expect(screen.getByRole('button', { name: /^Events/ }).textContent).toContain(ids[0])
+    await user.click(screen.getByRole('button', { name: 'Select value...' }))
+    const originalOption = await screen.findByText(ids[0], { selector: 'button', normalizer: text => text })
+    expect(screen.getByRole('button', { name: 'A B [2]' })).toBeInTheDocument()
+    await user.click(originalOption)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledWith({ ...equalityFilter, values: [ids[0]] })
+  })
+
   it('selects the stored number through the analysis picker when only a default is configured', async () => {
     const user = userEvent.setup()
     const schema = withCategories({ unmappedCategory: { label: 'Other' } })
