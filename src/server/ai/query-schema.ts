@@ -81,7 +81,7 @@ export const QUERY_PARAMS_SCHEMA = {
   },
   order: {
     type: 'object',
-    description: 'Sort order. Keys MUST be a measure or dimension already in this query, in "CubeName.fieldName" format. Values: "asc" or "desc". Example: {"Sales.revenue": "desc"}'
+    description: 'Sort order. Keys MUST be a measure, dimension or time dimension already in this query, in "CubeName.fieldName" format. Values: "asc" or "desc". Example: {"Sales.revenue": "desc"}'
   },
   limit: {
     type: 'number',
@@ -184,7 +184,7 @@ type RegularQuery = {
   dimensions?: string[]         // "CubeName.dimensionName" — groupings (can cross cubes via joins)
   filters?: (FilterCondition | LogicalFilter)[]
   timeDimensions?: TimeDimension[]
-  order?: Record<string, 'asc' | 'desc'>  // keys MUST be in measures or dimensions
+  order?: Record<string, 'asc' | 'desc'>  // keys MUST be in measures, dimensions or timeDimensions
   limit?: number
   offset?: number
   ungrouped?: boolean           // raw rows without GROUP BY
@@ -295,7 +295,7 @@ type RetentionQuery = {
 // 3. For AGGREGATED TOTALS: use filters with inDateRange (NOT timeDimensions)
 // 4. For TIME SERIES: use timeDimensions WITH granularity
 // 5. timeDimensions WITHOUT granularity = date filter only (no time column, not grouped)
-// 6. Order keys MUST appear in measures or dimensions of the same query
+// 6. Order keys MUST appear in measures, dimensions or timeDimensions of the same query
 // 7. Funnel/flow/retention are mutually exclusive with measures/dimensions
 // 8. Always discover cubes first — never guess field names
 `.trim()
