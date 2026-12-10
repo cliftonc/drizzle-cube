@@ -135,6 +135,18 @@ describe('PREvents.eventType categories', () => {
     await user.click(slices()[0])
     await user.click(slices()[1])
     expect(onClick.mock.calls.map(([event]) => event.xValue)).toEqual([1200, 1800n])
+
+    const targetDimension = 'PREvents.prNumber'
+    const hierarchy = { name: 'events', title: 'Events', cubeName: 'PREvents', levels: [member, targetDimension] }
+    const drillMeta = { cubes: [{ ...schema.cubes[0], hierarchies: [hierarchy] }] }
+    for (const type of ['details', 'drillDown'] as const) {
+      const option = { id: type, label: type, type, scope: 'portlet' as const, targetDimension, hierarchy: hierarchy.name }
+      const filters = onClick.mock.calls.map(([event]) => buildDrillQuery(option, event, query, drillMeta).query.filters)
+      expect(filters).toEqual([
+        [{ member, operator: 'equals', values: [1200] }],
+        [{ member, operator: 'equals', values: ['1800'] }]
+      ])
+    }
   })
 
   it.each([
