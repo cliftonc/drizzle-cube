@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
-import { integer, pgTable } from 'drizzle-orm/pg-core'
+import { char, integer, pgTable } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import { drizzle as drizzleSQLite } from 'drizzle-orm/better-sqlite3'
 import { sqliteTable, text, integer as sqliteInteger } from 'drizzle-orm/sqlite-core'
@@ -64,6 +64,7 @@ it.skipIf(getTestDatabaseType() !== 'duckdb')('compares exact category keys on a
 describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on an integer-backed string dimension', () => {
   const events = pgTable('category_search_events', {
     code: integer('code'),
+    fixedCode: char('fixed_code', { length: 4 }),
     tenantId: integer('tenant_id').notNull()
   })
   const mappedIds = Array.from({ length: 25 }, (_, i) => i + 1)
@@ -77,11 +78,11 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on 
     // A single session owns the temporary table, including during semantic-layer queries.
     client = postgres(process.env.TEST_DATABASE_URL || DATABASE_CONFIGS.postgres.connectionString, { max: 1 })
     const db = drizzle(client)
-    await db.execute(sql`CREATE TEMP TABLE ${events} (code integer, tenant_id integer NOT NULL)`)
+    await db.execute(sql`CREATE TEMP TABLE ${events} (code integer, fixed_code char(4), tenant_id integer NOT NULL)`)
     await db.insert(events).values([
       ...mappedIds.map(code => ({ code, tenantId: 1 })),
-      { code: 782, tenantId: 1 }, { code: 782, tenantId: 1 },
-      { code: 7820, tenantId: 2 }, { code: null, tenantId: 2 }
+      { code: 782, fixedCode: 'A', tenantId: 1 }, { code: 782, fixedCode: ' ', tenantId: 1 },
+      { code: 7820, fixedCode: 'B', tenantId: 2 }, { code: null, tenantId: 2 }
     ])
     semanticLayer = new SemanticLayerCompiler({ drizzle: db, engineType: 'postgres' })
     semanticLayer.registerCube(defineCube('Events', {
@@ -102,7 +103,11 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on 
             missing: { label: 'Under review' }
           }
         },
-        defaultOnly: { name: 'defaultOnly', type: 'string', sql: events.code, unmappedCategory }
+        defaultOnly: { name: 'defaultOnly', type: 'string', sql: events.code, unmappedCategory },
+        fixedCode: {
+          name: 'fixedCode', type: 'string', sql: events.fixedCode, unmappedCategory,
+          categories: { 'A   ': { label: 'Approved' }, A: { label: 'Short spelling' } }
+        }
       }
     }))
   })
@@ -134,6 +139,15 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on 
   it('searches a default-only dimension while excluding null', async () => {
     expect(await search('ther st', 2, defaultOnly)).toEqual([7820])
     expect(await search('unrelated', 2, defaultOnly)).toEqual([])
+  })
+
+  it('uses the projected spelling of CHAR IDs, including a whitespace-only value', async () => {
+    const fixed = 'Events.fixedCode'
+    expect(await search('', 1, fixed)).toEqual(['    ', 'A   '])
+    expect(await search('Approved', 1, fixed)).toEqual(['A   '])
+    expect(await search('Short spelling', 1, fixed)).toEqual([])
+    expect(await search('Other status', 1, fixed)).toEqual(['    '])
+    expect(await search('Other status', 2, fixed)).toEqual(['B   '])
   })
 
   it('keeps ordinary numeric comparisons and grouped result values in their native type', async () => {

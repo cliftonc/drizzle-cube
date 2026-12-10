@@ -12,7 +12,8 @@ export function categoryKeyExpression(field: AnyColumn | SQL, engine: Engine, op
     case 'singlestore':
       return exact ? sql`CAST(${field} AS BINARY)` : sql`CAST(${field} AS CHAR)`
     case 'postgres':
-      return exact ? sql`CAST(${field} AS TEXT) COLLATE "C"` : sql`CAST(${field} AS TEXT) COLLATE "default"`
+      // Use the same output spelling as the driver; casting CHAR(n) to TEXT trims stored padding.
+      return exact ? sql`format('%s', ${field}) COLLATE "C"` : sql`format('%s', ${field}) COLLATE "default"`
     case 'sqlite':
       // SQLite spells integral REALs as "7.0", although the driver returns the number 7.
       return sql`CAST(CASE WHEN typeof(${field}) = 'real' AND ${field} = CAST(${field} AS INTEGER)
