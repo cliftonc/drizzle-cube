@@ -19,7 +19,7 @@ import type {
 import { getDimensionCategories } from './dimensionCategories.js'
 
 function drillFilterValue(value: unknown, member: string, metadata: CubeMeta): string | number {
-  if (typeof value === 'number' && Number.isFinite(value) && getDimensionCategories(metadata, member)?.unmappedCategory) {
+  if (typeof value === 'number' && Number.isFinite(value) && getDimensionCategories(metadata, member)?.unmappedValueDisplay) {
     return value
   }
   return String(value)

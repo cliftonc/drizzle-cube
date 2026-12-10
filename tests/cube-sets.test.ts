@@ -70,16 +70,16 @@ describe('Cube sets (per-tenant cube definitions)', () => {
             index: { color: { paletteIndex: 2, fallback: '#FFF' } },
             fixed: { color: '#123abc' }
           },
-          unmappedCategory: { label: 'Other', color: { paletteIndex: 3, fallback: 'invalid' } }
+          unmappedValueDisplay: { label: 'Other', color: { paletteIndex: 3, fallback: 'invalid' } }
         },
         id: {
           ...employeesCube.dimensions.id,
-          unmappedCategory: { label: 'Unsupported dimension type' }
+          unmappedValueDisplay: { label: 'Unsupported dimension type' }
         },
         invalidDefault: {
           ...employeesCube.dimensions.name,
           name: 'invalidDefault',
-          unmappedCategory: { color: 'invalid' }
+          unmappedValueDisplay: { color: 'invalid' }
         }
       }
     }
@@ -99,7 +99,7 @@ describe('Cube sets (per-tenant cube definitions)', () => {
           index: { color: { paletteIndex: 2 } },
           fixed: { color: '#123abc' }
         },
-        unmappedCategory: { label: 'Other', color: { paletteIndex: 3 } }
+        unmappedValueDisplay: { label: 'Other', color: { paletteIndex: 3 } }
       })
       expect(meta.dimensions.find(dimension => dimension.name === 'Employees.id')?.meta).toBeUndefined()
       expect(meta.dimensions.find(dimension => dimension.name === 'Employees.invalidDefault')?.meta).toBeUndefined()

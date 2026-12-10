@@ -54,22 +54,22 @@ export function readDimensionCategories(categories: unknown, onInvalid?: () => v
 }
 
 export function readDimensionCategorySettings(
-  settings: { categories?: unknown; unmappedCategory?: unknown } | undefined,
+  settings: { categories?: unknown; unmappedValueDisplay?: unknown } | undefined,
   onInvalid?: () => void
 ) {
   const categories = readDimensionCategories(settings?.categories, onInvalid)
-  const unmappedCategory = settings?.unmappedCategory === undefined
+  const unmappedValueDisplay = settings?.unmappedValueDisplay === undefined
     ? undefined
-    : readCategory(settings.unmappedCategory, onInvalid)
-  if (categories || unmappedCategory) {
-    return { ...(categories && { categories }), ...(unmappedCategory && { unmappedCategory }) }
+    : readCategory(settings.unmappedValueDisplay, onInvalid)
+  if (categories || unmappedValueDisplay) {
+    return { ...(categories && { categories }), ...(unmappedValueDisplay && { unmappedValueDisplay }) }
   }
 }
 
 /** Report invalid configuration once per dimension as the cube is registered. */
 export function warnInvalidDimensionCategories(cube: Cube): void {
   for (const [name, dimension] of Object.entries(cube.dimensions ?? {})) {
-    if (dimension.categories === undefined && dimension.unmappedCategory === undefined) continue
+    if (dimension.categories === undefined && dimension.unmappedValueDisplay === undefined) continue
     const member = `${cube.name}.${name}`
     if (dimension.type !== 'string') {
       console.warn(t('server.warnings.categoriesRequireString', { member }))

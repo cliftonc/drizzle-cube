@@ -28,7 +28,7 @@ export function useFilterValues(
   fieldName: string | null,
   enabled: boolean = true,
   categories?: CategoryPresentation['categories'],
-  unmappedCategory?: CategoryPresentation['unmappedCategory']
+  unmappedValueDisplay?: CategoryPresentation['unmappedValueDisplay']
 ): UseFilterValuesResult {
   const [currentQuery, setCurrentQuery] = useState<CubeQuery | null>(null)
   const lastSearchTerm = useRef<string>('')
@@ -86,11 +86,11 @@ export function useFilterValues(
     lastSearchTerm.current = ''
 
     try {
-      setCurrentQuery(buildFilterValuesQuery(fieldName, '', { unmappedCategory }))
+      setCurrentQuery(buildFilterValuesQuery(fieldName, '', { unmappedValueDisplay }))
     } catch (err) {
       console.error('Error creating query:', err)
     }
-  }, [fieldName, unmappedCategory])
+  }, [fieldName, unmappedValueDisplay])
 
   // Search function for server-side filtering
   const searchValues = useCallback((searchTerm: string, force: boolean = false) => {
@@ -106,11 +106,11 @@ export function useFilterValues(
     lastSearchTerm.current = searchTerm
 
     try {
-      setCurrentQuery(buildFilterValuesQuery(fieldName, searchTerm, { categories, unmappedCategory }))
+      setCurrentQuery(buildFilterValuesQuery(fieldName, searchTerm, { categories, unmappedValueDisplay }))
     } catch (err) {
       console.error('Error creating search query:', err)
     }
-  }, [fieldName, categories, unmappedCategory])
+  }, [fieldName, categories, unmappedValueDisplay])
 
   return {
     values,

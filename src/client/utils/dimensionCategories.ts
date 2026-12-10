@@ -3,12 +3,12 @@ import { isDiscardedFilterValue } from '../../shared/filter-values.js'
 
 export interface CategoryPresentation {
   categories?: Readonly<Record<string, unknown>>
-  unmappedCategory?: unknown
+  unmappedValueDisplay?: unknown
 }
 
 function hasCategoryPresentation(meta: unknown): meta is CategoryPresentation {
   return isRecord(meta) && (
-    isRecord(meta.categories) || (meta.categories === undefined && isRecord(meta.unmappedCategory))
+    isRecord(meta.categories) || (meta.categories === undefined && isRecord(meta.unmappedValueDisplay))
   )
 }
 
@@ -39,14 +39,14 @@ export function createCategoryLabeler(presentation: CategoryPresentation | undef
     if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') continue
     const id = String(value)
     const group = valuesById.get(id) ?? new Set<string | number | bigint>()
-    group.add(presentation.unmappedCategory ? value : id)
+    group.add(presentation.unmappedValueDisplay ? value : id)
     valuesById.set(id, group)
   }
 
   const labels = new Map<string | number | bigint, string>()
   const labelCounts = new Map<string, number>()
   const identified = new Set<string | number | bigint>()
-  const defaultLabel = getCategoryLabel(presentation.unmappedCategory)
+  const defaultLabel = getCategoryLabel(presentation.unmappedValueDisplay)
   for (const [id, group] of valuesById) {
     if (isDiscardedFilterValue(id)) continue
     const category = getCategory(presentation, id)
@@ -93,10 +93,10 @@ export function getCategory(
   const id = getCategoryKey(value)
   if (!presentation || id === undefined) return
 
-  const { categories, unmappedCategory } = presentation
+  const { categories, unmappedValueDisplay } = presentation
   const mapped = categories !== undefined && Object.hasOwn(categories, id)
   if (!mapped && id === '') return
-  const entry = mapped ? categories[id] : unmappedCategory
+  const entry = mapped ? categories[id] : unmappedValueDisplay
   if (!isRecord(entry)) return
   let color = entry.color
   if (isRecord(color)) {

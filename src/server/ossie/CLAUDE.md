@@ -29,7 +29,7 @@ Each direction writes what it cannot express natively into a place the other dir
 | --- | --- | --- |
 | cube title, hierarchies, `public`, `sqlAlias`, `dataSource`, user `meta` | dataset `DRIZZLE_CUBE` extension | `createDataset` |
 | tenant filter | dataset extension `security {column, contextProperty, datatype}` | `securityFor` |
-| dimension type when the datatype would not imply it; format, granularities, `fillMissingDates`, `categories`, `unmappedCategory`, `meta` | field extension | `describeFields` |
+| dimension type when the datatype would not imply it; format, granularities, `fillMissingDates`, `categories`, `unmappedValueDisplay`, `meta` | field extension | `describeFields` |
 | join-only column | hidden field with extension `role: join_key` | creates the column, no dimension |
 | measure type with no exact aggregate inverse (`p95`, `number`, ...), `statisticalConfig`, `format`, `drillMembers`, raw `source.column` types | metric extension (`type`, `sourceColumns`, ...) | `measure` |
 | join kinds on each side, `sqlJoinType`, `preferredFor` | relationship extension `joins: [{cube, name, relationship, ...}]` | `describeRelationship` |

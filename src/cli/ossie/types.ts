@@ -49,7 +49,7 @@ export interface ImportDimension {
   granularities?: TimeGranularity[]
   fillMissingDates?: boolean
   categories?: Record<string, DimensionCategory>
-  unmappedCategory?: DimensionCategory
+  unmappedValueDisplay?: DimensionCategory
   meta?: OssieJsonObject
 }
 

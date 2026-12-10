@@ -181,7 +181,7 @@ function renderBadge(
   const entries = format?.badgeColors
   const colorIndex = Array.isArray(entries)
     ? entries.find(entry =>
-      (entry?.value === text || (categories?.unmappedCategory !== undefined && entry?.value === String(value))) &&
+      (entry?.value === text || (categories?.unmappedValueDisplay !== undefined && entry?.value === String(value))) &&
       typeof entry.colorIndex === 'number' &&
       (paletteColors === undefined || paletteColors[entry.colorIndex])
     )?.colorIndex

@@ -80,7 +80,7 @@ describe('PREvents.eventType categories', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('reads one stable presentation from cube metadata or query annotations', () => {
-    const current = { unmappedCategory: { label: 'Other' } }
+    const current = { unmappedValueDisplay: { label: 'Other' } }
     const annotated = { categories: { old: { label: 'Old' } } }
     const annotations = { [member]: { type: 'string', meta: annotated } }
     expect(getDimensionCategories(withCategories(current), member, annotations)).toBe(current)
@@ -94,13 +94,13 @@ describe('PREvents.eventType categories', () => {
     const schema = withCategories({
       categories: {
         '*': { label: 'Star' },
-        unmappedCategory: { color: '#0369a1' },
+        unmappedValueDisplay: { color: '#0369a1' },
         '': { label: 'Empty ID' }
       },
-      unmappedCategory: { label: 'Other', color: { paletteIndex: 1 } }
+      unmappedValueDisplay: { label: 'Other', color: { paletteIndex: 1 } }
     })
     server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)))
-    const data = ['*', 'unmappedCategory', 1200, 1800n, '', null].map(id => ({ [member]: id, [measure]: 1 }))
+    const data = ['*', 'unmappedValueDisplay', 1200, 1800n, '', null].map(id => ({ [member]: id, [measure]: 1 }))
     const query = { dimensions: [member], measures: [measure] }
     const onClick = vi.fn()
     renderWithProviders(<>
@@ -111,7 +111,7 @@ describe('PREvents.eventType categories', () => {
 
     const star = await screen.findByRole('cell', { name: 'Star' })
     expect(star.querySelector('[aria-hidden]')).toBeNull()
-    expect(screen.getByRole('cell', { name: 'unmappedCategory' }).querySelector('[aria-hidden]'))
+    expect(screen.getByRole('cell', { name: 'unmappedValueDisplay' }).querySelector('[aria-hidden]'))
       .toHaveStyle({ backgroundColor: '#0369a1' })
     expect(screen.getByRole('cell', { name: 'Empty ID' }).querySelector('[aria-hidden]')).toBeNull()
     expect(screen.getByRole('cell', { name: '' })).toBeEmptyDOMElement()
@@ -313,7 +313,7 @@ describe('PREvents.eventType categories', () => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
     server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(withCategories({
-      unmappedCategory: { label: 'Other', color }
+      unmappedValueDisplay: { label: 'Other', color }
     }))))
     const onClick = vi.fn()
     renderWithProviders(<PieChart
@@ -377,7 +377,7 @@ describe('PREvents.eventType categories', () => {
     { operator: 'contains', value: 'future', text: 'future' }
   ] satisfies { operator: SimpleFilter['operator']; value: string; text: string }[])(
     'renders $operator $value consistently in standalone filter chips and previews', ({ operator, value, text }) => {
-    const schema = withCategories({ categories: { [rawId]: { label } }, unmappedCategory: { label: 'Other' } })
+    const schema = withCategories({ categories: { [rawId]: { label } }, unmappedValueDisplay: { label: 'Other' } })
     const filter = { ...equalityFilter, operator, values: [value] }
     renderWithProviders(<>
       <FilterChip filter={{ id: 'events', label: 'Events', filter }} schema={schema} isEditMode={false} onChange={vi.fn()} />
@@ -402,7 +402,7 @@ describe('PREvents.eventType categories', () => {
     const user = userEvent.setup()
     const schema = withCategories({
       ...metadata.cubes[0].dimensions[0].meta,
-      unmappedCategory: { color: { paletteIndex: 1, fallback: color } }
+      unmappedValueDisplay: { color: { paletteIndex: 1, fallback: color } }
     })
     server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)))
     const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
@@ -486,7 +486,7 @@ describe('PREvents.eventType categories', () => {
 
   it('preserves original whitespace in color-only picker options and standalone chips', async () => {
     const ids = ['A\u00a0\u00a0B', 'A B']
-    const schema = withCategories({ unmappedCategory: { color } })
+    const schema = withCategories({ unmappedValueDisplay: { color } })
     server.use(
       http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)),
       http.get('*/cubejs-api/v1/load', () => HttpResponse.json({ data: ids.map(id => ({ [member]: id })) }))
@@ -509,7 +509,7 @@ describe('PREvents.eventType categories', () => {
 
   it('selects the stored number through the analysis picker when only a default is configured', async () => {
     const user = userEvent.setup()
-    const schema = withCategories({ unmappedCategory: { label: 'Other' } })
+    const schema = withCategories({ unmappedValueDisplay: { label: 'Other' } })
     const filters = [{ member, operator: 'isNotEmpty', values: [], compareAs: 'categoryKey' }]
     const queries: unknown[] = []
     server.use(
@@ -553,7 +553,7 @@ describe('PREvents.eventType categories', () => {
       suffixCollision: { label: 'Other (future_event) [2]' }
     }
     const dashboardSchema = { cubes: [{ ...metadata.cubes[0], dimensions: [
-      { ...metadata.cubes[0].dimensions[0], meta: { categories, unmappedCategory: { label: 'Other' } } }
+      { ...metadata.cubes[0].dimensions[0], meta: { categories, unmappedValueDisplay: { label: 'Other' } } }
     ] }] }
     const initialFilter = { id: 'events', label: 'Event type', filter: { member, operator: 'equals' as const, values: [] } }
     const searchedQueries: unknown[] = []

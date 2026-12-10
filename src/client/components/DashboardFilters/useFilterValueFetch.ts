@@ -48,7 +48,7 @@ export function useFilterValueFetch({
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(localFilter.member, shouldShowComboBox, categories?.categories, categories?.unmappedCategory)
+  } = useFilterValues(localFilter.member, shouldShowComboBox, categories?.categories, categories?.unmappedValueDisplay)
 
   // Load values when dropdown opens
   useEffect(() => {

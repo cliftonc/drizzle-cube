@@ -51,7 +51,7 @@ export function useFilterValueSelectorState({
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(fieldName, shouldFetchValues, categories?.categories, categories?.unmappedCategory)
+  } = useFilterValues(fieldName, shouldFetchValues, categories?.categories, categories?.unmappedValueDisplay)
 
   // Close dropdown when clicking outside
   useEffect(() => {

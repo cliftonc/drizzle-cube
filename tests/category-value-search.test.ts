@@ -24,7 +24,7 @@ it.skipIf(getTestDatabaseType() !== 'sqlite')('pages only selectable SQLite IDs 
     for (const value of [null, '', 7n, '7', 8, 'Z']) insert.run(value, 1)
     insert.run('Z-private', 2)
     const events = sqliteTable('events', { code: text('code'), tenant: sqliteInteger('tenant') })
-    const display = { categories: { '7': { label: 'Seven' }, '8': { label: 'Eight' } }, unmappedCategory: { label: 'Other' } }
+    const display = { categories: { '7': { label: 'Seven' }, '8': { label: 'Eight' } }, unmappedValueDisplay: { label: 'Other' } }
     const compiler = new SemanticLayerCompiler({ drizzle: drizzleSQLite(client), engineType: 'sqlite' })
     compiler.registerCube(defineCube('Events', {
       sql: ({ securityContext }) => ({ from: events, where: eq(events.tenant, Number(securityContext.tenant)) }),
@@ -70,7 +70,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on 
   const mappedIds = Array.from({ length: 25 }, (_, i) => i + 1)
   const member = 'Events.code'
   const defaultOnly = 'Events.defaultOnly'
-  const unmappedCategory = { label: 'Other status' }
+  const unmappedValueDisplay = { label: 'Other status' }
   let client: ReturnType<typeof postgres>
   let semanticLayer: SemanticLayerCompiler
 
@@ -94,7 +94,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on 
       measures: {},
       dimensions: {
         code: {
-          name: 'code', type: 'string', sql: events.code, unmappedCategory,
+          name: 'code', type: 'string', sql: events.code, unmappedValueDisplay,
           categories: {
             ...Object.fromEntries(mappedIds.map(id => [id, { label: 'Mapped' }])),
             '5': { label: 'Under review' },
@@ -103,9 +103,9 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on 
             missing: { label: 'Under review' }
           }
         },
-        defaultOnly: { name: 'defaultOnly', type: 'string', sql: events.code, unmappedCategory },
+        defaultOnly: { name: 'defaultOnly', type: 'string', sql: events.code, unmappedValueDisplay },
         fixedCode: {
-          name: 'fixedCode', type: 'string', sql: events.fixedCode, unmappedCategory,
+          name: 'fixedCode', type: 'string', sql: events.fixedCode, unmappedValueDisplay,
           categories: { 'A   ': { label: 'Approved' }, A: { label: 'Short spelling' } }
         }
       }

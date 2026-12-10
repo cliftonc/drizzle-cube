@@ -790,7 +790,7 @@ prEventsCube = defineCube('PREvents', {
         merged: { label: 'Merged', color: '#0f766e' },
         closed: { label: 'Closed', color: '#64748b' }
       },
-      unmappedCategory: { color: '#946200' }
+      unmappedValueDisplay: { color: '#946200' }
     },
     employeeId: {
       name: 'employeeId',

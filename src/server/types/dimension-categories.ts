@@ -14,6 +14,9 @@ export type DimensionCategories = Readonly<Partial<Record<string, DimensionCateg
 export interface DimensionMeta {
   /** String dimension display settings keyed by exact stored value. Sparse maps are allowed. */
   categories?: DimensionCategories
-  /** Display settings for nonempty values without an exact entry in categories. */
-  unmappedCategory?: DimensionCategory
+  /**
+   * Label or color for nonempty values without an exact entry in categories.
+   * An exact entry wins in full. Values sharing a display label keep their own IDs.
+   */
+  unmappedValueDisplay?: DimensionCategory
 }

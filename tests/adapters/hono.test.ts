@@ -130,11 +130,11 @@ describe('Hono Adapter', () => {
         name: {
           ...cube.dimensions.name,
           categories: { [rawId]: { label, color: '#123456' }, invalid: { color: 'invalid' } },
-          unmappedCategory: { label, color: 'invalid' }
+          unmappedValueDisplay: { label, color: 'invalid' }
         },
-        defaultName: { ...cube.dimensions.name, name: 'defaultName', unmappedCategory: { label } },
-        legacyName: { ...cube.dimensions.name, name: 'legacyName', meta: { categories: ['internal'], unmappedCategory: { label: 'Private' } } },
-        hiddenName: { ...cube.dimensions.name, name: 'hiddenName', shown: false, categories: { [rawId]: { label: 'Hidden' } }, unmappedCategory: { label: 'Private' } }
+        defaultName: { ...cube.dimensions.name, name: 'defaultName', unmappedValueDisplay: { label } },
+        legacyName: { ...cube.dimensions.name, name: 'legacyName', meta: { categories: ['internal'], unmappedValueDisplay: { label: 'Private' } } },
+        hiddenName: { ...cube.dimensions.name, name: 'hiddenName', shown: false, categories: { [rawId]: { label: 'Hidden' } }, unmappedValueDisplay: { label: 'Private' } }
       }
     })
     semanticLayer.registerCubeSet('a', [withCategories('Label A')])
@@ -147,12 +147,12 @@ describe('Hono Adapter', () => {
     try {
       for (const [set, label] of [['a', 'Label A'], ['b', 'Label B']]) {
         const headers = { 'x-test-set': set }
-        const expected = { categories: { [rawId]: { label, color: '#123456' } }, unmappedCategory: { label } }
+        const expected = { categories: { [rawId]: { label, color: '#123456' } }, unmappedValueDisplay: { label } }
         const meta = await categoryApp.request('/cubejs-api/v1/meta', { headers })
         expect(meta.status).toBe(200)
         const catalog: { cubes: CubeMetadata[] } = JSON.parse(await meta.text())
         expect(catalog.cubes[0].dimensions).toContainEqual(expect.objectContaining({ name: member, meta: expected }))
-        expect(catalog.cubes[0].dimensions).toContainEqual(expect.objectContaining({ name: defaultOnly, meta: { unmappedCategory: { label } } }))
+        expect(catalog.cubes[0].dimensions).toContainEqual(expect.objectContaining({ name: defaultOnly, meta: { unmappedValueDisplay: { label } } }))
         expect(catalog.cubes[0].dimensions.find(dimension => dimension.name === legacy)?.meta).toBeUndefined()
         expect(catalog.cubes[0].dimensions).not.toContainEqual(expect.objectContaining({ name: hidden }))
 
@@ -183,7 +183,7 @@ describe('Hono Adapter', () => {
           expect(cacheEvents[0]).toBe(index === 0 ? 'miss' : 'hit')
           expect(data).toEqual([{ [member]: rawId, [legacy]: rawId, [hidden]: rawId, [defaultOnly]: rawId }])
           expect(annotation.dimensions[member].meta).toEqual(expected)
-          expect(annotation.dimensions[defaultOnly].meta).toEqual({ unmappedCategory: { label } })
+          expect(annotation.dimensions[defaultOnly].meta).toEqual({ unmappedValueDisplay: { label } })
           expect(annotation.dimensions[legacy].meta).toBeUndefined()
           expect(annotation.dimensions[hidden].meta).toBeUndefined()
         }
