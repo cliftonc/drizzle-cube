@@ -21,6 +21,7 @@ import { sendGeminiMessage, extractTextFromResponse } from '../components/AIAssi
 import { generateId, generateMetricLabel } from '../components/AnalysisBuilder/utils/index.js'
 import { shouldAutoSwitchChartType, getSmartChartDefaults } from '../shared/chartDefaults.js'
 import { addFieldsToDropZone } from '../shared/chartConfigBuilders.js'
+import { chartPluginRegistry } from '../charts/chartPlugin.js'
 import type { CubeQuery, ChartType, ChartAxisConfig, ChartDisplayConfig } from '../types.js'
 import type { AIState } from '../components/AnalysisBuilder/types.js'
 import type { ServerFunnelQuery } from '../types/funnel.js'
@@ -129,6 +130,10 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
     })
 
     if (currentKey === prevMetricsBreakdownsRef.current) return
+    // A plugin chart can need the metadata to accept the card, so it decides
+    // once the metadata loads. The effect runs again then, as the key is not
+    // stored yet.
+    if (metadataPending && chartPluginRegistry.isCustom(chartType)) return
     prevMetricsBreakdownsRef.current = currentKey
     const fields = [
       ...combinedBreakdowns.map((b) => b.field),

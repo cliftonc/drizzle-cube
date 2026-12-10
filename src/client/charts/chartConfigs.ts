@@ -198,7 +198,8 @@ export interface ChartAvailabilityContext {
    * `buildChartConfig` as `previousChartType`. The analysis builder sets it in
    * every check: the chart picker and the auto-switch. When it is the chart's
    * own type, the check asks whether the card can keep the chart, and
-   * unavailable lets the auto-switch move the card to another chart.
+   * unavailable lets the auto-switch move the card to another chart. The
+   * auto-switch waits for the metadata before it checks a custom chart.
    */
   chartType?: ChartType
   /** The chart config of the card. Set with `chartType`. */

@@ -1363,6 +1363,61 @@ describe('useAnalysisBuilder', () => {
       expect(onChartTypeDeselected).not.toHaveBeenCalled()
     })
 
+    it('keeps a saved card on a chart that is unavailable while the cube metadata loads', async () => {
+      mockMetadataPending()
+      const isAvailable = vi.fn<NonNullable<ChartTypeConfig['isAvailable']>>(({ metadataPending }) =>
+        metadataPending ? { available: false, reason: 'Wait for the fields to load' } : { available: true }
+      )
+      const onChartTypeSelected = vi.fn((): ChartDisplayConfig | undefined => ({ hideHeader: false }))
+      const onChartTypeDeselected = vi.fn((displayConfig: ChartDisplayConfig): ChartDisplayConfig => displayConfig)
+      registerChart('lateTable', { isAvailable, onChartTypeSelected, onChartTypeDeselected })
+      const savedChart = {
+        chartType: 'lateTable',
+        chartConfig: tableChartConfig,
+        displayConfig: { hideHeader: true },
+      }
+
+      const { result, rerender } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper({
+          initialQuery: { measures: ['Employees.count'], dimensions: ['Employees.department'] },
+          initialChartConfig: savedChart,
+        }),
+      })
+
+      await waitFor(() => {
+        expect(mockCubeApi.load).toHaveBeenCalled()
+      })
+      expect(result.current.chartType).toBe('lateTable')
+      expect(result.current.chartConfig).toEqual(tableChartConfig)
+
+      if (cubeMetaImplementation) cubeMetaMock.mockImplementation(cubeMetaImplementation)
+      rerender()
+
+      await waitFor(() => {
+        expect(isAvailable).toHaveBeenLastCalledWith(expect.objectContaining({ metadataPending: false }))
+      })
+      expect(result.current.chartType).toBe('lateTable')
+      expect(result.current.chartConfig).toEqual(tableChartConfig)
+      expect(result.current.displayConfig).toEqual({ hideHeader: true })
+      expect(onChartTypeSelected).not.toHaveBeenCalled()
+      expect(onChartTypeDeselected).not.toHaveBeenCalled()
+    })
+
+    it('switches a built-in chart while the cube metadata loads', async () => {
+      mockMetadataPending()
+      const { result } = renderHook(() => useAnalysisBuilder(), {
+        wrapper: createWrapper(),
+      })
+
+      act(() => {
+        result.current.actions.addBreakdown('Employees.department', false)
+      })
+
+      await waitFor(() => {
+        expect(result.current.chartType).toBe('table')
+      })
+    })
+
     it('saves the axes of an AI response with the switch to its chart type', async () => {
       const aiChartConfig = { xAxis: ['Employees.count', 'Employees.department'] }
       const onChartTypeSelected = vi.fn(
