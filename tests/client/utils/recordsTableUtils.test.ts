@@ -149,6 +149,11 @@ describe('renderCellValue', () => {
     expect(renderCellValue('Ada', { kind: 'link', linkTemplate: '/employees/{Employees.id}' }))
       .toEqual({ kind: 'text', text: 'Ada' })
   })
+
+  it('renders a plain number as written, with no grouping', () => {
+    // A card moved from a chart that lists Plain keeps its { kind: 'plain' } entry.
+    expect(renderCellValue(1234, { kind: 'plain' })).toEqual({ kind: 'text', text: '1234' })
+  })
 })
 
 describe('sortRows', () => {
