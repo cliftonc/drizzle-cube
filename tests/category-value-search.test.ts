@@ -20,10 +20,11 @@ it.skipIf(getTestDatabaseType() !== 'sqlite')('pages only selectable SQLite IDs 
     client.exec('CREATE TABLE events (code, tenant INTEGER)')
     const insert = client.prepare('INSERT INTO events VALUES (?, ?)')
     for (let i = 0; i < 25; i++) insert.run(`A${i}\0Z`, 1)
-    for (const value of [null, '', 7, '7', 'Z']) insert.run(value, 1)
+    // better-sqlite3 binds bigint as INTEGER and number as REAL on this no-affinity column.
+    for (const value of [null, '', 7n, '7', 8, 'Z']) insert.run(value, 1)
     insert.run('Z-private', 2)
     const events = sqliteTable('events', { code: text('code'), tenant: sqliteInteger('tenant') })
-    const display = { categories: { '7': { label: 'Seven' } }, unmappedCategory: { label: 'Other' } }
+    const display = { categories: { '7': { label: 'Seven' }, '8': { label: 'Eight' } }, unmappedCategory: { label: 'Other' } }
     const compiler = new SemanticLayerCompiler({ drizzle: drizzleSQLite(client), engineType: 'sqlite' })
     compiler.registerCube(defineCube('Events', {
       sql: ({ securityContext }) => ({ from: events, where: eq(events.tenant, Number(securityContext.tenant)) }),
@@ -36,10 +37,11 @@ it.skipIf(getTestDatabaseType() !== 'sqlite')('pages only selectable SQLite IDs 
       const { data } = await compiler.execute(wire, { tenant: 1 })
       return data.map(row => row['Events.code'])
     }
-    expect(await lookup('')).toEqual([7, '7', 'Z'])
+    expect(await lookup('')).toEqual([7, 8, '7', 'Z'])
     expect(await lookup('Other')).toEqual(['Z'])
     expect(await lookup('Z')).toEqual(['Z'])
     expect(await lookup('Seven')).toEqual([7, '7'])
+    expect(await lookup('Eight')).toEqual([8])
   } finally {
     client.close()
   }

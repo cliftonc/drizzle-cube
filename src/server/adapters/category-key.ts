@@ -14,7 +14,9 @@ export function categoryKeyExpression(field: AnyColumn | SQL, engine: Engine, op
     case 'postgres':
       return exact ? sql`CAST(${field} AS TEXT) COLLATE "C"` : sql`CAST(${field} AS TEXT) COLLATE "default"`
     case 'sqlite':
-      return sql`CAST(${field} AS TEXT) COLLATE BINARY`
+      // SQLite spells integral REALs as "7.0", although the driver returns the number 7.
+      return sql`CAST(CASE WHEN typeof(${field}) = 'real' AND ${field} = CAST(${field} AS INTEGER)
+        THEN CAST(${field} AS INTEGER) ELSE ${field} END AS TEXT) COLLATE BINARY`
     case 'duckdb':
       return sql`CAST(${field} AS VARCHAR) COLLATE "binary"`
     default:
