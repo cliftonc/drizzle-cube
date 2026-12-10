@@ -7,7 +7,7 @@ import { measureDependencies } from '../measure-classification.js'
 import { filterReadsOnly } from '../physical-plan/processors/joins-processor.js'
 import type { Cube, Measure, QueryContext, RelatedAggregates } from '../types/index.js'
 import type { OptimiserEngineType } from './optimiser.js'
-import { getNonNullablePrimaryKey } from './table-primary-key.js'
+import { getNonNullablePrimaryKey, isRecordKey } from './table-primary-key.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 import { multipliesRows } from './existence-joins.js'
@@ -184,6 +184,8 @@ export function mixedAggregateFallbackDiagnostic(
   // Even without a hasMany join, one computed group can contain several
   // parents. MAX of their subtotals would discard all but the largest.
   const groupDefinitions = plan.dimensions.map(({ cube, localName }) => cube.cube.dimensions[localName])
+  const correlatedGroup = [...groupDefinitions, ...plan.timeDimensions.map(({ cube, localName }) =>
+    cube.cube.dimensions[localName])].some(dim => dim?.correlatesOn)
   const computedGroup = groupDefinitions.some(dim => dim && (dim.correlatesOn || !is(dim.sql, Column)))
   if (!retainsMultiplyingJoin && !computedGroup) return
 
@@ -191,7 +193,18 @@ export function mixedAggregateFallbackDiagnostic(
   const parentJoins = new Map(source.joins.filter(join => join.relationship === 'belongsTo').map(join => [join.target.name, join]))
   if (!parentJoins.size) return
 
-  const filteredMembers = new Set(flattenFilters(plan.filters).map(({ member }) => member))
+  const filteredMembers = new Set(flattenFilters(plan.filters).map(({ member }) => member).filter(member => {
+    const [cube, field] = member.split('.')
+    return cubes.get(cube)?.measures[field] !== undefined
+  }))
+  // The keys CTE aggregates regular measures after the joins. A child can
+  // contribute once there only when every join matches at most one parent.
+  const canCombineByKey = computedGroup && legacyKeys && !correlatedGroup && !filteredMembers.size &&
+    !resolveCubeBase(source.primaryCube.cube, context).joins?.length && source.joins.every(join =>
+      join.relationship === 'belongsTo' && !join.junctionTable && join.joinType !== 'right' && join.joinType !== 'full' &&
+      join.joinDef.on.every(edge => !edge.as) &&
+      groupFixesParent(join, undefined, new Set(join.joinDef.on.map(({ source }) => source)), context, engine))
+  const selectedOwners = new Set(plan.measures.map(({ cube }) => cube.name))
   const requestedMembers = new Set([...plan.measures.map(({ name }) => name), ...filteredMembers])
   const groupedColumns = new Set(groupDefinitions.flatMap(dim =>
     [dim?.sql, dim?.correlatesOn].filter((column): column is Column => is(column, Column))))
@@ -219,7 +232,9 @@ export function mixedAggregateFallbackDiagnostic(
         // is re-summed instead. AVG of one parent's repeated value is safe.
         const safeHaving = (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
           (measure.type === 'countDistinct' && !subtotal?.measures.includes(dependency))
-        if ((filteredMembers.has(member) && !safeHaving) || (subtotal && !oneParent)) {
+        const deduplicatesOwner = canCombineByKey && plannedSource.joinOn.every(({ alias }) => alias?.startsWith(`${owner}.`)) &&
+          keysCombineOwnerMeasures(plannedSource.joinOn.map(({ column }) => column), parentJoin, plan, context, engine)
+        if ((filteredMembers.has(member) && !safeHaving) || (subtotal && !oneParent && !deduplicatesOwner)) {
           unsafeComputed.add(member)
         }
       }
@@ -236,7 +251,7 @@ export function mixedAggregateFallbackDiagnostic(
     if (readsRelated) related.push(member)
   }
   // The computed-group check follows the two-owner contract of planRelatedAggregates.
-  const members = new Set(owners.size === 2 ? unsafeComputed : [])
+  const members = new Set(selectedOwners.size === 2 || owners.size === 2 ? unsafeComputed : [])
   if (retainsMultiplyingJoin && multiplied.length && related.length) {
     for (const member of [...multiplied, ...related]) members.add(member)
   }
@@ -246,5 +261,28 @@ export function mixedAggregateFallbackDiagnostic(
     key: 'server.errors.mixedAggregateGrain',
     params: { members: affected.join(', ') },
     members: affected
+  }
+}
+
+function keysCombineOwnerMeasures(
+  keys: readonly Column[], parent: JoinRef, plan: QueryNode, context: QueryContext, engine?: OptimiserEngineType
+): boolean {
+  const { from, joins } = resolveCubeBase(parent.target.cube, context)
+  if (!is(from, Table) || joins?.length || !isRecordKey(from, keys, engine)) return false
+  return plan.measures.every(({ cube, localName }) => {
+    const measure = cube.cube.measures[localName]
+    if (!measure || measure.rollingWindow) return false
+    if (measure.type === 'avg') {
+      return cube.name === parent.target.name && Boolean(recordAverageArgument(measure, from))
+    }
+    return measure.type === 'sum' || measure.type === 'count' || measure.type === 'min' || measure.type === 'max'
+  })
+}
+
+export function recordAverageArgument(measure: Measure, table: Table): Column | undefined {
+  const value = measure.sql
+  if (measure.type === 'avg' && !measure.filters?.length && is(value, Column) && value.table === table &&
+    (integral(value) || /^(?:real|double(?: precision)?|float(?:4|8)?|numeric|decimal)(?:\(|$)/i.test(value.getSQLType()))) {
+    return value
   }
 }
