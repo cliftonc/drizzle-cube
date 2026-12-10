@@ -4,6 +4,7 @@
  */
 
 import type { SQL, AnyColumn, Table, Subquery, View } from 'drizzle-orm'
+import type { DimensionCategories } from './dimension-categories.js'
 import type {
   SecurityContext,
   DrizzleDatabase,
@@ -223,6 +224,9 @@ export interface Dimension {
 
   /** Additional metadata */
   meta?: Record<string, any>
+
+  /** Display defaults for a string dimension, keyed by stored value. */
+  categories?: DimensionCategories
 
   /**
    * Supported granularities for time dimensions

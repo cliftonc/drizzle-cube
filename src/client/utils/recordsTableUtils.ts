@@ -7,6 +7,7 @@
 
 import type { ColumnFormatConfig, ColumnFormatKind } from '../types.js'
 import { formatAxisValue, formatTimeValue } from './chartUtils.js'
+import { getCategory, type CategoryEntries } from './dimensionCategories.js'
 
 /** Fallback when an author has not sized a column. */
 export const DEFAULT_COLUMN_WIDTH = 160
@@ -115,7 +116,7 @@ export function moveColumn(columns: string[], from: string, to: string): string[
  */
 export type RenderedCell =
   | { kind: 'text'; text: string }
-  | { kind: 'badge'; text: string; colorIndex?: number }
+  | { kind: 'badge'; text: string; colorIndex?: number; color?: string }
   | { kind: 'progress'; text: string; fraction: number; style: 'bar' | 'circle'; colorIndex?: number }
 
 const EMPTY: RenderedCell = { kind: 'text', text: '' }
@@ -125,26 +126,31 @@ const EMPTY: RenderedCell = { kind: 'text', text: '' }
  *
  * Every kind degrades to text rather than erroring: a non-numeric value under
  * `number`/`progress` renders as-is (EAV columns legitimately contain 'n/a'),
- * and a badge value with no colour mapping renders neutral rather than being
- * given a guessed colour. A `link` cell renders as text too: its URL needs the
+ * and badges without a colour render neutral. A `link` cell's URL needs the
  * whole row, so the table adds the link around it.
  */
 export function renderCellValue(
   value: unknown,
-  format: ColumnFormatConfig | undefined
+  format: ColumnFormatConfig | undefined,
+  paletteColors?: readonly string[],
+  categories?: CategoryEntries
 ): RenderedCell {
+  if (format?.kind === 'badge') return renderBadge(value, format, paletteColors, categories)
   if (isEmpty(value)) return EMPTY
   const render = RENDERERS[format?.kind ?? 'text'] ?? renderText
-  return render(value, format)
+  return render(value, format, paletteColors)
 }
 
-type CellRenderer = (value: unknown, format: ColumnFormatConfig | undefined) => RenderedCell
+type CellRenderer = (
+  value: unknown,
+  format: ColumnFormatConfig | undefined,
+  paletteColors?: readonly string[]
+) => RenderedCell
 
-const RENDERERS: Record<ColumnFormatKind, CellRenderer> = {
+const RENDERERS: Record<Exclude<ColumnFormatKind, 'badge'>, CellRenderer> = {
   text: renderText,
   number: renderNumber,
   date: renderDate,
-  badge: renderBadge,
   progress: renderProgress,
   link: renderText
 }
@@ -163,23 +169,24 @@ function renderDate(value: unknown, format: ColumnFormatConfig | undefined): Ren
   return { kind: 'text', text: formatTimeValue(value, format?.dateGranularity) }
 }
 
-/**
- * Colour mappings that are actually usable.
- *
- * A `columnFormats` entry can arrive from an agent tool call or a hand-edited
- * portlet, where `badgeColors` may not be the array of `{ value, colorIndex }`
- * the type promises — an object map and colour names instead of palette indices
- * are the common shapes. Anything unusable is discarded so the badge renders
- * neutral, which is what an unmapped value does anyway.
- */
-function usableBadgeColors(format: ColumnFormatConfig | undefined): ColumnFormatConfig['badgeColors'] {
-  if (!Array.isArray(format?.badgeColors)) return []
-  return format.badgeColors.filter(entry => entry && typeof entry.colorIndex === 'number')
-}
-
-function renderBadge(value: unknown, format: ColumnFormatConfig | undefined): RenderedCell {
+function renderBadge(
+  value: unknown,
+  format: ColumnFormatConfig | undefined,
+  paletteColors?: readonly string[],
+  categories?: CategoryEntries
+): RenderedCell {
+  const category = getCategory(categories, value, paletteColors)
+  if (isEmpty(value) && !category) return EMPTY
   const text = stringify(value)
-  return { kind: 'badge', text, colorIndex: usableBadgeColors(format)?.find(e => e.value === text)?.colorIndex }
+  const entries = format?.badgeColors
+  const colorIndex = Array.isArray(entries)
+    ? entries.find(entry =>
+      entry?.value === text &&
+      typeof entry.colorIndex === 'number' &&
+      (paletteColors === undefined || paletteColors[entry.colorIndex])
+    )?.colorIndex
+    : undefined
+  return { kind: 'badge', text: category?.label ?? text, colorIndex, ...(category?.color && { color: category.color }) }
 }
 
 const PROGRESS_NUMBER_FORMAT = { unit: 'number', abbreviate: false, decimals: 0 } as const

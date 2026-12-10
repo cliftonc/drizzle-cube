@@ -3,6 +3,7 @@
  */
 
 import type { ReactNode } from 'react'
+import type { DimensionMeta } from '../server/types/dimension-categories.js'
 import type { ColorPalette } from './utils/colorPalettes.js'
 import type { FunnelBindingKey } from './types/funnel.js'
 import type { FlowChartData } from './types/flow.js'
@@ -27,6 +28,7 @@ export interface CubeMetaDimension {
   title: string
   shortTitle: string
   type: string
+  meta?: DimensionMeta
   /** Supported granularities for time dimensions (for time-based drill-down) */
   granularities?: TimeGranularity[]
   /** The cube time dimension's gap-filling default, when it declares one */
@@ -182,8 +184,8 @@ export interface ColumnFormatConfig {
   /** Granularity for `kind: 'date'`. */
   dateGranularity?: TimeGranularity
   /**
-   * Value → palette colour index for `kind: 'badge'`. Values with no mapping
-   * render neutral rather than being assigned a guessed colour.
+   * Raw value → palette colour index override for `kind: 'badge'`. Badges
+   * otherwise use the dimension's category colour or the neutral style.
    */
   badgeColors?: Array<{ value: string; colorIndex: number }>
   /** Bounds for `kind: 'progress'` (default 0-100). Values are clamped. */

@@ -5,7 +5,9 @@
 
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { useCubeLoadQuery } from './queries/useCubeLoadQuery.js'
-import type { CubeQuery } from '../types.js'
+import { getCategory, normalizeCategoryLabel, type CategoryEntries } from '../utils/dimensionCategories.js'
+import { isDiscardedFilterValue } from '../../shared/filter-values.js'
+import type { CubeQuery, SimpleFilter } from '../types.js'
 
 interface UseFilterValuesResult {
   values: any[]
@@ -23,7 +25,8 @@ interface UseFilterValuesResult {
  */
 export function useFilterValues(
   fieldName: string | null,
-  enabled: boolean = true
+  enabled: boolean = true,
+  categories?: CategoryEntries
 ): UseFilterValuesResult {
   const [currentQuery, setCurrentQuery] = useState<CubeQuery | null>(null)
   const lastSearchTerm = useRef<string>('')
@@ -53,7 +56,7 @@ export function useFilterValues(
 
       data.forEach((row: any) => {
         const value = row[fieldName]
-        if (value !== null && value !== undefined && value !== '') {
+        if (!isDiscardedFilterValue(value)) {
           uniqueValues.add(value)
         }
       })
@@ -113,19 +116,30 @@ export function useFilterValues(
         order: { [fieldName]: 'asc' }
       }
 
-      if (searchTerm && searchTerm.trim()) {
-        query.filters = [{
+      const term = searchTerm.trim()
+      if (term) {
+        const rawMatch: SimpleFilter = {
           member: fieldName,
           operator: 'contains',
-          values: [searchTerm.trim()]
-        }]
+          values: [term]
+        }
+        const normalizedTerm = normalizeCategoryLabel(term).toLowerCase()
+        const labelMatches = Object.keys(categories ?? {}).filter(value => {
+          if (isDiscardedFilterValue(value)) return false
+          const label = getCategory(categories, value)?.label
+          return label !== undefined && normalizeCategoryLabel(label).toLowerCase().includes(normalizedTerm)
+        })
+        // Query the matching IDs so only values present in the caller's data are offered.
+        query.filters = labelMatches.length
+          ? [{ type: 'or', filters: [rawMatch, { member: fieldName, operator: 'equals', values: labelMatches }] }]
+          : [rawMatch]
       }
 
       setCurrentQuery(query)
     } catch (err) {
       console.error('Error creating search query:', err)
     }
-  }, [fieldName])
+  }, [fieldName, categories])
 
   return {
     values,

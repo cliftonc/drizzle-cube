@@ -61,7 +61,18 @@ vi.mock('../../../src/client/components/charts/TreeMapChart', () => ({ default: 
 vi.mock('../../../src/client/components/charts/KpiNumber', () => ({ default: createChartMock('kpi-number-chart') }))
 vi.mock('../../../src/client/components/charts/KpiDelta', () => ({ default: createChartMock('kpi-delta-chart') }))
 vi.mock('../../../src/client/components/charts/KpiText', () => ({ default: createChartMock('kpi-text-chart') }))
-vi.mock('../../../src/client/components/charts/DataTable', () => ({ default: createChartMock('data-table-chart') }))
+vi.mock('../../../src/client/components/charts/DataTable', async (importOriginal) => {
+  const { default: DataTable } = await importOriginal<typeof import('../../../src/client/components/charts/DataTable')>()
+  const ChartConfig = createChartMock('data-table-chart')
+  return {
+    default: (props: React.ComponentProps<typeof DataTable>) => (
+      <>
+        <ChartConfig {...props} />
+        <DataTable {...props} />
+      </>
+    )
+  }
+})
 vi.mock('../../../src/client/components/charts/RecordsTable', () => ({ default: createChartMock('records-table-chart') }))
 vi.mock('../../../src/client/components/charts/RadarChart', () => ({ default: createChartMock('radar-chart') }))
 vi.mock('../../../src/client/components/charts/RadialBarChart', () => ({ default: createChartMock('radial-bar-chart') }))
@@ -100,6 +111,42 @@ describe('McpApp chart switching', () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it('renders category defaults from the chart result without loading cube metadata', async () => {
+    const member = 'PREvents.eventType'
+    render(<McpApp />)
+
+    await act(async () => {
+      mockApp.ontoolinput?.({ arguments: { chart: { type: 'table' } } })
+      mockApp.ontoolresult?.({
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            data: [{ [member]: 'changes_requested' }, { [member]: 'reopened' }],
+            query: { dimensions: [member] },
+            annotation: {
+              dimensions: {
+                [member]: {
+                  title: 'Event Type',
+                  type: 'string',
+                  meta: {
+                    categories: {
+                      changes_requested: { label: 'Changes requested', color: { paletteIndex: 3, fallback: '#b45309' } }
+                    }
+                  }
+                }
+              }
+            }
+          })
+        }]
+      })
+    })
+
+    const cell = await screen.findByRole('cell', { name: 'Changes requested' })
+    expect(cell.querySelector('span')).toHaveStyle({ backgroundColor: '#b45309' })
+    expect(screen.getByRole('cell', { name: 'reopened' })).toBeInTheDocument()
+    expect(mockApp.callServerTool).not.toHaveBeenCalled()
   })
 
   it('recomputes a complete table config after a manual chart-type switch', async () => {
