@@ -37,3 +37,12 @@ export function getNonNullablePrimaryKey(table: Table, engine?: OptimiserEngineT
   const enforcesNotNull = engine === 'postgres' || engine === 'duckdb' || engine === 'mysql' || engine === 'singlestore'
   return enforcesNotNull || columns.every(column => column.notNull) ? columns : []
 }
+
+/** Does grouping by these bare columns identify one physical record? */
+export function isRecordKey(table: Table, columns: readonly unknown[], engine?: OptimiserEngineType): boolean {
+  const key = getNonNullablePrimaryKey(table, engine)
+  if (is(table, SQLiteTable) && (key.length !== 1 || !key[0].primary || key[0].getSQLType().toLowerCase() !== 'integer')) {
+    return false
+  }
+  return key.length > 0 && key.length === columns.length && key.every(column => columns.includes(column))
+}
