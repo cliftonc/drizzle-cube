@@ -1,4 +1,4 @@
-export type DimensionCategories = Readonly<Partial<Record<string, {
+export type DimensionCategory = {
   label?: string
   /** A six-digit hex color or a palette swatch with an optional hex fallback. */
   color?: string | {
@@ -7,9 +7,13 @@ export type DimensionCategories = Readonly<Partial<Record<string, {
     /** A six-digit hex color (#RRGGBB) used when the swatch is unavailable. */
     fallback?: string
   }
-}>>>
+}
+
+export type DimensionCategories = Readonly<Partial<Record<string, DimensionCategory>>>
 
 export interface DimensionMeta {
-  /** Display defaults keyed by stored category value. Sparse maps are allowed. */
+  /** String dimension display settings keyed by exact stored value. Sparse maps are allowed. */
   categories?: DimensionCategories
+  /** Display settings for nonempty values without an exact entry in categories. */
+  unmappedCategory?: DimensionCategory
 }

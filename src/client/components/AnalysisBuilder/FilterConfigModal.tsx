@@ -108,7 +108,7 @@ export default function FilterConfigModal({
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(filter.member, shouldShowComboBox, categories)
+  } = useFilterValues(filter.member, shouldShowComboBox, categories?.categories, categories?.unmappedCategory)
 
   // Calculate modal position relative to anchor element
   useEffect(() => {

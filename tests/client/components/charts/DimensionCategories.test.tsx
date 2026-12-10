@@ -12,6 +12,8 @@ import PortletFilterConfigModal from '../../../../src/client/components/PortletF
 import DashboardFilterPanel from '../../../../src/client/components/DashboardFilterPanel.js'
 import FilterChip from '../../../../src/client/components/DashboardFilters/FilterChip.js'
 import { buildDrillQuery } from '../../../../src/client/utils/drillQueryBuilder.js'
+import { getDimensionCategories } from '../../../../src/client/utils/dimensionCategories.js'
+import type { DimensionMeta } from '../../../../src/server/types/dimension-categories.js'
 import type { ChartDataPointClickEvent } from '../../../../src/client/types/drill.js'
 import type { SimpleFilter } from '../../../../src/client/types.js'
 import { server } from '../../../client-setup/msw-server.js'
@@ -69,8 +71,71 @@ const rows = [
   { [member]: null, [measure]: 1 }
 ]
 
+function withCategories(meta: DimensionMeta) {
+  const cube = metadata.cubes[0]
+  return { cubes: [{ ...cube, dimensions: [{ ...cube.dimensions[0], meta }, cube.dimensions[1]] }] }
+}
+
 describe('PREvents.eventType categories', () => {
   afterEach(() => vi.restoreAllMocks())
+
+  it('reads one stable presentation from cube metadata or query annotations', () => {
+    const current = { unmappedCategory: { label: 'Other' } }
+    const annotated = { categories: { old: { label: 'Old' } } }
+    const annotations = { [member]: { type: 'string', meta: annotated } }
+    expect(getDimensionCategories(withCategories(current), member, annotations)).toBe(current)
+    expect(getDimensionCategories(null, member, annotations)).toBe(annotated)
+    expect(getDimensionCategories(null, member, { [member]: { type: 'number', meta: current } })).toBeUndefined()
+  })
+
+  it('keeps exact entries, missing cells and separately drillable slices with the same default label and color', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...window.matchMedia('(prefers-reduced-motion: reduce)'), matches: true })
+    const schema = withCategories({
+      categories: {
+        '*': { label: 'Star' },
+        unmappedCategory: { color: '#0369a1' },
+        '': { label: 'Empty ID' }
+      },
+      unmappedCategory: { label: 'Other', color: { paletteIndex: 1 } }
+    })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)))
+    const data = ['*', 'unmappedCategory', 1200, 1800n, '', null].map(id => ({ [member]: id, [measure]: 1 }))
+    const query = { dimensions: [member], measures: [measure] }
+    const onClick = vi.fn()
+    renderWithProviders(<>
+      <DataTable data={data} queryObject={query} colorPalette={palette} />
+      <PieChart data={data} queryObject={query} colorPalette={palette} chartConfig={{ xAxis: [member], yAxis: [measure] }}
+        drillEnabled onDataPointClick={onClick} />
+    </>)
+
+    const star = await screen.findByRole('cell', { name: 'Star' })
+    expect(star.querySelector('[aria-hidden]')).toBeNull()
+    expect(screen.getByRole('cell', { name: 'unmappedCategory' }).querySelector('[aria-hidden]'))
+      .toHaveStyle({ backgroundColor: '#0369a1' })
+    expect(screen.getByRole('cell', { name: 'Empty ID' }).querySelector('[aria-hidden]')).toBeNull()
+    expect(screen.getByRole('cell', { name: '' })).toBeEmptyDOMElement()
+    const defaultCells = screen.getAllByRole('cell', { name: 'Other' })
+    expect(defaultCells).toHaveLength(2)
+    for (const cell of defaultCells) expect(cell.querySelector('[aria-hidden]')).toHaveStyle({ backgroundColor: paletteColor })
+
+    const pie = screen.getByTestId('pie')
+    const defaultLegends = await within(pie).findAllByText('Other')
+    expect(defaultLegends).toHaveLength(2)
+    expect(within(pie).getByText('Unknown')).toBeInTheDocument()
+    const slices = () => pie.querySelectorAll(`.recharts-pie-sector path[fill="${paletteColor}"]`)
+    await user.hover(defaultLegends[1])
+    await waitFor(() => {
+      expect(slices()).toHaveLength(2)
+      expect(slices()[0]).toHaveAttribute('fill-opacity', '0.3')
+      expect(slices()[1]).toHaveAttribute('fill-opacity', '1')
+    })
+    await user.unhover(defaultLegends[1])
+    await waitFor(() => expect(slices()[0]).toHaveAttribute('fill-opacity', '1'))
+    await user.click(slices()[0])
+    await user.click(slices()[1])
+    expect(onClick.mock.calls.map(([event]) => event.xValue)).toEqual([1200, 1800n])
+  })
 
   it.each([
     { name: 'uses the hex fallback without a palette', colorPalette: undefined, expectedColor: color },
@@ -235,7 +300,9 @@ describe('PREvents.eventType categories', () => {
     const user = userEvent.setup()
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
-    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({ cubes: [] })))
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(withCategories({
+      unmappedCategory: { label: 'Other', color }
+    }))))
     const onClick = vi.fn()
     renderWithProviders(<PieChart
       data={[{ [member]: '', [measure]: 1 }]}
@@ -293,13 +360,16 @@ describe('PREvents.eventType categories', () => {
   })
 
   it.each([
-    { operator: 'equals', text: label },
-    { operator: 'contains', text: rawId }
-  ] satisfies { operator: SimpleFilter['operator']; text: string }[])(
-    'renders $operator consistently in the collapsed and portlet filter previews', ({ operator, text }) => {
-    const filter = { ...equalityFilter, operator }
+    { operator: 'equals', value: rawId, text: label },
+    { operator: 'equals', value: 'future', text: 'Other (future)' },
+    { operator: 'contains', value: 'future', text: 'future' }
+  ] satisfies { operator: SimpleFilter['operator']; value: string; text: string }[])(
+    'renders $operator $value consistently in standalone filter chips and previews', ({ operator, value, text }) => {
+    const schema = withCategories({ categories: { [rawId]: { label } }, unmappedCategory: { label: 'Other' } })
+    const filter = { ...equalityFilter, operator, values: [value] }
     renderWithProviders(<>
-      <AnalysisFilterItem filter={filter} schema={metadata} onRemove={vi.fn()} onUpdate={vi.fn()} />
+      <FilterChip filter={{ id: 'events', label: 'Events', filter }} schema={schema} isEditMode={false} onChange={vi.fn()} />
+      <AnalysisFilterItem filter={filter} schema={schema} onRemove={vi.fn()} onUpdate={vi.fn()} />
       <PortletFilterConfigModal
         isOpen
         onClose={vi.fn()}
@@ -307,20 +377,25 @@ describe('PREvents.eventType categories', () => {
         currentMapping={[]}
         onSave={vi.fn()}
         portletTitle="PR Events"
-        schema={metadata}
+        schema={schema}
       />
     </>)
 
     expect(screen.getByTitle(`Event Type ${operator} ${text}`)).toHaveTextContent(text)
     expect(screen.getByText(`${member} ${operator} ${text}`)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Events/ })).toHaveTextContent(text)
   })
 
   it('defaults records-table badges to the cube and keeps raw-value color overrides', async () => {
     const user = userEvent.setup()
-    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)))
+    const schema = withCategories({
+      ...metadata.cubes[0].dimensions[0].meta,
+      unmappedCategory: { color: { paletteIndex: 1, fallback: color } }
+    })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)))
     const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
     const props = {
-      data: rows,
+      data: [...rows, { [member]: 1200, [measure]: 1 }],
       chartConfig: { columns: [member] },
       colorPalette: palette,
       drillEnabled: true,
@@ -334,7 +409,8 @@ describe('PREvents.eventType categories', () => {
     expect(badge).toHaveStyle({ color: paletteColor })
     expect(screen.getByText('Reviewed')).toHaveStyle({ color: '#0369a1' })
     expect(screen.getByText('Changes requested (missing ID)')).toHaveStyle({ color: '#6b7280' })
-    expect(screen.getByText('future_event')).toBeInTheDocument()
+    expect(screen.getByText('future_event')).toHaveStyle({ color: paletteColor })
+    expect(screen.getByText('1200')).toHaveStyle({ color: paletteColor })
     await user.click(badge)
     expect(onClick).toHaveBeenCalledWith(expect.objectContaining({ xValue: rawId }))
 
@@ -343,11 +419,12 @@ describe('PREvents.eventType categories', () => {
         {...props}
         displayConfig={{ columnFormats: { [member]: {
           kind: 'badge',
-          badgeColors: [{ value: rawId, colorIndex: 4 }, { value: rawId, colorIndex: 0 }]
+          badgeColors: [{ value: rawId, colorIndex: 4 }, { value: rawId, colorIndex: 0 }, { value: '1200', colorIndex: 0 }]
         } } }}
       />
     )
     expect(screen.getByText(label)).toHaveStyle({ color: palette.colors[0] })
+    expect(screen.getByText('1200')).toHaveStyle({ color: palette.colors[0] })
 
     rerender(
       <RecordsTable
@@ -357,6 +434,7 @@ describe('PREvents.eventType categories', () => {
       />
     )
     expect(screen.getByText(label)).toHaveStyle({ color })
+    expect(screen.getByText('future_event')).toHaveStyle({ color })
   })
 
   it('searches by display label and saves an equality filter on the raw ID', async () => {
@@ -394,6 +472,35 @@ describe('PREvents.eventType categories', () => {
     expect(onSave).toHaveBeenCalledWith(equalityFilter)
   })
 
+  it('selects the stored number through the analysis picker when only a default is configured', async () => {
+    const user = userEvent.setup()
+    const schema = withCategories({ unmappedCategory: { label: 'Other' } })
+    const filters = [{ or: [
+      { member, operator: 'contains', values: ['Other'], compareAs: 'categoryKey' },
+      { member, operator: 'isNotEmpty', values: [], compareAs: 'categoryKey' }
+    ] }]
+    const queries: unknown[] = []
+    server.use(
+      http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)),
+      http.get('*/cubejs-api/v1/load', ({ request }) => {
+        const query = JSON.parse(new URL(request.url).searchParams.get('query') ?? '{}')
+        queries.push(query)
+        return HttpResponse.json({ data: query.filters ? [{ [member]: 1200 }] : [] })
+      })
+    )
+    const onSave = vi.fn()
+    renderWithProviders(<FilterConfigModal filter={{ member, operator: 'equals', values: [] }}
+      schema={schema} onSave={onSave} onCancel={() => {}} />)
+
+    await user.click(screen.getByRole('button', { name: 'Select value...' }))
+    await user.type(screen.getByRole('textbox'), 'Other')
+    await waitFor(() => expect(queries).toContainEqual(expect.objectContaining({ filters, limit: 25 })))
+    await user.click(await screen.findByRole('button', { name: 'Other (1200)' }))
+    expect(screen.getByTitle('Other (1200)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledWith({ member, operator: 'equals', values: [1200] })
+  })
+
   it.each(['inline', 'setup'] as const)('searches and saves stored IDs in the dashboard %s picker', async (picker) => {
     const user = userEvent.setup()
     const onChange = vi.fn()
@@ -408,10 +515,12 @@ describe('PREvents.eventType categories', () => {
       'invalid\x00id': { label },
       [legacyId]: { label: 'Changes   requested ' },
       [rawId]: { label },
-      [otherId]: { label: otherLabel }
+      [otherId]: { label: otherLabel },
+      collision: { label: 'Other   (future_event)' },
+      suffixCollision: { label: 'Other (future_event) [2]' }
     }
     const dashboardSchema = { cubes: [{ ...metadata.cubes[0], dimensions: [
-      { ...metadata.cubes[0].dimensions[0], meta: { categories } }
+      { ...metadata.cubes[0].dimensions[0], meta: { categories, unmappedCategory: { label: 'Other' } } }
     ] }] }
     const initialFilter = { id: 'events', label: 'Event type', filter: { member, operator: 'equals' as const, values: [] } }
     const searchedQueries: unknown[] = []
@@ -433,11 +542,14 @@ describe('PREvents.eventType categories', () => {
     if (picker === 'inline') await user.click(screen.getByRole('button', { name: 'Event type' }))
     else await user.click(screen.getAllByRole('button', { name: 'Edit filter' })[0])
     await user.click(screen.getByRole('button', { name: 'Select value...' }))
-    expect(await screen.findByRole('button', { name: 'future_event' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Other (future_event) [3]' })).toBeInTheDocument()
     await user.type(screen.getByPlaceholderText(/search/i), label)
     await waitFor(() => expect(searchedQueries).toContainEqual({ query: expect.objectContaining({
       limit: 25,
-      filters: [{ or: [labelSearch.or[0], { ...equalityFilter, values: [...categoryIds, legacyId, rawId, otherId] }] }]
+      filters: [{ or: [
+        { ...labelSearch.or[0], compareAs: 'categoryKey' },
+        { ...equalityFilter, values: [...categoryIds, legacyId, rawId, otherId], compareAs: 'categoryKey' }
+      ] }]
     }) }))
     expect(await screen.findByRole('button', { name: otherLabel })).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: `${label} (${legacyId})` })).toBeInTheDocument()

@@ -31,7 +31,7 @@ import type {
   LogicalFilter,
   AnalysisConfigValidationResult
 } from '../types/index.js'
-import { resolveSqlExpression, resolveFilterFieldExpr, resolveCubeBase } from '../cube-utils.js'
+import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
 import { hasRetentionMode } from '../query-modes.js'
 import {
   combineWhere,
@@ -465,15 +465,7 @@ export class RetentionQueryBuilder {
     const dimension = filterCube.dimensions?.[dimName]
     if (!dimension) return null
 
-    const fieldExpr = resolveFilterFieldExpr(dimension, context)
-
-    return this.filterBuilder.buildFilterCondition(
-      fieldExpr,
-      simpleFilter.operator,
-      simpleFilter.values || [],
-      dimension,
-      simpleFilter.dateRange
-    )
+    return this.filterBuilder.buildDimensionFilter(dimension, context, simpleFilter)
   }
 
   /**

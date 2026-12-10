@@ -12,7 +12,7 @@ import { useState, useEffect, useCallback } from 'react'
 import type { SimpleFilter } from '../../types.js'
 import { useFilterValues } from '../../hooks/useFilterValues.js'
 import { useDebounce } from '../../hooks/useDebounce.js'
-import type { CategoryEntries } from '../../utils/dimensionCategories.js'
+import type { CategoryPresentation } from '../../utils/dimensionCategories.js'
 
 interface OperatorMetaLike {
   supportsMultipleValues?: boolean
@@ -20,7 +20,7 @@ interface OperatorMetaLike {
 
 interface UseFilterValueFetchParams {
   localFilter: SimpleFilter
-  categories?: CategoryEntries
+  categories?: CategoryPresentation
   setLocalFilter: (filter: SimpleFilter) => void
   operatorMeta: OperatorMetaLike | undefined
   shouldShowComboBox: boolean
@@ -48,7 +48,7 @@ export function useFilterValueFetch({
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(localFilter.member, shouldShowComboBox, categories)
+  } = useFilterValues(localFilter.member, shouldShowComboBox, categories?.categories, categories?.unmappedCategory)
 
   // Load values when dropdown opens
   useEffect(() => {

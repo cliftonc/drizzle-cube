@@ -35,7 +35,7 @@ export function getFilterKey(filter: Filter): string {
     ? `:dr:${JSON.stringify(fc.dateRange)}`
     : ''
 
-  return `${fc.member}:${fc.operator}:${valuesKey}${dateRangeKey}`
+  return `${fc.member}:${fc.operator}:${valuesKey}${dateRangeKey}${fc.compareAs === 'categoryKey' ? ':categoryKey' : ''}`
 }
 
 /**

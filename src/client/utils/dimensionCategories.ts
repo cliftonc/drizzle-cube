@@ -1,65 +1,81 @@
 import type { CubeMetaCube } from '../types.js'
 import { isDiscardedFilterValue } from '../../shared/filter-values.js'
 
-export type CategoryEntries = Readonly<Record<string, unknown>>
+export interface CategoryPresentation {
+  categories?: Readonly<Record<string, unknown>>
+  unmappedCategory?: unknown
+}
+
+function hasCategoryPresentation(meta: unknown): meta is CategoryPresentation {
+  return isRecord(meta) && (
+    isRecord(meta.categories) || (meta.categories === undefined && isRecord(meta.unmappedCategory))
+  )
+}
 
 export function getDimensionCategories(
   meta: { cubes: Array<Pick<CubeMetaCube, 'name' | 'dimensions'>> } | null | undefined,
   member: string,
   dimensionAnnotations?: unknown
-): CategoryEntries | undefined {
+): CategoryPresentation | undefined {
   const cube = meta?.cubes.find(cube => member.startsWith(`${cube.name}.`))
   const dimension = cube?.dimensions.find(dimension => dimension.name === member && dimension.type === 'string')
-  if (isRecord(dimension?.meta?.categories)) return dimension.meta.categories
+  if (hasCategoryPresentation(dimension?.meta)) return dimension.meta
 
   if (!isRecord(dimensionAnnotations) || !Object.hasOwn(dimensionAnnotations, member)) return
   const annotation = dimensionAnnotations[member]
-  if (!isRecord(annotation) || annotation.type !== 'string' || !isRecord(annotation.meta)) return
-  if (isRecord(annotation.meta.categories)) return annotation.meta.categories
+  if (isRecord(annotation) && annotation.type === 'string' && hasCategoryPresentation(annotation.meta)) {
+    return annotation.meta
+  }
 }
 
 /** Distinguish filter values that share a label while selections keep their stored IDs. */
-export function createCategoryLabeler(categories: CategoryEntries | undefined, values: readonly unknown[]) {
-  if (!categories) return String
+export function createCategoryLabeler(presentation: CategoryPresentation | undefined, values: readonly unknown[]) {
+  if (!presentation) return String
 
   const labelsById = new Map<string, string>()
   const labelCounts = new Map<string, number>()
-  for (const value of [...Object.keys(categories), ...values]) {
+  const defaultLabelIds = new Set<string>()
+  for (const value of [...Object.keys(presentation.categories ?? {}), ...values]) {
     const id = getCategoryKey(value)
     if (id === undefined || isDiscardedFilterValue(id) || labelsById.has(id)) continue
-    const label = normalizeCategoryLabel(getCategory(categories, id)?.label ?? id)
+    const category = getCategory(presentation, id)
+    const label = normalizeCategoryLabel(category?.label ?? id)
     labelsById.set(id, label)
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
+    if (category?.usesDefaultLabel) defaultLabelIds.add(id)
+    else labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
   }
 
   // Reserve the original labels so a disambiguated option cannot shadow another option.
   const usedLabels = new Set(labelCounts.keys())
   for (const [id, label] of labelsById) {
-    if (labelCounts.get(label) === 1) continue
-    const baseLabel = normalizeCategoryLabel(`${label} (${id})`)
+    if (!defaultLabelIds.has(id) && labelCounts.get(label) === 1) continue
+    const baseLabel = defaultLabelIds.has(id) ? `${label} (${id})` : normalizeCategoryLabel(`${label} (${id})`)
     let optionLabel = baseLabel
-    for (let suffix = 2; usedLabels.has(optionLabel); suffix++) {
+    for (let suffix = 2; usedLabels.has(normalizeCategoryLabel(optionLabel)); suffix++) {
       optionLabel = `${baseLabel} [${suffix}]`
     }
     labelsById.set(id, optionLabel)
-    usedLabels.add(optionLabel)
+    usedLabels.add(normalizeCategoryLabel(optionLabel))
   }
 
   return (value: unknown) => {
     const id = getCategoryKey(value)
-    return id === undefined ? String(value) : labelsById.get(id) ?? getCategory(categories, id)?.label ?? id
+    return id === undefined ? String(value) : labelsById.get(id) ?? getCategory(presentation, id)?.label ?? id
   }
 }
 
 export function getCategory(
-  categories: CategoryEntries | undefined,
+  presentation: CategoryPresentation | undefined,
   value: unknown,
   paletteColors?: readonly string[]
 ) {
   const id = getCategoryKey(value)
-  if (!categories || id === undefined || !Object.hasOwn(categories, id)) return
+  if (!presentation || id === undefined) return
 
-  const entry = categories[id]
+  const { categories, unmappedCategory } = presentation
+  const mapped = categories !== undefined && Object.hasOwn(categories, id)
+  if (!mapped && id === '') return
+  const entry = mapped ? categories[id] : unmappedCategory
   if (!isRecord(entry)) return
   let color = entry.color
   if (isRecord(color)) {
@@ -70,10 +86,16 @@ export function getCategory(
     color = isHexColor(swatch) ? swatch : fallback
   }
 
+  const label = getCategoryLabel(entry)
   return {
-    label: typeof entry.label === 'string' ? entry.label : undefined,
+    label: label ?? (mapped ? undefined : id),
+    usesDefaultLabel: !mapped && label !== undefined,
     color: isHexColor(color) ? color : undefined
   }
+}
+
+export function getCategoryLabel(entry: unknown): string | undefined {
+  if (isRecord(entry) && typeof entry.label === 'string') return entry.label
 }
 
 function getCategoryKey(value: unknown): string | undefined {

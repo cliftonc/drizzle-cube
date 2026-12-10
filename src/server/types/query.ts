@@ -129,6 +129,8 @@ export interface SemanticQuery {
 export type Filter = FilterCondition | LogicalFilter
 
 export interface FilterCondition {
+  /** Compare the text of a stored ID when looking up category display labels. */
+  compareAs?: 'categoryKey'
   member: string
   operator: FilterOperator
   values: any[]

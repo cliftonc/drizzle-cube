@@ -100,6 +100,7 @@ describe('Cache Integration', () => {
       if (typeof rawName !== 'string') throw new Error('Expected a stored employee name')
 
       const categories = { [rawName]: { label: 'Current label', color: '#2563eb' } }
+      const unmappedCategory = { color: '#946200' }
       const updated = new SemanticLayerCompiler({
         databaseExecutor,
         cache: { provider: cacheProvider, keyPrefix: 'test:' }
@@ -109,14 +110,14 @@ describe('Cache Integration', () => {
           ...cube,
           dimensions: {
             ...cube.dimensions,
-            name: { ...cube.dimensions.name, categories }
+            name: { ...cube.dimensions.name, categories, unmappedCategory }
           }
         } : cube)
       }
 
       const cached = await updated.execute(query, context)
       expect(cached.cache?.hit).toBe(true)
-      expect(cached.annotation.dimensions[member].meta?.categories).toEqual(categories)
+      expect(cached.annotation.dimensions[member].meta).toEqual({ categories, unmappedCategory })
       expect(cached.data).toEqual(original.data)
       expect(original.annotation.dimensions[member].meta).toBeUndefined()
     })

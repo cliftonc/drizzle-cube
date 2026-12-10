@@ -7,7 +7,7 @@ import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStat
 import { resolveChartAxisFields } from './chartAxisResolution.js'
 import { CHART_COLORS } from '../../utils/chartConstants.js'
 import { transformChartDataWithSeries, formatTimeValue, getFieldGranularity, formatAxisValue } from '../../utils/chartUtils.js'
-import { getDimensionCategories, getCategory, isHexColor, type CategoryEntries } from '../../utils/dimensionCategories.js'
+import { getDimensionCategories, getCategory, isHexColor, type CategoryPresentation } from '../../utils/dimensionCategories.js'
 import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
 import type { ChartProps, CubeQuery } from '../../types.js'
@@ -34,7 +34,7 @@ function buildPieData(
   queryObject: CubeQuery | undefined,
   getFieldLabel: (field: string) => string,
   { categories, paletteColors, unknownLabel }: {
-    categories?: CategoryEntries
+    categories?: CategoryPresentation
     paletteColors: readonly string[]
     unknownLabel: string
   }

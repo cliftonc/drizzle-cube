@@ -20,7 +20,7 @@ async function generatedCubes(name: string): Promise<Cube[]> {
 }
 
 describe('Ossie round trips (import → generated TypeScript → export)', () => {
-  it('restores PREvents.eventType categories as cube defaults and preserves custom metadata', async () => {
+  it('round-trips exact and unmapped categories separately from application metadata', async () => {
     const prEvents = pgTable('pr_events', {
       eventType: text('event_type'),
       organisationId: text('organisation_id').notNull()
@@ -28,10 +28,15 @@ describe('Ossie round trips (import → generated TypeScript → export)', () =>
     const categories = {
       created: { label: 'Created', color: '#2563eb' },
       changes_requested: { label: 'Changes requested', color: { paletteIndex: 3, fallback: '#b45309' } },
-      ['__proto__']: { label: 'Special event' }
+      ['__proto__']: { label: 'Special event' },
+      '*': { label: 'Star' },
+      unmappedCategory: { label: 'Literal ID' },
+      '': { label: 'Empty ID' }
     }
+    const unmappedCategory = { label: 'Other event', color: { paletteIndex: 5, fallback: '#946200' } }
     const hiddenCategories = { hidden: { label: 'Hidden event' } }
-    const meta = { categories: ['application tag'] }
+    const hiddenDefault = { color: '#876543' }
+    const meta = { categories: ['application tag'], unmappedCategory: ['application default'] }
     const cube = defineCube('PREvents', {
       sql: ({ securityContext }) => {
         const { organisationId } = securityContext
@@ -39,8 +44,11 @@ describe('Ossie round trips (import → generated TypeScript → export)', () =>
         return { from: prEvents, where: eq(prEvents.organisationId, organisationId) }
       },
       dimensions: {
-        eventType: { name: 'eventType', type: 'string', sql: prEvents.eventType, categories, meta },
-        hiddenEventType: { name: 'hiddenEventType', type: 'string', sql: prEvents.eventType, shown: false, categories: hiddenCategories }
+        eventType: { name: 'eventType', type: 'string', sql: prEvents.eventType, categories, unmappedCategory, meta },
+        hiddenEventType: {
+          name: 'hiddenEventType', type: 'string', sql: prEvents.eventType, shown: false,
+          categories: hiddenCategories, unmappedCategory: hiddenDefault
+        }
       },
       measures: {}
     })
@@ -48,7 +56,14 @@ describe('Ossie round trips (import → generated TypeScript → export)', () =>
     const { model } = exportOssieModel([cube], options)
     expect(schemaErrors(model)).toEqual([])
     const field = model.datasets[0].fields?.find(field => field.name === 'eventType')
-    expect(findExtension(field?.nonportable_extensions, DRIZZLE_CUBE_VENDOR)).toMatchObject({ categories, meta })
+    expect(findExtension(field?.nonportable_extensions, DRIZZLE_CUBE_VENDOR)).toMatchObject({ categories, unmappedCategory, meta })
+
+    const hiddenField = model.datasets[0].fields?.find(field => field.name === 'hiddenEventType')
+    const hiddenExtension = findExtension(hiddenField?.nonportable_extensions, DRIZZLE_CUBE_VENDOR)
+    expect(hiddenExtension?.unmappedCategory).toEqual(hiddenDefault)
+    // External documents can carry arbitrary values in the vendor extension.
+    if (!hiddenExtension) throw new Error('Missing hidden field extension')
+    hiddenExtension.unmappedCategory = { ...hiddenDefault, label: 12, extra: 'private' }
 
     const dir = await mkdtemp(join(process.cwd(), '.ossie-roundtrip-'))
     try {
@@ -59,14 +74,16 @@ describe('Ossie round trips (import → generated TypeScript → export)', () =>
         inputPath, outDir, dialect: 'postgres', security: { kind: 'none' }, dryRun: false, check: false, force: false
       })
       const [regenerated] = await loadCubes(join(outDir, 'index.ts'), undefined, undefined)
-      expect(regenerated.dimensions.eventType.categories).toEqual(categories)
-      expect(regenerated.dimensions.eventType.meta?.categories).toEqual(meta.categories)
+      expect(regenerated.dimensions.eventType).toMatchObject({ categories, unmappedCategory, meta })
       expect(regenerated.dimensions.hiddenEventType).toMatchObject({ shown: false, categories: hiddenCategories })
-      expect(buildDimensionMetadata(regenerated).find(field => field.name === 'PREvents.eventType')?.meta?.categories).toEqual(categories)
+      expect(regenerated.dimensions.hiddenEventType.unmappedCategory).toEqual(hiddenDefault)
+      const catalog = buildDimensionMetadata(regenerated)
+      expect(catalog.find(field => field.name === 'PREvents.eventType')?.meta).toEqual({ categories, unmappedCategory })
+      expect(catalog.find(field => field.name === 'PREvents.hiddenEventType')).toBeUndefined()
 
       const { model: reexported } = exportOssieModel([regenerated], options)
       const reexportedField = reexported.datasets[0].fields?.find(field => field.name === 'eventType')
-      expect(findExtension(reexportedField?.nonportable_extensions, DRIZZLE_CUBE_VENDOR)).toMatchObject({ categories, meta })
+      expect(findExtension(reexportedField?.nonportable_extensions, DRIZZLE_CUBE_VENDOR)).toMatchObject({ categories, unmappedCategory, meta })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

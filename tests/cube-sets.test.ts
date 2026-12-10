@@ -69,11 +69,17 @@ describe('Cube sets (per-tenant cube definitions)', () => {
             named: { label: 'Keep this label', color: 'red' },
             index: { color: { paletteIndex: 2, fallback: '#FFF' } },
             fixed: { color: '#123abc' }
-          }
+          },
+          unmappedCategory: { label: 'Other', color: { paletteIndex: 3, fallback: 'invalid' } }
         },
         id: {
           ...employeesCube.dimensions.id,
-          categories: { '1': { label: 'Unsupported dimension type' } }
+          unmappedCategory: { label: 'Unsupported dimension type' }
+        },
+        invalidDefault: {
+          ...employeesCube.dimensions.name,
+          name: 'invalidDefault',
+          unmappedCategory: { color: 'invalid' }
         }
       }
     }
@@ -82,16 +88,22 @@ describe('Cube sets (per-tenant cube definitions)', () => {
       if (registration === 'base') layer.registerCube(cube)
       else layer.registerCubeSet('1', [cube])
 
-      expect(warn).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledTimes(3)
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring invalid category settings for Employees.name'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring invalid category settings for Employees.invalidDefault'))
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring categories for Employees.id'))
       const [meta] = layer.getMetadata(tenantA)
-      expect(meta.dimensions.find(dimension => dimension.name === 'Employees.name')?.meta?.categories).toEqual({
-        named: { label: 'Keep this label' },
-        index: { color: { paletteIndex: 2 } },
-        fixed: { color: '#123abc' }
+      expect(meta.dimensions.find(dimension => dimension.name === 'Employees.name')?.meta).toEqual({
+        categories: {
+          named: { label: 'Keep this label' },
+          index: { color: { paletteIndex: 2 } },
+          fixed: { color: '#123abc' }
+        },
+        unmappedCategory: { label: 'Other', color: { paletteIndex: 3 } }
       })
-      expect(warn).toHaveBeenCalledTimes(2)
+      expect(meta.dimensions.find(dimension => dimension.name === 'Employees.id')?.meta).toBeUndefined()
+      expect(meta.dimensions.find(dimension => dimension.name === 'Employees.invalidDefault')?.meta).toBeUndefined()
+      expect(warn).toHaveBeenCalledTimes(3)
     } finally {
       warn.mockRestore()
     }

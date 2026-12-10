@@ -1,0 +1,93 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { eq, sql } from 'drizzle-orm'
+import { integer, pgTable } from 'drizzle-orm/pg-core'
+import { drizzle } from 'drizzle-orm/postgres-js'
+import postgres from 'postgres'
+import { cleanQueryForServer } from '../src/client/shared/utils'
+import { getDimensionCategories } from '../src/client/utils/dimensionCategories'
+import { buildFilterValuesQuery } from '../src/client/utils/filterValuesQuery'
+import { defineCube, SemanticLayerCompiler, type SemanticQuery } from '../src/server'
+import { DATABASE_CONFIGS, getTestDatabaseType } from './helpers/test-database'
+
+describe.skipIf(getTestDatabaseType() !== 'postgres')('category value search on an integer-backed string dimension', () => {
+  const events = pgTable('category_search_events', {
+    code: integer('code'),
+    tenantId: integer('tenant_id').notNull()
+  })
+  const mappedIds = Array.from({ length: 25 }, (_, i) => i + 1)
+  const member = 'Events.code'
+  const defaultOnly = 'Events.defaultOnly'
+  const unmappedCategory = { label: 'Other status' }
+  let client: ReturnType<typeof postgres>
+  let semanticLayer: SemanticLayerCompiler
+
+  beforeAll(async () => {
+    // A single session owns the temporary table, including during semantic-layer queries.
+    client = postgres(process.env.TEST_DATABASE_URL || DATABASE_CONFIGS.postgres.connectionString, { max: 1 })
+    const db = drizzle(client)
+    await db.execute(sql`CREATE TEMP TABLE ${events} (code integer, tenant_id integer NOT NULL)`)
+    await db.insert(events).values([
+      ...mappedIds.map(code => ({ code, tenantId: 1 })),
+      { code: 782, tenantId: 1 }, { code: 782, tenantId: 1 },
+      { code: 7820, tenantId: 2 }, { code: null, tenantId: 2 }
+    ])
+    semanticLayer = new SemanticLayerCompiler({ drizzle: db, engineType: 'postgres' })
+    semanticLayer.registerCube(defineCube('Events', {
+      sql: ({ securityContext }) => {
+        const { tenantId } = securityContext
+        if (typeof tenantId !== 'number') throw new Error('Missing tenant ID')
+        return { from: events, where: eq(events.tenantId, tenantId) }
+      },
+      measures: {},
+      dimensions: {
+        code: {
+          name: 'code', type: 'string', sql: events.code, unmappedCategory,
+          categories: {
+            ...Object.fromEntries(mappedIds.map(id => [id, { label: 'Mapped' }])),
+            '5': { label: 'Under review' },
+            '0782': { label: 'Legacy spelling' },
+            '9999': { label: 'Under review' },
+            missing: { label: 'Under review' }
+          }
+        },
+        defaultOnly: { name: 'defaultOnly', type: 'string', sql: events.code, unmappedCategory }
+      }
+    }))
+  })
+  afterAll(() => client?.end())
+
+  async function search(term: string, tenantId = 1, dimension = member) {
+    const context = { tenantId }
+    const presentation = getDimensionCategories({ cubes: semanticLayer.getMetadata(context) }, dimension)
+    const pickerQuery = buildFilterValuesQuery(dimension, term, presentation)
+    const query: SemanticQuery = JSON.parse(JSON.stringify(cleanQueryForServer(pickerQuery)))
+    const validation = semanticLayer.validateQuery(query, context, { buildSQL: false })
+    expect(validation.errors).toEqual([])
+    const { data } = await semanticLayer.execute(query, context)
+    return data.map(row => row[dimension])
+  }
+
+  it('finds present, authorized IDs beyond the first page by partial default label or raw ID', async () => {
+    expect(await search('')).toEqual(mappedIds)
+    expect(await search('THER st')).toEqual([782])
+    expect(await search('78')).toEqual([782])
+    expect(await search('THER st', 2)).toEqual([7820])
+  })
+
+  it('matches exact map keys as text and returns only stored IDs for a partial explicit label', async () => {
+    expect(await search('eview')).toEqual([5])
+    expect(await search('Legacy')).toEqual([])
+  })
+
+  it('searches a default-only dimension while excluding null', async () => {
+    expect(await search('ther st', 2, defaultOnly)).toEqual([7820])
+    expect(await search('unrelated', 2, defaultOnly)).toEqual([])
+  })
+
+  it('keeps ordinary numeric comparisons and grouped result values in their native type', async () => {
+    const { data } = await semanticLayer.execute({
+      dimensions: [member], filters: [{ member, operator: 'gt', values: [24] }], order: { [member]: 'asc' }
+    }, { tenantId: 1 })
+    expect(data.map(row => row[member])).toEqual([25, 782])
+  })
+})

@@ -131,6 +131,7 @@ function dimensionBlock(dimension: ImportDimension, tableExport: string): string
     line('granularities', stringArray(dimension.granularities), indent) +
     line('fillMissingDates', dimension.fillMissingDates === undefined ? undefined : String(dimension.fillMissingDates), indent) +
     line('categories', dimension.categories ? tsLiteral(dimension.categories, indent) : undefined, indent) +
+    line('unmappedCategory', dimension.unmappedCategory ? tsLiteral(dimension.unmappedCategory, indent) : undefined, indent) +
     line('meta', dimension.meta ? tsLiteral(dimension.meta, indent) : undefined, indent) +
     `\n    }`
 }
