@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { integer, pgTable } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/postgres-js'
+import { drizzle as drizzleSQLite } from 'drizzle-orm/better-sqlite3'
+import { sqliteTable, text, integer as sqliteInteger } from 'drizzle-orm/sqlite-core'
+import Database from 'better-sqlite3'
 import postgres from 'postgres'
 import { cleanQueryForServer } from '../src/client/shared/utils'
 import { getDimensionCategories } from '../src/client/utils/dimensionCategories'
@@ -10,6 +13,37 @@ import { defineCube, SemanticLayerCompiler, type SemanticQuery } from '../src/se
 import { categoryKeyExpression } from '../src/server/adapters/category-key'
 import { createReadOnlyDuckDBConnection } from './helpers/databases/duckdb/setup'
 import { DATABASE_CONFIGS, getTestDatabaseType } from './helpers/test-database'
+
+it.skipIf(getTestDatabaseType() !== 'sqlite')('pages only selectable SQLite IDs and preserves their storage types', async () => {
+  const client = new Database(':memory:')
+  try {
+    client.exec('CREATE TABLE events (code, tenant INTEGER)')
+    const insert = client.prepare('INSERT INTO events VALUES (?, ?)')
+    for (let i = 0; i < 25; i++) insert.run(`A${i}\0Z`, 1)
+    for (const value of [null, '', 7, '7', 'Z']) insert.run(value, 1)
+    insert.run('Z-private', 2)
+    const events = sqliteTable('events', { code: text('code'), tenant: sqliteInteger('tenant') })
+    const display = { categories: { '7': { label: 'Seven' } }, unmappedCategory: { label: 'Other' } }
+    const compiler = new SemanticLayerCompiler({ drizzle: drizzleSQLite(client), engineType: 'sqlite' })
+    compiler.registerCube(defineCube('Events', {
+      sql: ({ securityContext }) => ({ from: events, where: eq(events.tenant, Number(securityContext.tenant)) }),
+      measures: {},
+      dimensions: { code: { name: 'code', type: 'string', sql: events.code, ...display } }
+    }))
+    async function lookup(term: string) {
+      const query = buildFilterValuesQuery('Events.code', term, display)
+      const wire: SemanticQuery = JSON.parse(JSON.stringify(cleanQueryForServer(query)))
+      const { data } = await compiler.execute(wire, { tenant: 1 })
+      return data.map(row => row['Events.code'])
+    }
+    expect(await lookup('')).toEqual([7, '7', 'Z'])
+    expect(await lookup('Other')).toEqual(['Z'])
+    expect(await lookup('Z')).toEqual(['Z'])
+    expect(await lookup('Seven')).toEqual([7, '7'])
+  } finally {
+    client.close()
+  }
+})
 
 it.skipIf(getTestDatabaseType() !== 'duckdb')('compares exact category keys on a case-insensitive DuckDB column', async () => {
   const { db, close } = await createReadOnlyDuckDBConnection()

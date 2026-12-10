@@ -510,17 +510,14 @@ describe('PREvents.eventType categories', () => {
   it('selects the stored number through the analysis picker when only a default is configured', async () => {
     const user = userEvent.setup()
     const schema = withCategories({ unmappedCategory: { label: 'Other' } })
-    const filters = [{ or: [
-      { member, operator: 'contains', values: ['Other'], compareAs: 'categoryKey' },
-      { member, operator: 'isNotEmpty', values: [], compareAs: 'categoryKey' }
-    ] }]
+    const filters = [{ member, operator: 'isNotEmpty', values: [], compareAs: 'categoryKey' }]
     const queries: unknown[] = []
     server.use(
       http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)),
       http.get('*/cubejs-api/v1/load', ({ request }) => {
         const query = JSON.parse(new URL(request.url).searchParams.get('query') ?? '{}')
         queries.push(query)
-        return HttpResponse.json({ data: query.filters ? [{ [member]: 1200 }] : [] })
+        return HttpResponse.json({ data: query.filters ? [{ [member]: 1200 }, { [member]: '1200' }] : [] })
       })
     )
     const onSave = vi.fn()
@@ -530,6 +527,7 @@ describe('PREvents.eventType categories', () => {
     await user.click(screen.getByRole('button', { name: 'Select value...' }))
     await user.type(screen.getByRole('textbox'), 'Other')
     await waitFor(() => expect(queries).toContainEqual(expect.objectContaining({ filters, limit: 25 })))
+    expect(await screen.findByRole('button', { name: 'Other ("1200")' })).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'Other (1200)' }))
     expect(screen.getByTitle('Other (1200)')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -581,7 +579,7 @@ describe('PREvents.eventType categories', () => {
     await user.type(screen.getByPlaceholderText(/search/i), label)
     await waitFor(() => expect(searchedQueries).toContainEqual({ query: expect.objectContaining({
       limit: 25,
-      filters: [{ or: [
+      filters: [{ member, operator: 'isNotEmpty', values: [], compareAs: 'categoryKey' }, { or: [
         { ...labelSearch.or[0], compareAs: 'categoryKey' },
         { ...equalityFilter, values: [...categoryIds, legacyId, rawId, otherId], compareAs: 'categoryKey' }
       ] }]

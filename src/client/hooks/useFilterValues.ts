@@ -86,11 +86,11 @@ export function useFilterValues(
     lastSearchTerm.current = ''
 
     try {
-      setCurrentQuery(buildFilterValuesQuery(fieldName, ''))
+      setCurrentQuery(buildFilterValuesQuery(fieldName, '', { unmappedCategory }))
     } catch (err) {
       console.error('Error creating query:', err)
     }
-  }, [fieldName])
+  }, [fieldName, unmappedCategory])
 
   // Search function for server-side filtering
   const searchValues = useCallback((searchTerm: string, force: boolean = false) => {

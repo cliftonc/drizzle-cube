@@ -26,7 +26,7 @@ import type {
 
 import { isolateSqlExpression, parenthesizeExpression, resolveFilterFieldExpr } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
-import { categoryKeyExpression } from '../adapters/category-key.js'
+import { categoryKeyExpression, selectableCategoryKey } from '../adapters/category-key.js'
 import { DateTimeBuilder } from './date-time-builder.js'
 import { applyFilterOperator } from './filter-operators.js'
 import { isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
@@ -206,9 +206,12 @@ export class FilterBuilder {
 
   buildDimensionFilter(dimension: Dimension, context: QueryContext, filter: FilterCondition): SQL | null {
     const expression = resolveFilterFieldExpr(dimension, context)
-    const fieldExpr = dimension.type === 'string' && filter.compareAs === 'categoryKey'
-      ? categoryKeyExpression(expression, this.databaseAdapter.getEngineType(), filter.operator)
-      : expression
+    let fieldExpr = expression
+    if (dimension.type === 'string' && filter.compareAs === 'categoryKey') {
+      const engine = this.databaseAdapter.getEngineType()
+      fieldExpr = categoryKeyExpression(expression, engine, filter.operator)
+      if (filter.operator === 'isNotEmpty') return selectableCategoryKey(fieldExpr, engine)
+    }
     return this.buildFilterCondition(fieldExpr, filter.operator, filter.values, dimension, filter.dateRange)
   }
 }

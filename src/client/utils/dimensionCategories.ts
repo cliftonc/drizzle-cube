@@ -32,40 +32,56 @@ export function getDimensionCategories(
 export function createCategoryLabeler(presentation: CategoryPresentation | undefined, values: readonly unknown[]) {
   if (!presentation) return String
 
-  const labelsById = new Map<string, string>()
+  // Metadata keys are strings. Only the returned or selected values establish their stored types.
+  const valuesById = new Map<string, Set<string | number | bigint>>()
+  for (const id of Object.keys(presentation.categories ?? {})) valuesById.set(id, new Set())
+  for (const value of values) {
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') continue
+    const id = String(value)
+    const group = valuesById.get(id) ?? new Set<string | number | bigint>()
+    group.add(presentation.unmappedCategory ? value : id)
+    valuesById.set(id, group)
+  }
+
+  const labels = new Map<string | number | bigint, string>()
   const labelCounts = new Map<string, number>()
-  const defaultIds = new Set<string>()
+  const identified = new Set<string | number | bigint>()
   const defaultLabel = getCategoryLabel(presentation.unmappedCategory)
-  for (const value of [...Object.keys(presentation.categories ?? {}), ...values]) {
-    const id = getCategoryKey(value)
-    if (id === undefined || isDiscardedFilterValue(id) || labelsById.has(id)) continue
+  for (const [id, group] of valuesById) {
+    if (isDiscardedFilterValue(id)) continue
     const category = getCategory(presentation, id)
-    if (category?.usesDefault) {
-      defaultIds.add(id)
-      labelsById.set(id, defaultLabel === undefined ? id : `${normalizeCategoryLabel(defaultLabel)} (${id})`)
-      continue
+    const label = category?.usesDefault ? defaultLabel : category?.label
+    for (const value of group.size ? group : [id]) {
+      if (category?.usesDefault || group.size > 1) {
+        let displayId = id
+        if (group.size > 1 && typeof value === 'string') displayId = JSON.stringify(value)
+        if (group.size > 1 && typeof value === 'bigint') displayId = `${value}n`
+        labels.set(value, label === undefined ? displayId : `${normalizeCategoryLabel(label)} (${displayId})`)
+        identified.add(value)
+      } else {
+        const display = normalizeCategoryLabel(label ?? id)
+        labels.set(value, display)
+        labelCounts.set(display, (labelCounts.get(display) ?? 0) + 1)
+      }
     }
-    const label = normalizeCategoryLabel(category?.label ?? id)
-    labelsById.set(id, label)
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
   }
 
   // Reserve the original labels so a disambiguated option cannot shadow another option.
   const usedLabels = new Set(labelCounts.keys())
-  for (const [id, label] of labelsById) {
-    if (!defaultIds.has(id) && labelCounts.get(label) === 1) continue
-    const baseLabel = defaultIds.has(id) ? label : normalizeCategoryLabel(`${label} (${id})`)
+  for (const [value, label] of labels) {
+    if (!identified.has(value) && labelCounts.get(label) === 1) continue
+    const baseLabel = identified.has(value) ? label : normalizeCategoryLabel(`${label} (${value})`)
     let optionLabel = baseLabel
     for (let suffix = 2; usedLabels.has(normalizeCategoryLabel(optionLabel)); suffix++) {
       optionLabel = `${baseLabel} [${suffix}]`
     }
-    labelsById.set(id, optionLabel)
+    labels.set(value, optionLabel)
     usedLabels.add(normalizeCategoryLabel(optionLabel))
   }
 
   return (value: unknown) => {
-    const id = getCategoryKey(value)
-    return id === undefined ? String(value) : labelsById.get(id) ?? getCategory(presentation, id)?.label ?? id
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') return String(value)
+    return labels.get(value) ?? labels.get(String(value)) ?? getCategory(presentation, value)?.label ?? String(value)
   }
 }
 
