@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import DisplayOptionControl from '../../../../src/client/components/AnalysisBuilder/DisplayOptionControl'
 import { CubeMetaContext, type CubeMetaContextValue } from '../../../../src/client/providers/CubeMetaContext'
 import type { DisplayOptionConfig } from '../../../../src/client/charts/chartConfigs'
@@ -109,15 +110,16 @@ describe('ColumnFormatsOption — link columns', () => {
     expect(screen.getByText(/Relative paths and http\(s\) URLs only\./)).toBeInTheDocument()
   })
 
-  it('shows the help the option names under the URL template', () => {
+  it('shows the help the option names under the URL template', async () => {
+    const user = userEvent.setup()
     renderOption({
-      columnFormatsOption: { ...option, linkTemplateHelp: 'Paths, http(s) and mailto URLs link.' },
+      columnFormatsOption: { ...option, linkTemplateHelp: 'chart.recordsTable.option.columnFormats.description' },
       chartConfig,
       displayConfig: { columnFormats: { 'Employees.name': { kind: 'link' } } }
     })
-    fireEvent.click(screen.getByText('Name'))
+    await user.click(screen.getByText('Name'))
 
-    expect(screen.getByText('Paths, http(s) and mailto URLs link.')).toBeInTheDocument()
+    expect(screen.getByText('Choose how each column renders its value')).toBeInTheDocument()
     expect(screen.queryByText(/Relative paths and http\(s\) URLs only\./)).not.toBeInTheDocument()
   })
 
