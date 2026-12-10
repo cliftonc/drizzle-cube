@@ -161,7 +161,13 @@ const BarChart = React.memo(function BarChart({
     return (
       <div className="dc:relative dc:w-full" style={{ height }}>
         <ChartContainer height={skippedCount > 0 ? `calc(100% - 20px)` : "100%"}>
-          <ComposedChart data={enhancedChartData} margin={chartMargins} stackOffset={stackOffset} accessibilityLayer={false}>
+          <ComposedChart
+            key={sortSeries ? JSON.stringify(seriesKeys) : undefined}
+            data={enhancedChartData}
+            margin={chartMargins}
+            stackOffset={stackOffset}
+            accessibilityLayer={false}
+          >
           {safeDisplayConfig.showGrid && (
             <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
           )}

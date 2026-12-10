@@ -185,7 +185,12 @@ const LineChart = React.memo(function LineChart({
             that silently drifts out of sync once the header wraps. */}
         <div className={showSummary ? 'dc:flex-1 dc:min-h-0' : 'dc:contents'}>
         <ChartContainer height={showSummary ? '100%' : height} minHeight={showSummary ? 0 : undefined}>
-        <RechartsLineChart data={enhancedChartData} margin={chartMargins} accessibilityLayer={false}>
+        <RechartsLineChart
+          key={sortSeries ? JSON.stringify(seriesKeys) : undefined}
+          data={enhancedChartData}
+          margin={chartMargins}
+          accessibilityLayer={false}
+        >
           {safeDisplayConfig.showGrid && (
             <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
           )}

@@ -5,8 +5,9 @@
  */
 
 import React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { describe, it, expect, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import BarChart from '../../../../src/client/components/charts/BarChart'
 import LineChart from '../../../../src/client/components/charts/LineChart'
 import AreaChart from '../../../../src/client/components/charts/AreaChart'
@@ -43,6 +44,16 @@ const rows = [
 const chartConfig = { xAxis: ['Sales.quarter'], yAxis: ['Sales.revenue'], series: ['Sales.region'] }
 const queryObject = { measures: ['Sales.revenue'], dimensions: ['Sales.quarter', 'Sales.region'] }
 
+// The ranking flips on a refresh: North (50), East (31), South (25).
+const refreshedRows = [
+  { 'Sales.quarter': 'Q1', 'Sales.region': 'North', 'Sales.revenue': 30 },
+  { 'Sales.quarter': 'Q1', 'Sales.region': 'South', 'Sales.revenue': 5 },
+  { 'Sales.quarter': 'Q1', 'Sales.region': 'East', 'Sales.revenue': 1 },
+  { 'Sales.quarter': 'Q2', 'Sales.region': 'North', 'Sales.revenue': 20 },
+  { 'Sales.quarter': 'Q2', 'Sales.region': 'South', 'Sales.revenue': 20 },
+  { 'Sales.quarter': 'Q2', 'Sales.region': 'East', 'Sales.revenue': 30 },
+]
+
 const pieRows = [
   { 'Sales.region': 'North', 'Sales.revenue': 10 },
   { 'Sales.region': 'South', 'Sales.revenue': 25 },
@@ -61,7 +72,46 @@ function legendColor(container: HTMLElement, label: string): string | null {
   return icon?.getAttribute('fill') === 'none' ? icon.getAttribute('stroke') : icon?.getAttribute('fill') ?? null
 }
 
+const SERIES_LAYERS = '.recharts-bar, .recharts-line, .recharts-area, .recharts-radar'
+
+/** Colour of each drawn series, in the order recharts draws them. */
+function seriesColors(container: HTMLElement): Array<string | null> {
+  return Array.from(container.querySelectorAll(SERIES_LAYERS)).map((layer) => {
+    const stroked = layer.querySelector('path[stroke]:not([stroke="none"])')
+    if (stroked) return stroked.getAttribute('stroke')
+    return layer.querySelector('path[fill]')?.getAttribute('fill') ?? null
+  })
+}
+
+/** Fill of each stacked bar segment at one x position, from the bottom of the stack up. */
+function stackColorsBottomUp(container: HTMLElement, xIndex: number): Array<string | null> {
+  return Array.from(container.querySelectorAll('.recharts-bar'))
+    .map((layer) => layer.querySelectorAll('.recharts-bar-rectangle')[xIndex]?.querySelector('path'))
+    .filter((path): path is SVGPathElement => path != null)
+    .sort((a, b) => Number(b.getAttribute('y')) - Number(a.getAttribute('y')))
+    .map((path) => path.getAttribute('fill'))
+}
+
+/** Run the recharts entry animation to its end; bars have no shape before it. Needs fake timers. */
+function finishAnimation() {
+  act(() => {
+    vi.advanceTimersByTime(2000)
+  })
+}
+
 type SeriesChart = typeof BarChart
+
+function seriesChart(Chart: SeriesChart, data: typeof rows, displayConfig: ChartDisplayConfig) {
+  return (
+    <Chart
+      data={data}
+      chartConfig={chartConfig}
+      queryObject={queryObject}
+      displayConfig={displayConfig}
+      colorPalette={palette}
+    />
+  )
+}
 
 function renderSeriesChart(Chart: SeriesChart, displayConfig: ChartDisplayConfig, features?: { sortSeries?: boolean }) {
   const chart = (
@@ -77,6 +127,10 @@ function renderSeriesChart(Chart: SeriesChart, displayConfig: ChartDisplayConfig
 }
 
 describe('sortSeries', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   describe.each([
     ['BarChart', BarChart],
     ['LineChart', LineChart],
@@ -119,6 +173,60 @@ describe('sortSeries', () => {
       const { container } = renderSeriesChart(RadarChart, {})
       expect(legendLabels(container)).toEqual(['East', 'North', 'South'])
       expect(legendColor(container, 'North')).toBe('#111111')
+    })
+  })
+
+  describe.each([
+    ['BarChart', BarChart],
+    ['LineChart', LineChart],
+    ['AreaChart', AreaChart],
+    ['RadarChart', RadarChart],
+  ])('%s on a mounted chart', (_name, Chart) => {
+    it('lists and draws the series in the new order when a refresh changes the ranking', () => {
+      vi.useFakeTimers()
+      const { container, rerender } = render(seriesChart(Chart, rows, { sortSeries: true }))
+      finishAnimation()
+      expect(legendLabels(container)).toEqual(['South', 'East', 'North'])
+
+      rerender(seriesChart(Chart, refreshedRows, { sortSeries: true }))
+      finishAnimation()
+
+      expect(legendLabels(container)).toEqual(['North', 'East', 'South'])
+      expect(legendColor(container, 'North')).toBe('#111111')
+      expect(legendColor(container, 'East')).toBe('#222222')
+      expect(legendColor(container, 'South')).toBe('#333333')
+      expect(seriesColors(container)).toEqual(['#111111', '#222222', '#333333'])
+    })
+
+    it('lists and draws the series largest first when the option is turned on', () => {
+      vi.useFakeTimers()
+      const { container, rerender } = render(seriesChart(Chart, rows, {}))
+      finishAnimation()
+      expect(legendLabels(container)).toEqual(['East', 'North', 'South'])
+
+      rerender(seriesChart(Chart, rows, { sortSeries: true }))
+      finishAnimation()
+
+      expect(legendLabels(container)).toEqual(['South', 'East', 'North'])
+      expect(legendColor(container, 'South')).toBe('#111111')
+      expect(seriesColors(container)).toEqual(['#111111', '#222222', '#333333'])
+    })
+  })
+
+  describe('stacked BarChart on a mounted chart', () => {
+    it('stacks the largest series at the bottom when a refresh changes the ranking', () => {
+      vi.useFakeTimers()
+      const displayConfig: ChartDisplayConfig = { sortSeries: true, stackType: 'normal' }
+      const { container, rerender } = render(seriesChart(BarChart, rows, displayConfig))
+      finishAnimation()
+      expect(stackColorsBottomUp(container, 0)).toEqual(['#111111', '#222222', '#333333'])
+
+      rerender(seriesChart(BarChart, refreshedRows, displayConfig))
+      finishAnimation()
+
+      expect(stackColorsBottomUp(container, 0)).toEqual(['#111111', '#222222', '#333333'])
+      expect(stackColorsBottomUp(container, 1)).toEqual(['#111111', '#222222', '#333333'])
+      expect(legendLabels(container)).toEqual(['North', 'East', 'South'])
     })
   })
 
@@ -203,9 +311,10 @@ describe('sortSeries', () => {
       expect(renderToggle({ sortSeries: false }, { sortSeries: true }).checkbox).not.toBeChecked()
     })
 
-    it('saves only the clicked value into the chart config', () => {
+    it('saves only the clicked value into the chart config', async () => {
+      const user = userEvent.setup()
       const { checkbox, onChange } = renderToggle({ showLegend: true }, { sortSeries: true })
-      fireEvent.click(checkbox)
+      await user.click(checkbox)
       expect(onChange).toHaveBeenCalledWith({ showLegend: true, sortSeries: false })
     })
   })

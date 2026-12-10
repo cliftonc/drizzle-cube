@@ -179,7 +179,13 @@ const AreaChart = React.memo(function AreaChart({
             that silently drifts out of sync once the header wraps. */}
         <div className={showSummary ? 'dc:flex-1 dc:min-h-0' : 'dc:contents'}>
         <ChartContainer height={showSummary ? '100%' : height} minHeight={showSummary ? 0 : undefined}>
-        <ComposedChart data={enhancedChartData} margin={chartMargins} stackOffset={stackOffset} accessibilityLayer={false}>
+        <ComposedChart
+          key={sortSeries ? JSON.stringify(seriesKeys) : undefined}
+          data={enhancedChartData}
+          margin={chartMargins}
+          stackOffset={stackOffset}
+          accessibilityLayer={false}
+        >
           {safeDisplayConfig.showGrid && <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />}
           <XAxis
             dataKey="name"
