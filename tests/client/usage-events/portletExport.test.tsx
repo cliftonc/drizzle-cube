@@ -289,7 +289,8 @@ describe('portlet export event', () => {
     expect(sent(events, 'portlet.export')).toEqual([])
   })
 
-  it('sends one event when the chart reports an export from its own control', async () => {
+  it.each([400, 1400])('sends one event when the chart reports an export from its own control at %i px', async width => {
+    window.innerWidth = width
     const user = userEvent.setup()
     const events = serve(ROWS_120)
     renderDashboard(dashboard(portlet('p1', 'ownExportProbe')), 'dash-1')
@@ -299,7 +300,10 @@ describe('portlet export event', () => {
     await waitFor(() => expect(sent(events, 'portlet.export')).toHaveLength(1))
     await settle()
 
-    expect(sent(events, 'portlet.export')).toEqual([exportEvent('p1', 'csv', 120)])
+    const exports = sent(events, 'portlet.export')
+    expect(exports).toEqual([exportEvent('p1', 'csv', 120)])
+    const [view] = sent(events, 'dashboard.view')
+    expect(attribute(exports[0], A.visitId)).toBe(attribute(view, A.visitId))
   })
 
   it('sends the card\'s export from the chart in the Expand modal, and no view of it', async () => {
