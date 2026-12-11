@@ -68,7 +68,7 @@ const BarChart = React.memo(function BarChart({
   // Transform data (will be empty arrays if config is invalid)
   const { data: transformedData, seriesKeys, categoryValues } = useMemo(() => {
     if (errorCode || !data || data.length === 0 || !xAxisField) {
-      return { data: [], seriesKeys: [] }
+      return { data: [], seriesKeys: [], categoryValues: undefined }
     }
     const result = transformChartDataWithSeries(
       data,
