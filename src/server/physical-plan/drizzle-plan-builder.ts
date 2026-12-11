@@ -75,7 +75,8 @@ export class DrizzlePlanBuilder {
         downstreamJoinKeys: cte.downstreamJoinKeys,
         intermediateJoins: cte.intermediateJoins,
         cteType: cte.cteType,
-        cteReason: cte.cteReason
+        cteReason: cte.cteReason,
+        fixedParentSubtotal: plan.fixedParentSubtotals?.includes(cte.cube.name)
       })),
       keysDeduplication: keysDeduplicationMeta,
       relatedAggregates: simpleSource.relatedAggregates,

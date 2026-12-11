@@ -175,6 +175,8 @@ export interface QueryNode extends LogicalNodeBase {
   offset?: number
   /** When true, skip GROUP BY (raw rows) */
   ungrouped?: boolean
+  /** Fan-out CTE owners for which each output group identifies a single subtotal. */
+  fixedParentSubtotals?: string[]
   /** Planning warnings surfaced to the caller */
   warnings: QueryWarning[]
   /**

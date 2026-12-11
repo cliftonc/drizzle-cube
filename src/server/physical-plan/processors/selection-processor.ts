@@ -114,7 +114,7 @@ function buildCteMeasureAggregate(
 ): SQL {
   const parentSubtotal = fanOutSubtotalAggregate(measure, cteColumn, cteInfo)
   if (parentSubtotal) return parentSubtotal
-  const useMax = shouldUseMaxForHasManyAtJoinKeyGrain(cteInfo, query, allCubes)
+  const useMax = cteInfo.cteReason === 'fanOutPrevention' || shouldUseMaxForHasManyAtJoinKeyGrain(cteInfo, query, allCubes)
 
   switch (measure.type) {
     case 'count':

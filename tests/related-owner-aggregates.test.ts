@@ -644,6 +644,45 @@ it.skipIf(getTestDatabaseType() !== 'postgres')('uses native AVG for REAL values
   }
 })
 
+it('combines multiple parent subtotals in a single-owner calculation and its HAVING filter', async () => {
+  const parents = sqliteTable('parents', { id: integer().primaryKey(), budget: integer() })
+  const children = sqliteTable('children', { id: integer().primaryKey(), parentId: integer('parent_id'), tag: text() })
+  const parent = defineCube('Parents', {
+    sql: () => ({ from: parents, where: sql`true` }),
+    dimensions: {},
+    measures: {
+      budget: { name: 'budget', type: 'sum', sql: parents.budget },
+      double: { name: 'double', type: 'calculated', calculatedSql: '{budget} * 2' }
+    }
+  })
+  const child = defineCube('Children', {
+    sql: () => ({ from: children, where: sql`true` }),
+    dimensions: { tag: { name: 'tag', type: 'string', sql: children.tag } },
+    measures: {},
+    joins: { Parents: { targetCube: parent, relationship: 'belongsTo', on: [{ source: children.parentId, target: parents.id }] } }
+  })
+  const database = new Database(':memory:')
+  try {
+    database.exec(`
+      CREATE TABLE parents (id INTEGER PRIMARY KEY, budget INTEGER);
+      CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER, tag TEXT);
+      INSERT INTO parents VALUES (1, 7), (2, 10);
+      INSERT INTO children VALUES (1, 1, 'a'), (2, 2, 'a');
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+    layer.registerCube(parent)
+    layer.registerCube(child)
+    const query = { dimensions: ['Children.tag'], measures: ['Parents.double'] }
+    const expected = [{ 'Children.tag': 'a', 'Parents.double': 34 }]
+    expect((await layer.execute(query, {})).data).toEqual(expected)
+    expect((await layer.execute({
+      ...query, filters: [{ member: 'Parents.double', operator: 'gt', values: [25] }]
+    }, {})).data).toEqual(expected)
+  } finally {
+    database.close()
+  }
+})
+
 it('uses both parts of each related owner key in each group', async () => {
   const branches = sqliteTable('branches', {
     region: integer().notNull(),

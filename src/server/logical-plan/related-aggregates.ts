@@ -9,7 +9,7 @@ import type { Cube, Filter, Measure, PreAggregationCTEInfo, QueryContext, Relate
 import type { OptimiserEngineType } from './optimiser.js'
 import { getNonNullablePrimaryKey, isRecordKey } from './table-primary-key.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
-import type { ValidationDiagnostic } from '../validation-diagnostic.js'
+import { refusal } from '../validation-diagnostic.js'
 import { multipliesRows } from './existence-joins.js'
 import { deduplicationRowSource } from './planner-utils.js'
 import type { CTEPreAggregate, JoinRef, QueryNode } from './types.js'
@@ -198,18 +198,18 @@ function groupFixesParent(
       (grouped.has(fk) || fk.table === fixedChild)))
 }
 
-/** Refuse a fallback that repeats owner rows or collapses distinct parent subtotals. */
-export function mixedAggregateFallbackDiagnostic(
+/** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
+export function resolveAggregateFallback(
   plan: QueryNode,
   cubes: Map<string, Cube>,
   context: QueryContext,
   engine?: OptimiserEngineType
-): ValidationDiagnostic | undefined {
-  if (plan.ungrouped) return
+): QueryNode {
+  if (plan.ungrouped) return plan
   const plannedSource = plan.source
   const legacyKeys = plannedSource.type === 'keysDeduplication' && !plannedSource.joinBack
   const source = legacyKeys ? deduplicationRowSource(plannedSource) : plannedSource
-  if (source.type !== 'simpleSource' || source.relatedAggregates) return
+  if (source.type !== 'simpleSource' || source.relatedAggregates) return plan
   const cteCubes = new Set(source.ctes.map(cte => cte.cube.name))
   const dimensions = plan.dimensions.map(dimension => dimension.name)
   const retainsMultiplyingJoin = source.joins.some(join =>
@@ -226,7 +226,7 @@ export function mixedAggregateFallbackDiagnostic(
     .map(cte => [cte.cube.name, cte]))
   const parentJoins = new Map(source.joins.filter(join => join.relationship === 'belongsTo' || parentSubtotals.has(join.target.name))
     .map(join => [join.target.name, join]))
-  if (!parentJoins.size) return
+  if (!parentJoins.size) return plan
 
   const filteredMembers = new Set(flattenFilters(plan.filters).map(({ member }) => member).filter(member => {
     const [cube, field] = member.split('.')
@@ -254,6 +254,12 @@ export function mixedAggregateFallbackDiagnostic(
   const fixedChild = is(base.from, Table) && !base.joins?.length &&
     source.joins.every(join => join.joinType !== 'right' && join.joinType !== 'full') &&
     isRecordKey(base.from, primaryKey, engine) && primaryKey.every(key => groupedColumns.has(key)) ? base.from : undefined
+  const fixedParents = new Set<string>()
+  for (const [owner, join] of parentJoins) {
+    if (groupFixesParent(join, parentSubtotals.get(owner), groupedColumns, context, engine, fixedChild)) {
+      fixedParents.add(owner)
+    }
+  }
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
   const multiplied: string[] = []
@@ -271,7 +277,7 @@ export function mixedAggregateFallbackDiagnostic(
       const parentJoin = parentJoins.get(owner)
       if (parentJoin && measure.type !== 'min' && measure.type !== 'max') {
         const subtotal = parentSubtotals.get(owner)
-        const oneParent = groupFixesParent(parentJoin, subtotal, groupedColumns, context, engine, fixedChild)
+        const oneParent = fixedParents.has(owner)
         // A filter can introduce a raw measure even when the parent has a CTE
         // for another member. Only a projected subtotal uses the shared rollup.
         const projected = !executesKeys && subtotal?.measures.includes(dependency) ? subtotal : undefined
@@ -303,13 +309,16 @@ export function mixedAggregateFallbackDiagnostic(
   if (retainsMultiplyingJoin && multiplied.length && related.length) {
     for (const member of [...multiplied, ...related]) members.add(member)
   }
-  if (!members.size) return
-  const affected = [...members]
-  return {
-    key: 'server.errors.mixedAggregateGrain',
-    params: { members: affected.join(', ') },
-    members: affected
+  if (members.size) {
+    const affected = [...members]
+    throw refusal({
+      key: 'server.errors.mixedAggregateGrain',
+      params: { members: affected.join(', ') },
+      members: affected
+    })
   }
+  const fixedParentSubtotals = [...fixedParents].filter(owner => parentSubtotals.has(owner))
+  return fixedParentSubtotals.length ? { ...plan, fixedParentSubtotals } : plan
 }
 
 function keysCombineOwnerMeasures(

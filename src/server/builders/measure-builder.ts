@@ -46,7 +46,7 @@ import { substituteTemplate, getMemberReferences, type ResolvedMeasures } from '
 import { getCubesFromPlan } from '../physical-plan/processors/shared.js'
 
 type SubtotalInfo = Pick<PreAggregationCTEInfo, 'cteAlias' | 'cube' | 'measures'> &
-  Partial<Pick<PreAggregationCTEInfo, 'cteReason' | 'joinKeys' | 'downstreamJoinKeys'>>
+  Partial<Pick<PreAggregationCTEInfo, 'cteReason' | 'joinKeys' | 'downstreamJoinKeys' | 'fixedParentSubtotal'>>
 
 /** Use the same parent subtotal in SELECT, calculated expressions and HAVING. */
 export function fanOutSubtotalAggregate(measure: Measure, column: SQL, cte: SubtotalInfo): SQL | undefined {
@@ -58,7 +58,7 @@ export function fanOutSubtotalAggregate(measure: Measure, column: SQL, cte: Subt
     const distinct = countDistinct(sql`${sql.identifier(cte.cteAlias)}.${sql.identifier(key)}`)
     return sql`case when count(${column}) > 0 then ${distinct} end`
   }
-  return measure.type === 'min' ? min(column) : max(column)
+  if (cte.fixedParentSubtotal) return measure.type === 'min' ? min(column) : max(column)
 }
 
 /** A left join can leave a group with no pre-aggregated count to roll up. */

@@ -573,6 +573,8 @@ export interface PreAggregationCTEInfo {
    *   so MAX retrieves the value without re-summing
    */
   cteReason?: 'hasMany' | 'fanOutPrevention'
+  /** Every row in the output group reads the same parent subtotal. */
+  fixedParentSubtotal?: boolean
 }
 
 /**
