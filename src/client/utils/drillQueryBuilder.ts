@@ -591,7 +591,7 @@ function buildDetailsQuery(
   if (xAxisDimension && xValue !== undefined && xValue !== null && xValue !== '') {
     const timeDimension = query.timeDimensions?.find(td => td.dimension === xAxisDimension)
     const bucketRange = timeDimension?.granularity
-      ? getDetailsBucketRange(String(xValue), timeDimension.granularity)
+      ? getUtcBucketRange(String(xValue), timeDimension.granularity)
       : null
     if (bucketRange && !isTargetTimeDimension) {
       // The category axis must not include empty months from the original date range.
@@ -644,12 +644,12 @@ function buildDetailsQuery(
 }
 
 /**
- * Get UTC boundaries for the clicked Details bucket, with an exclusive end.
+ * Get UTC boundaries for the clicked time bucket, with an exclusive end.
  * @param periodValue - The clicked time bucket value.
  * @param granularity - The source time dimension's granularity.
  * @returns Bucket boundaries, or null when the bucket cannot be resolved.
  */
-function getDetailsBucketRange(periodValue: string, granularity: string): [string, string] | null {
+function getUtcBucketRange(periodValue: string, granularity: string): [string, string] | null {
   const quarter = /^(\d{4})-Q([1-4])$/.exec(periodValue)
   let normalizedValue = quarter
     ? `${quarter[1]}-${String((Number(quarter[2]) - 1) * 3 + 1).padStart(2, '0')}-01`
@@ -686,8 +686,8 @@ function getDetailsBucketRange(periodValue: string, granularity: string): [strin
       break
     case 'week':
       // Preserve the week boundary reported by the query engine.
-      start = Date.UTC(year, month, day)
-      end = Date.UTC(year, month, day + 7)
+      start = date.setUTCHours(0, 0, 0, 0)
+      end = date.setUTCDate(day + 7)
       break
     case 'day':
       start = Date.UTC(year, month, day)
@@ -721,6 +721,14 @@ function getDateRangeForPeriod(
   periodValue: string,
   granularity: string
 ): [string, string] {
+  if (granularity === 'week') {
+    const range = getUtcBucketRange(periodValue, granularity)
+    if (!range) return [periodValue, periodValue]
+    // Drill to Day takes inclusive dates. Details uses the exclusive upper bound.
+    const lastDay = new Date(Date.parse(range[1]) - 1)
+    return [range[0].split('T')[0], lastDay.toISOString().split('T')[0]]
+  }
+
   // This is a simplified implementation
   // In production, you'd want more robust date parsing
   const date = new Date(periodValue)
@@ -752,19 +760,6 @@ function getDateRangeForPeriod(
       return [
         `${year}-${String(month + 1).padStart(2, '0')}-01`,
         `${year}-${String(month + 1).padStart(2, '0')}-${lastDay}`
-      ]
-    }
-    case 'week': {
-      // Get the start of the week (Monday)
-      const dayOfWeek = date.getDay()
-      const diff = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
-      const weekStart = new Date(date)
-      weekStart.setDate(date.getDate() + diff)
-      const weekEnd = new Date(weekStart)
-      weekEnd.setDate(weekStart.getDate() + 6)
-      return [
-        weekStart.toISOString().split('T')[0],
-        weekEnd.toISOString().split('T')[0]
       ]
     }
     case 'day':
