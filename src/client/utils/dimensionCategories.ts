@@ -30,7 +30,7 @@ export function getDimensionCategories(
   }
 }
 
-/** Distinguish filter values that share a label while selections keep their stored IDs. */
+/** Distinguish values with shared labels without changing their stored IDs. */
 export function createCategoryLabeler(presentation: CategoryPresentation | undefined, values: readonly unknown[]) {
   if (!presentation) return String
 
@@ -90,7 +90,8 @@ export function createCategoryLabeler(presentation: CategoryPresentation | undef
 export function getCategory(
   presentation: CategoryPresentation | undefined,
   value: unknown,
-  paletteColors?: readonly string[]
+  paletteColors?: readonly string[],
+  formatUnmappedLabel?: (value: CategoryId) => string
 ) {
   if (!presentation || !isCategoryId(value)) return
   const id = String(value)
@@ -107,8 +108,9 @@ export function getCategory(
     color = isHexColor(swatch) ? swatch : fallback
   }
 
+  const label = getCategoryLabel(entry)
   return {
-    label: getCategoryLabel(entry) ?? (usesDefault ? id : undefined),
+    label: usesDefault ? formatUnmappedLabel?.(value) ?? label ?? id : label,
     color: isHexColor(color) ? color : undefined
   }
 }

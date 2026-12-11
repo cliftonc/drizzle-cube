@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import DataTable from '../../../../src/client/components/charts/DataTable.js'
+import BarChart from '../../../../src/client/components/charts/BarChart.js'
 import PieChart from '../../../../src/client/components/charts/PieChart.js'
 import RecordsTable from '../../../../src/client/components/charts/RecordsTable.js'
 import FilterConfigModal from '../../../../src/client/components/AnalysisBuilder/FilterConfigModal.js'
@@ -120,18 +121,20 @@ describe('PREvents.eventType categories', () => {
     for (const cell of defaultCells) expect(cell.querySelector('[aria-hidden]')).toHaveStyle({ backgroundColor: paletteColor })
 
     const pie = screen.getByTestId('pie')
-    const defaultLegends = await within(pie).findAllByText('Other')
-    expect(defaultLegends).toHaveLength(2)
+    const defaultLegend = await within(pie).findByText('Other (1800)')
+    expect(within(pie).getByText('Other (1200)')).toBeInTheDocument()
     expect(within(pie).getByText('Unknown')).toBeInTheDocument()
     const slices = () => pie.querySelectorAll(`.recharts-pie-sector path[fill="${paletteColor}"]`)
-    await user.hover(defaultLegends[1])
+    await user.hover(defaultLegend)
     await waitFor(() => {
       expect(slices()).toHaveLength(2)
       expect(slices()[0]).toHaveAttribute('fill-opacity', '0.3')
       expect(slices()[1]).toHaveAttribute('fill-opacity', '1')
     })
-    await user.unhover(defaultLegends[1])
+    await user.unhover(defaultLegend)
     await waitFor(() => expect(slices()[0]).toHaveAttribute('fill-opacity', '1'))
+    await user.hover(slices()[1])
+    await waitFor(() => expect(pie.querySelector('.recharts-tooltip-item-name')).toHaveTextContent('Other (1800)'))
     await user.click(slices()[0])
     await user.click(slices()[1])
     expect(onClick.mock.calls.map(([event]) => event.xValue)).toEqual([1200, 1800n])
@@ -147,6 +150,48 @@ describe('PREvents.eventType categories', () => {
         [{ member, operator: 'equals', values: ['1800'] }]
       ])
     }
+  })
+
+  it('displays and drills new statuses independently in a one-measure bar chart', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...window.matchMedia('(prefers-reduced-motion: reduce)'), matches: true })
+    const schema = withCategories({
+      categories: { [rawId]: { label: 'Known status', color } },
+      unmappedValueDisplay: { label: 'Other', color: '#f59e0b' }
+    })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)))
+    const newStatuses = ['pending_review_external', 'pending_review_internal']
+    const data = [
+      { [member]: rawId, [measure]: 3 },
+      { [member]: 'no_result', [measure]: null },
+      ...newStatuses.map((value, index) => ({ [member]: value, [measure]: 4 + index })),
+      { [member]: null, [measure]: 1 },
+      { [member]: '', [measure]: 1 }
+    ]
+    const query = { dimensions: [member], measures: [measure] }
+    const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
+    const { container } = renderWithProviders(<BarChart
+      data={data} queryObject={query} colorPalette={palette}
+      chartConfig={{ xAxis: [member], yAxis: [measure] }} drillEnabled onDataPointClick={onClick}
+    />)
+
+    expect(await within(container).findByText('Known status')).toBeInTheDocument()
+    const tickTitles = [...container.querySelectorAll('.recharts-xAxis-tick-labels title')].map(tick => tick.textContent)
+    expect(tickTitles).toEqual(newStatuses.map(status => `Other (${status})`))
+    const bars = [...container.querySelectorAll('.recharts-bar-rectangle path')]
+    expect(bars).toHaveLength(5)
+    expect(bars.map(bar => bar.getAttribute('fill')))
+      .toEqual([color, '#f59e0b', '#f59e0b', paletteColor, palette.colors[0]])
+
+    for (const bar of bars.slice(1)) await user.click(bar)
+    const clicks = onClick.mock.calls.map(([event]) => event)
+    expect(clicks.map(event => event.xValue)).toEqual(newStatuses)
+    const details = {
+      id: 'details', label: 'Details', type: 'details', scope: 'portlet', targetDimension: 'PREvents.prNumber'
+    } as const
+    expect(clicks.map(event => buildDrillQuery(details, event, query, schema).query.filters)).toEqual(
+      newStatuses.map(value => [{ member, operator: 'equals', values: [value] }])
+    )
   })
 
   it.each([

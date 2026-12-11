@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react'
+import React, { useContext, useState, useMemo } from 'react'
 import { useTranslation } from '../../hooks/useTranslation.js'
 import { ComposedChart, XAxis, CartesianGrid } from 'recharts'
 import ChartContainer from './ChartContainer.js'
@@ -21,6 +21,8 @@ import { BarSeries } from './BarSeries.js'
 import { makeTimeAxisTickFormatter } from './cartesianChartHelpers.js'
 import { transformChartDataWithSeries } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
+import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
+import { createCategoryLabeler, getCategory, getDimensionCategories } from '../../utils/dimensionCategories.js'
 import type { ChartProps } from '../../types.js'
 
 const BarChart = React.memo(function BarChart({
@@ -37,6 +39,7 @@ const BarChart = React.memo(function BarChart({
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
+  const metadata = useContext(CubeMetaContext)
 
   // Determine stacking from stackType (new) or stacked (legacy)
   const { shouldStack, isPercentStack } = resolveStackMode(displayConfig)
@@ -58,13 +61,16 @@ const BarChart = React.memo(function BarChart({
     () => resolveChartAxisFields(chartConfig),
     [chartConfig]
   )
+  const presentation = xAxisField && yAxisFields.length === 1 && seriesFields.length === 0
+    ? getDimensionCategories(metadata?.meta, xAxisField, metadata?.dimensionAnnotations)
+    : undefined
 
   // Transform data (will be empty arrays if config is invalid)
-  const { data: transformedData, seriesKeys } = useMemo(() => {
+  const { data: transformedData, seriesKeys, categoryValues } = useMemo(() => {
     if (errorCode || !data || data.length === 0 || !xAxisField) {
       return { data: [], seriesKeys: [] }
     }
-    return transformChartDataWithSeries(
+    const result = transformChartDataWithSeries(
       data,
       xAxisField,
       yAxisFields,
@@ -72,7 +78,13 @@ const BarChart = React.memo(function BarChart({
       seriesFields,
       getFieldLabel
     )
-  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode])
+    return {
+      ...result,
+      categoryValues: presentation && new Map<Record<string, unknown>, unknown>(
+        result.data.map((row, index) => [row, data[index][xAxisField]])
+      )
+    }
+  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode, presentation])
 
   // Dual Y-axis support: extract yAxisAssignment from chartConfig (memoized to prevent object recreation)
   const yAxisAssignment = useMemo(() =>
@@ -129,9 +141,20 @@ const BarChart = React.memo(function BarChart({
 
     // Process target values and add to chart data
     const { spreadTargets, enhancedChartData } = withTargetData(chartData, displayConfig?.target)
+    const rawCategories = categoryValues && chartData.map(row => categoryValues.get(row))
+    const formatUnmappedLabel = presentation?.unmappedValueDisplay && rawCategories
+      ? createCategoryLabeler(presentation, rawCategories)
+      : undefined
+    const categories = rawCategories?.map(value => ({
+      value,
+      ...getCategory(presentation, value, colorPalette?.colors, formatUnmappedLabel)
+    }))
+    const displayData = categories
+      ? enhancedChartData.map((row, index) => ({ ...row, name: categories[index].label ?? row.name }))
+      : enhancedChartData
 
     // Compact time ticks (`21:00`, `28 Nov`); the tooltip keeps the full label.
-    const xAxisValues = enhancedChartData.map((row: any) => row?.name)
+    const xAxisValues = displayData.map(row => row.name)
     const timeTickFormatter = makeTimeAxisTickFormatter(xAxisValues, queryObject, xAxisField, {
       locale,
       formatQuarter: (quarter: number, year: string) => t('chart.axis.quarterTick', { quarter, year })
@@ -158,7 +181,7 @@ const BarChart = React.memo(function BarChart({
     return (
       <div className="dc:relative dc:w-full" style={{ height }}>
         <ChartContainer height={skippedCount > 0 ? `calc(100% - 20px)` : "100%"}>
-          <ComposedChart data={enhancedChartData} margin={chartMargins} stackOffset={stackOffset} accessibilityLayer={false}>
+          <ComposedChart data={displayData} margin={chartMargins} stackOffset={stackOffset} accessibilityLayer={false}>
           {safeDisplayConfig.showGrid && (
             <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
           )}
@@ -204,6 +227,7 @@ const BarChart = React.memo(function BarChart({
                 stackId={effectiveShouldStack ? 'stack' : undefined}
                 chartData={chartData}
                 enhancedChartData={enhancedChartData}
+                categories={categories}
                 colorPalette={colorPalette}
                 hoveredLegend={hoveredLegend}
                 usePositiveNegativeColoring={usePositiveNegativeColoring}
