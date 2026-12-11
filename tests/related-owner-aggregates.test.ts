@@ -822,6 +822,158 @@ it('preserves case-sensitive join matches across SQLite subtotal grouping', asyn
   }
 })
 
+describe('mixed measures through repeated lookups', () => {
+  const visits = sqliteTable('visits', {
+    id: integer().primaryKey(), party: integer(), tag: integer(), day: integer({ mode: 'timestamp' })
+  })
+  const parties = sqliteTable('parties', { id: integer().primaryKey(), branch: integer(), code: integer() })
+  const branches = sqliteTable('branches', { id: integer().primaryKey() })
+  const docs = sqliteTable('docs', { id: integer().primaryKey(), owner: integer(), amount: integer(), code: integer() })
+  const measures = ['Visits.count', 'Documents.owner', 'Documents.amount']
+  const by = (member: string) => ({ measures, dimensions: [member], order: { [member]: 'asc' as const } })
+  const row = (count: number, documents: number, amount: number) =>
+    ({ 'Visits.count': count, 'Documents.owner': documents, 'Documents.amount': amount })
+
+  async function check(path: 'direct' | 'extra' | 'reverse' | 'code', test: (layer: SemanticLayerCompiler, db: Database.Database) => Promise<void>) {
+    const db = new Database(':memory:')
+    try {
+      db.exec(`
+        CREATE TABLE visits(id INTEGER PRIMARY KEY, party INTEGER, tag INTEGER, day INTEGER);
+        CREATE TABLE parties(id INTEGER PRIMARY KEY, branch INTEGER, code INTEGER COLLATE NOCASE);
+        CREATE TABLE branches(id INTEGER PRIMARY KEY);
+        CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER, amount INTEGER, code INTEGER COLLATE BINARY);
+        INSERT INTO visits VALUES(1,10,1,0),(2,10,2,86400),(3,20,1,0);
+        INSERT INTO parties VALUES(10,1,'A'),(20,2,'B');
+        INSERT INTO branches VALUES(1),(2);
+        INSERT INTO docs VALUES(101,10,5,'A'),(102,10,0,'a'),(103,20,5,'B');
+      `)
+      const layer = new SemanticLayerCompiler({ drizzle: drizzle(db), engineType: 'sqlite' })
+      layer.registerCube(defineCube('Visits', {
+        sql: () => ({ from: visits, where: sql`true` }),
+        dimensions: {
+          party: { name: 'party', type: 'number', sql: visits.party },
+          tag: { name: 'tag', type: 'number', sql: visits.tag },
+          day: { name: 'day', type: 'time', sql: visits.day }
+        },
+        measures: { count: { name: 'count', type: 'count', sql: visits.id } },
+        joins: path === 'reverse' ? {} : { party: { targetCube: 'Parties', relationship: 'belongsTo',
+          on: [{ source: visits.party, target: parties.id }] } }
+      }))
+      layer.registerCube(defineCube('Parties', {
+        sql: () => ({ from: parties, where: sql`true` }),
+        dimensions: { category: { name: 'category', type: 'number', sql: sql`${parties.id} % ${10}` } },
+        measures: {},
+        joins: path === 'extra' ? { branch: { targetCube: 'Branches', relationship: 'belongsTo',
+          on: [{ source: parties.branch, target: branches.id }] } } : {
+          ...(path === 'reverse' && { visits: { targetCube: 'Visits', relationship: 'hasMany' as const,
+            on: [{ source: parties.id, target: visits.party }] } }),
+          docs: { targetCube: 'Documents', relationship: 'hasMany', on: path === 'code'
+            ? [{ source: parties.code, target: docs.code }] : [{ source: parties.id, target: docs.owner }] }
+        }
+      }))
+      if (path === 'extra') {
+        db.exec('UPDATE docs SET owner = owner / 10')
+        layer.registerCube(defineCube('Branches', {
+          sql: () => ({ from: branches, where: sql`true` }), dimensions: {}, measures: {},
+          joins: { docs: { targetCube: 'Documents', relationship: 'hasMany', on: [{ source: branches.id, target: docs.owner }] } }
+        }))
+      }
+      layer.registerCube(defineCube('Documents', {
+        sql: () => ({ from: docs, where: sql`true` }),
+        dimensions: { Owner: { name: 'Owner', type: 'number', sql: docs.owner } },
+        measures: {
+          owner: { name: 'owner', type: 'count', sql: docs.id },
+          amount: { name: 'amount', type: 'sum', sql: docs.amount },
+          all: { name: 'all', type: 'count', sql: sql`*` },
+          net: { name: 'net', type: 'sum', sql: sql`distinct ${docs.amount}` },
+          unique: { name: 'unique', type: 'count', sql: sql`distinct ${docs.amount}` }
+        }
+      }))
+      await test(layer, db)
+    } finally {
+      db.close()
+    }
+  }
+
+  it.each(['direct', 'reverse', 'extra', 'code'] as const)('counts each contribution once (%s)', path =>
+    check(path, async (layer, db) => {
+      expect.soft((await layer.execute({ measures }, {})).data).toEqual([row(3, 3, 10)])
+      expect.soft((await layer.execute(by('Visits.party'), {})).data).toEqual([
+        { 'Visits.party': 10, ...row(2, 2, 5) }, { 'Visits.party': 20, ...row(1, 1, 5) }
+      ])
+      expect.soft((await layer.execute(by('Visits.tag'), {})).data).toEqual([
+        { 'Visits.tag': 1, ...row(2, 3, 10) }, { 'Visits.tag': 2, ...row(1, 2, 5) }
+      ])
+      expect.soft((await layer.execute(by('Parties.category'), {})).data).toEqual([
+        { 'Parties.category': 0, ...row(3, 3, 10) }
+      ])
+      const monthly = await layer.execute({ measures, timeDimensions: [{ dimension: 'Visits.day', granularity: 'month' }] }, {})
+      expect.soft(monthly.data).toMatchObject([row(3, 3, 10)])
+      db.exec('UPDATE docs SET amount = 1 WHERE id = 102')
+      expect.soft((await layer.execute({ measures }, {})).data).toEqual([row(3, 3, 11)])
+    }))
+
+  it('accepts count(*) and refuses non-additive SQL arguments', () => check('direct', async layer => {
+    expect((await layer.execute({ measures: ['Visits.count', 'Documents.all'] }, {})).data)
+      .toEqual([{ 'Visits.count': 3, 'Documents.all': 3 }])
+    for (const member of ['Documents.net', 'Documents.unique']) {
+      await expect.soft(layer.execute({ measures: ['Visits.count', member] }, {})).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [member] }]
+      })
+    }
+  }))
+})
+
+it('identifies an aliased SQLite parent key and checks parent measures used only by HAVING', async () => {
+  const parent = alias(sqliteTable('departments', { id: integer().primaryKey(), budget: integer(), ref: text() }), 'd')
+  const staff = sqliteTable('staff', { id: integer().primaryKey(), dept: integer(), salary: integer() })
+  const db = new Database(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE departments(id INTEGER PRIMARY KEY, budget INTEGER, ref TEXT);
+      CREATE TABLE staff(id INTEGER PRIMARY KEY, dept INTEGER, salary INTEGER);
+      INSERT INTO departments VALUES(1,100,'a'),(2,300,'a');
+      INSERT INTO staff VALUES(1,1,200),(2,1,250),(3,1,300),(4,2,400);
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(db), engineType: 'sqlite' })
+    layer.registerCube(defineCube('Departments', {
+      sql: () => ({ from: parent, where: sql`true` }),
+      dimensions: {
+        key: { name: 'key', type: 'number', sql: parent.id, primaryKey: true },
+        ref: { name: 'ref', type: 'string', sql: parent.ref }
+      },
+      measures: {
+        budget: { name: 'budget', type: 'sum', sql: parent.budget },
+        average: { name: 'average', type: 'avg', sql: parent.budget },
+        count: { name: 'count', type: 'count', sql: parent.id }
+      }
+    }))
+    layer.registerCube(defineCube('Staff', {
+      sql: () => ({ from: staff, where: sql`true` }), dimensions: {},
+      measures: { salary: { name: 'salary', type: 'sum', sql: staff.salary }, min: { name: 'min', type: 'min', sql: staff.salary } },
+      joins: { dept: { targetCube: 'Departments', relationship: 'belongsTo', sqlJoinType: 'inner',
+        on: [{ source: staff.dept, target: parent.id }] } }
+    }))
+    const having = (member: string, dimensions: string[], value = 150) => layer.execute({
+      measures: ['Staff.min'], dimensions, filters: [{ member, operator: 'gt', values: [value] }]
+    }, {})
+    const unsafe = { reasons: [{ code: 'server.errors.mixedAggregateGrain' }] }
+    await expect.soft(having('Departments.average', [])).rejects.toMatchObject(unsafe)
+    await expect.soft(having('Departments.average', ['Departments.ref'])).rejects.toMatchObject(unsafe)
+    await expect.soft(having('Departments.count', ['Departments.ref'], 2)).rejects.toMatchObject(unsafe)
+    await expect.soft(having('Departments.budget', ['Departments.key'])).rejects.toMatchObject(unsafe)
+    expect((await having('Departments.average', ['Departments.key'])).data)
+      .toEqual([{ 'Departments.key': 2, 'Staff.min': 400 }])
+    expect((await layer.execute({ measures: ['Staff.salary', 'Departments.budget'],
+      dimensions: ['Departments.key'], order: { 'Departments.key': 'asc' } }, {})).data).toEqual([
+      { 'Departments.key': 1, 'Staff.salary': 750, 'Departments.budget': 100 },
+      { 'Departments.key': 2, 'Staff.salary': 400, 'Departments.budget': 300 }
+    ])
+  } finally {
+    db.close()
+  }
+})
+
 it('counts documents once per party while retaining every tag assignment', async () => {
   const tags = sqliteTable('tags', { id: integer().primaryKey(), workspace: integer() })
   const assignments = sqliteTable('assignments', {
@@ -843,6 +995,7 @@ it('counts documents once per party while retaining every tag assignment', async
       count: { name: 'count', type: 'count', sql: documents.id },
       recent: { name: 'recent', type: 'count', sql: documents.id, filters: [() => gt(documents.id, 100)] },
       parties: { name: 'parties', type: 'countDistinct', sql: documents.party },
+      unique: { name: 'unique', type: 'countDistinct', sql: documents.id },
       approx: { name: 'approx', type: 'countDistinctApprox', sql: documents.id },
       custom: { name: 'custom', type: 'number', sql: sql`count(${documents.id})` },
       first: { name: 'first', type: 'min', sql: documents.id },
@@ -894,6 +1047,16 @@ it('counts documents once per party while retaining every tag assignment', async
       'PartyTags.count': assignments, 'PartyTags.partyCount': parties, 'Documents.count': documents
     }]
     expect((await layer.execute({ measures }, {})).data).toEqual(totals(3, 2, 3))
+    const reversed = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+    reversed.registerCube({ ...partyTags, joins: {} })
+    reversed.registerCube({ ...primaryRecords, joins: {
+      ...primaryRecords.joins,
+      tags: { targetCube: 'PartyTags', relationship: 'hasMany', on: [
+        { source: parties.id, target: assignments.party }, { source: parties.workspace, target: tags.workspace }
+      ] }
+    } })
+    reversed.registerCube(documentCube)
+    expect((await reversed.execute({ measures }, {})).data).toEqual(totals(3, 2, 3))
     const forTag = (id: number) => layer.execute({
       measures, filters: [{ member: 'PartyTags.tagId', operator: 'equals', values: [id] }]
     }, {})
@@ -929,7 +1092,9 @@ it('counts documents once per party while retaining every tag assignment', async
     nonUnique.registerCube(primaryRecords)
     nonUnique.registerCube(documentCube)
     await expect(nonUnique.execute({ measures }, {})).rejects.toMatchObject(unsafe)
-    for (const member of ['Documents.parties', 'Documents.approx', 'Documents.custom']) {
+    expect((await layer.execute({ measures: ['PartyTags.count', 'Documents.parties'] }, {})).data)
+      .toEqual([{ 'PartyTags.count': 4, 'Documents.parties': 2 }])
+    for (const member of ['Documents.unique', 'Documents.approx', 'Documents.custom']) {
       await expect(layer.execute({ measures: ['PartyTags.count', member] }, {})).rejects.toMatchObject({
         reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [member] }]
       })

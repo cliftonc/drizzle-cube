@@ -122,7 +122,7 @@ export class CTEBuilder {
   ): Record<string, any> {
     const cteSelections: Record<string, any> = {}
 
-    this.addJoinKeySelections(cteSelections, cteInfo, cube)
+    this.addJoinKeySelections(cteSelections, cteInfo)
     this.addDownstreamKeySelections(cteSelections, cteInfo)
     this.addMeasureSelections(cteSelections, cteInfo, cube, context)
     this.addDimensionSelections(cteSelections, cube, query, context)
@@ -133,22 +133,13 @@ export class CTEBuilder {
   /** Add join-key columns to the CTE SELECT. */
   private addJoinKeySelections(
     cteSelections: Record<string, any>,
-    cteInfo: CTEInfo,
-    cube: CTEInfo['cube']
+    cteInfo: CTEInfo
   ): void {
     for (const joinKey of cteInfo.joinKeys) {
       if (!joinKey.targetColumnObj) continue
       cteSelections[joinKey.targetColumn] = joinKey.targetColumn === joinKey.targetColumnObj.name
         ? joinKey.targetColumnObj
         : sql`${joinKey.targetColumnObj}`.as(joinKey.targetColumn)
-
-      // Also add an aliased version if there's a matching dimension with a different name
-      // This allows the main query to reference it by dimension name
-      for (const [dimName, dimension] of Object.entries(cube.dimensions || {}) as Array<[string, any]>) {
-        if (dimension.sql === joinKey.targetColumnObj && dimName !== joinKey.targetColumn) {
-          cteSelections[dimName] = sql`${joinKey.targetColumnObj}`.as(dimName) as unknown as any
-        }
-      }
     }
   }
 
@@ -364,7 +355,10 @@ export class CTEBuilder {
       ...cteInfo.joinKeys.map(key => key.targetColumnObj),
       ...(cteInfo.downstreamJoinKeys ?? []).flatMap(edge => edge.joinKeys.map(key => key.sourceColumnObj))
     ]
-    const groupByFields: any[] = [...new Set(joinColumns.filter(Boolean))]
+    // Preserve separate keys even when the child column's collation folds
+    // values the parent comparison distinguishes. Rank both sides separately.
+    const groupByFields: any[] = [...new Set(joinColumns.filter(Boolean))].map(column =>
+      cteInfo.subtotalRollup?.primaryKey ? sql`${column} COLLATE BINARY` : column)
 
     // Add requested dimensions from this cube to GROUP BY
     for (const dimensionName of query.dimensions || []) {

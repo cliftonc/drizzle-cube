@@ -203,7 +203,7 @@ export class GroupByBuilder {
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
       const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (cteInfo.cteReason !== 'fanOutPrevention' && matchingJoinKey?.sourceColumnObj) {
+      if (cteInfo.cteReason !== 'fanOutPrevention' && !cteInfo.subtotalRollup && matchingJoinKey?.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY instead of the CTE dimension
         return matchingJoinKey.sourceColumnObj
       }
@@ -230,7 +230,7 @@ export class GroupByBuilder {
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
       const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (cteInfo.cteReason !== 'fanOutPrevention' && matchingJoinKey?.sourceColumnObj) {
+      if (cteInfo.cteReason !== 'fanOutPrevention' && !cteInfo.subtotalRollup && matchingJoinKey?.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY with time granularity
         return this.dateTimeBuilder.buildTimeDimensionExpression(
           matchingJoinKey.sourceColumnObj,

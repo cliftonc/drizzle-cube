@@ -3,6 +3,7 @@ import { MySqlTable, getTableConfig as getMySqlTableConfig } from 'drizzle-orm/m
 import { PgTable, getTableConfig as getPgTableConfig } from 'drizzle-orm/pg-core'
 import { SingleStoreTable, getTableConfig as getSingleStoreTableConfig } from 'drizzle-orm/singlestore-core'
 import { SQLiteTable, getTableConfig as getSQLiteTableConfig } from 'drizzle-orm/sqlite-core'
+import { sameColumn } from '../cube-utils.js'
 import type { OptimiserEngineType } from './optimiser.js'
 import { getSnowflakePrimaryKeys } from './snowflake-primary-key.js'
 
@@ -44,5 +45,6 @@ export function isRecordKey(table: Table, columns: readonly unknown[], engine?: 
   if (is(table, SQLiteTable) && (key.length !== 1 || !key[0].primary || key[0].getSQLType().toLowerCase() !== 'integer')) {
     return false
   }
-  return key.length > 0 && key.length === columns.length && key.every(column => columns.includes(column))
+  return key.length > 0 && key.length === columns.length &&
+    key.every(column => columns.some(candidate => sameColumn(candidate, column)))
 }

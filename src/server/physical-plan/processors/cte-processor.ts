@@ -13,7 +13,6 @@ import type { PhysicalBuildDependencies, CTEBuildState } from './shared.js'
  */
 export function materializeCTEKeys(cte: CTEPreAggregate, timeDimensions: QueryNode['timeDimensions']) {
   const { joinKeys, downstreamJoinKeys } = cte
-  if (cte.cteReason !== 'fanOutPrevention' && !cte.deduplicateByJoinKey) return { joinKeys, downstreamJoinKeys }
   const cube = cte.cube.cube
   const occupied = new Map<string, unknown>()
   for (const [name, dimension] of Object.entries(cube.dimensions)) occupied.set(name.toLowerCase(), dimension.sql)

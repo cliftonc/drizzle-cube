@@ -32,7 +32,7 @@ import {
 import { materializeCTEKeys } from './processors/cte-processor.js'
 import { buildRecordKeyQuery } from './processors/record-key-processor.js'
 import { buildMixedOwnerQuery } from './processors/mixed-owner-processor.js'
-import { buildGroupedCountQuery, buildScalarSubtotalQuery } from './processors/grouped-count-processor.js'
+import { buildGroupedCountQuery, buildSubtotalQuery } from './processors/grouped-count-processor.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
 
 /**
@@ -76,7 +76,7 @@ export class DrizzlePlanBuilder {
         intermediateJoins: cte.intermediateJoins,
         cteType: cte.cteType,
         cteReason: cte.cteReason,
-        deduplicateByJoinKey: cte.deduplicateByJoinKey,
+        subtotalRollup: cte.subtotalRollup,
         fixedParentSubtotal: plan.fixedParentSubtotals?.includes(cte.cube.name)
       })),
       keysDeduplication: keysDeduplicationMeta,
@@ -329,8 +329,11 @@ export class DrizzlePlanBuilder {
       ? getCubesFromPlan(queryPlan)
       : new Map<string, Cube>([[queryPlan.primaryCube.name, queryPlan.primaryCube]])
 
+    // The subtotal rollup attaches its WITH clause to the outer SELECT.
+    const subtotal = queryPlan.preAggregationCTEs?.[0]
+    const joinState = subtotal?.subtotalRollup ? { ...cteState, ctes: [] } : cteState
     const selectFiltered = (selections: SelectionMap) => {
-      const joins = applyJoins(queryPlan, context, primaryCubeBase, selections, cteState, deps)
+      const joins = applyJoins(queryPlan, context, primaryCubeBase, selections, joinState, deps)
       return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
     }
 
@@ -338,9 +341,9 @@ export class DrizzlePlanBuilder {
       return buildMixedOwnerQuery(queryPlan.relatedAggregates, query, context, selectFiltered, this.queryBuilder)
     }
 
-    const subtotal = queryPlan.preAggregationCTEs?.[0]
-    if (subtotal?.deduplicateByJoinKey) {
-      return buildScalarSubtotalQuery(queryPlan.primaryCube, subtotal, query, context, selectFiltered, this.queryBuilder)
+    if (subtotal?.subtotalRollup) {
+      const groups = this.queryBuilder.buildGroupByFields(allCubes, query, context, queryPlan)
+      return buildSubtotalQuery(queryPlan.primaryCube, subtotal, query, context, groups, cteState, selectFiltered, this.queryBuilder)
     }
 
     const modifiedSelections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)

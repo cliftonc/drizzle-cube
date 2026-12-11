@@ -248,7 +248,7 @@ export interface CTEPreAggregate extends LogicalNodeBase {
    */
   cteReason: 'hasMany' | 'fanOutPrevention'
   /** Count each matched subtotal once while retaining the primary input rows. */
-  deduplicateByJoinKey?: boolean
+  subtotalRollup?: { primaryKey?: AnyColumn }
 }
 
 /**
