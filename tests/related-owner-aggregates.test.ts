@@ -214,6 +214,28 @@ describe('aggregates from related record owners', () => {
     })
   })
 
+  it('refuses a hasOne subtotal shared across multiple records in an output group', async () => {
+    const cubes = await getTestCubes()
+    const cube = cubes.get('Employees')!
+    const { employees, departments } = await getTestSchema()
+    cubes.set('Employees', {
+      ...cube,
+      joins: {
+        ...cube.joins,
+        Departments: {
+          targetCube: cubes.get('Departments')!, relationship: 'hasOne', sqlJoinType: 'inner',
+          on: [{ source: employees.id, target: departments.id }]
+        }
+      }
+    })
+    const run = new TestExecutor(new QueryExecutor(database), cubes, testSecurityContexts.org1)
+    await expect(run.executeQuery({
+      measures: ['Employees.avgSalary', 'Departments.totalBudget', 'Productivity.recordCount']
+    })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+    })
+  })
+
   it('counts distinct department IDs across repeated parent subtotals', async () => {
     const { employees, departments } = await getTestSchema()
     const { organisationId } = testSecurityContexts.org1
@@ -776,6 +798,23 @@ describe('PostgreSQL UUID owner keys', () => {
       await db.insert(branches).values({ region: 1, id: first, budget: 7 })
       await db.insert(staff).values([first, second].map(id => ({ id, branch: first, region: 1, salary: 1000 })))
       await db.insert(tasks).values([first, first, second].map(staffId => ({ staffId, category: 1 })))
+      const leftJoin = new SemanticLayerCompiler({ drizzle: db, engineType: 'postgres' })
+      leftJoin.registerCube(branchesCube)
+      leftJoin.registerCube({
+        ...staffCube,
+        dimensions: {
+          ...staffCube.dimensions,
+          region: { name: 'region', type: 'number', sql: staff.region },
+          branch: { name: 'branch', type: 'string', sql: staff.branch }
+        },
+        measures: { average: { name: 'average', type: 'avg', sql: staff.salary } },
+        joins: { Branches: { ...staffCube.joins!.Branches, sqlJoinType: 'left' } }
+      })
+      for (const group of [['Staff.region', 'Staff.branch'], ['Branches.region', 'Branches.id'], ['Staff.id']]) {
+        const { data } = await leftJoin.execute({ measures: ['Staff.average', 'Branches.budget'], dimensions: group }, {})
+        expect(data).toHaveLength(group[0] === 'Staff.id' ? 2 : 1)
+        for (const row of data) expect(row).toMatchObject({ 'Staff.average': 1000, 'Branches.budget': 7 })
+      }
       const layer = compiler(db)
       expect((await layer.execute({ measures: ['Staff.salary', 'Staff.count'], dimensions }, {})).data)
         .toEqual([{ 'Tasks.category': 1, 'Staff.salary': 2000, 'Staff.count': 2 }])

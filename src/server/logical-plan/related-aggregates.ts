@@ -184,16 +184,18 @@ function groupFixesParent(
   const base = resolveCubeBase(join.target.cube, context)
   if (!is(base.from, Table) || (!cte && base.joins?.length) || cte?.intermediateJoins?.length) return false
   const keys = getNonNullablePrimaryKey(base.from, engine)
+  const directRecordKey = isRecordKey(base.from, keys, engine)
   // Re-projecting an owner key for a downstream join adds no new CTE groups.
   if (cte?.downstreamJoinKeys?.some(edge => edge.throughJunction || edge.joinKeys.some(
     ({ sourceColumnObj }) => !sourceColumnObj || !keys.includes(sourceColumnObj)
   ))) return false
   const equalityJoin = join.joinType !== 'right' && join.joinType !== 'full' && !join.joinDef.on.some(edge => edge.as)
   const joinKeys = cte?.joinKeys ?? orientJoinKeys(join.joinDef.on, join.joinDef.relationship === 'hasMany')
-  return keys.length > 0 && keys.every(key => integral(key) && (grouped.has(key) || equalityJoin && joinKeys.some(
-    ({ sourceColumnObj, targetColumnObj }) => targetColumnObj === key && sourceColumnObj && integral(sourceColumnObj) &&
-      (grouped.has(sourceColumnObj) || sourceColumnObj.table === fixedChild)
-  )))
+  return keys.length > 0 && keys.every(key =>
+    grouped.has(key) && (integral(key) || directRecordKey) ||
+    equalityJoin && joinKeys.some(({ sourceColumnObj: fk, targetColumnObj }) => fk && targetColumnObj === key &&
+      (integral(key) && integral(fk) || engine === 'postgres' && key.getSQLType() === 'uuid' && fk.getSQLType() === 'uuid') &&
+      (grouped.has(fk) || fk.table === fixedChild)))
 }
 
 /** Refuse a fallback that repeats owner rows or collapses distinct parent subtotals. */
@@ -220,7 +222,10 @@ export function mixedAggregateFallbackDiagnostic(
     groupDefinitions.some(dim => dim && (dim.correlatesOn || !is(dim.sql, Column)))
 
   const primary = source.primaryCube.name
-  const parentJoins = new Map(source.joins.filter(join => join.relationship === 'belongsTo').map(join => [join.target.name, join]))
+  const parentSubtotals = new Map(source.ctes.filter(cte => cte.cteReason === 'fanOutPrevention')
+    .map(cte => [cte.cube.name, cte]))
+  const parentJoins = new Map(source.joins.filter(join => join.relationship === 'belongsTo' || parentSubtotals.has(join.target.name))
+    .map(join => [join.target.name, join]))
   if (!parentJoins.size) return
 
   const filteredMembers = new Set(flattenFilters(plan.filters).map(({ member }) => member).filter(member => {
@@ -249,8 +254,6 @@ export function mixedAggregateFallbackDiagnostic(
   const fixedChild = is(base.from, Table) && !base.joins?.length &&
     source.joins.every(join => join.joinType !== 'right' && join.joinType !== 'full') &&
     isRecordKey(base.from, primaryKey, engine) && primaryKey.every(key => groupedColumns.has(key)) ? base.from : undefined
-  const parentSubtotals = new Map(source.ctes.filter(cte =>
-    cte.cteReason === 'fanOutPrevention' && parentJoins.has(cte.cube.name)).map(cte => [cte.cube.name, cte]))
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
   const multiplied: string[] = []

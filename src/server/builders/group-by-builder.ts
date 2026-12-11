@@ -203,11 +203,12 @@ export class GroupByBuilder {
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
       const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (matchingJoinKey && matchingJoinKey.sourceColumnObj) {
+      if (cteInfo.cteReason !== 'fanOutPrevention' && matchingJoinKey?.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY instead of the CTE dimension
         return matchingJoinKey.sourceColumnObj
       }
-      // This dimension from CTE cube is not a join key - reference it from the CTE
+      // Group a parent subtotal by the same projected value used by SELECT.
+      // Unmatched rows on the other side of an outer join may have a different key.
       return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`
     }
 
@@ -229,7 +230,7 @@ export class GroupByBuilder {
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
       const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (matchingJoinKey && matchingJoinKey.sourceColumnObj) {
+      if (cteInfo.cteReason !== 'fanOutPrevention' && matchingJoinKey?.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY with time granularity
         return this.dateTimeBuilder.buildTimeDimensionExpression(
           matchingJoinKey.sourceColumnObj,
