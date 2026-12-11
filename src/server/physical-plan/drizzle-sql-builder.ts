@@ -679,6 +679,10 @@ export class DrizzleSqlBuilder {
         return cached
       }
     }
+    return this.buildDimensionFilter(dimension, context, filter)
+  }
+
+  buildDimensionFilter(dimension: Dimension, context: QueryContext, filter: FilterCondition): SQL | null {
     return this.filterBuilder.buildDimensionFilter(dimension, context, filter)
   }
 
