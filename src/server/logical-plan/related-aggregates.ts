@@ -181,19 +181,27 @@ function groupsRecord(table: Table, grouped: (column: Column) => boolean, engine
   return isRecordKey(table, keys, engine) && keys.every(grouped)
 }
 
-/** The grouping inside the CTE must preserve every value the outer join can distinguish. */
-function mergesSQLiteJoinValues(cte: CTEPreAggregate, plan: QueryNode, context: QueryContext): boolean {
-  const base = resolveCubeBase(cte.cube.cube, context)
-  if (!base.joins?.length) return false
+/** The grouping inside the CTE must preserve every value the outer joins can distinguish. */
+function subtotalCanMergeJoinValues(
+  cte: CTEPreAggregate, plan: QueryNode, primary: string, engine?: OptimiserEngineType
+): boolean {
+  if (engine !== 'sqlite' && engine !== 'mysql') return false
   const cteGroupsBy = (column: Column) =>
     cte.joinKeys.some(key => key.targetColumnObj === column) ||
     Boolean(cte.downstreamJoinKeys?.some(edge => edge.joinKeys.some(key => key.sourceColumnObj === column))) ||
     plan.dimensions.some(({ cube, localName }) => cube.name === cte.cube.name && cube.cube.dimensions[localName]?.sql === column)
-  // A NOCASE target can merge 'A' and 'a' before a BINARY source compares
-  // them. Grouping by the target row's integer PK keeps both values intact.
-  return cte.joinKeys.some(({ sourceColumnObj: fk, targetColumnObj: target }) =>
-    fk && target && target.table !== base.from && sqliteKeyCanMatchSeveralRows(fk, target, true) &&
-    !groupsRecord(target.table, cteGroupsBy, 'sqlite'))
+  const mergesJoinValues = (groupedKey?: Column, joinedKey?: Column) => {
+    if (!groupedKey || !joinedKey) return false
+    // A case-insensitive CTE key can group values that the join distinguishes.
+    // The schema objects do not carry the deployed column collations.
+    const comparisonCanDistinguishGroupedValues = engine === 'sqlite'
+      ? sqliteKeyCanMatchSeveralRows(joinedKey, groupedKey, true)
+      : /^(?:char|varchar|enum|set|(?:tiny|medium|long)?text)(?:\(|$)/i.test(groupedKey.getSQLType())
+    return comparisonCanDistinguishGroupedValues && !groupsRecord(groupedKey.table, cteGroupsBy, engine)
+  }
+  return cte.joinKeys.some(key => mergesJoinValues(key.targetColumnObj, key.sourceColumnObj)) ||
+    Boolean(cte.downstreamJoinKeys?.some(edge => edge.targetCubeName !== primary &&
+      edge.joinKeys.some(key => mergesJoinValues(key.sourceColumnObj, key.targetColumnObj))))
 }
 
 /** Each group identifies one parent through its integral key or the equality-joined FK. */
@@ -294,7 +302,7 @@ export function resolveAggregateFallback(
     parentJoins.get(cte.cube.name)?.joinDef.on.some(edge => edge.as) || cte.joinKeys.some(key => key.customPredicate) ||
     cte.intermediateJoins?.some(step => step.joinDef.on.some(edge => edge.as)) ||
     cte.downstreamJoinKeys?.some(edge => edge.targetCubeName !== primary && edge.joinKeys.some(key => key.customPredicate)) ||
-    (engine === 'sqlite' && mergesSQLiteJoinValues(cte, plan, context)))
+    subtotalCanMergeJoinValues(cte, plan, primary, engine))
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
   const multiplied: string[] = []
