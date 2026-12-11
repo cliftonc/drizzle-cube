@@ -18,7 +18,6 @@ import type { QueryAnalysis, PreAggregationAnalysis, PrimaryCubeAnalysis, JoinPa
 import type { SemanticQuery } from '../types/query.js'
 import type { OptimiserEngineType } from './optimiser.js'
 import type { LogicalPlanner } from './logical-planner.js'
-import { resolveCubeBase } from '../cube-utils.js'
 import { hasPostAggregationWindows } from '../measure-classification.js'
 import { t } from '../../i18n/runtime.js'
 import {
@@ -48,6 +47,7 @@ import { refusal, type ValidationDiagnostic } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 import { deduplicationRowSource, measuredCubes } from './planner-utils.js'
 import { buildOwnerAggregateSource, customJoinAggregateDiagnostic } from './aggregate-source.js'
+import { subtotalSlicesBaseRecord } from './related-aggregates.js'
 import { incompleteLegacyRecordKey } from './record-key-deduplication.js'
 
 /** The joins that lead from the primary cube to a cube in a join plan, in order. */
@@ -501,13 +501,8 @@ export class LogicalPlanBuilder {
       const owner = classification.multiplied[0].cube.cube
       const diagnostic = incompleteLegacyRecordKey(owner, ctx, this.engine, query.measures ?? [])
       const subtotal = simpleSource.ctes.find(cte => cte.cube.name === owner.name && cte.cteReason === 'fanOutPrevention')
-      if (subtotal) {
-        const base = resolveCubeBase(owner, ctx)
-        // The keys plan aggregates by the owner's PK alone. An input joined
-        // to an internal table can select a different slice of the same owner.
-        if (base.joins?.length && subtotal.joinKeys.some(key => key.targetColumnObj?.table !== base.from)) {
-          return { source: simpleSource, strategy: 'ctePreAggregateFallback', classification, preAggregationCTEs, diagnostic }
-        }
+      if (subtotal && subtotalSlicesBaseRecord(subtotal, simpleSource, query, ctx)) {
+        return { source: simpleSource, strategy: 'ctePreAggregateFallback', classification, preAggregationCTEs, diagnostic }
       }
       const source = diagnostic ? simpleSource : this.buildKeysDeduplicationSource(simpleSource, classification)
       return { source, strategy, classification, preAggregationCTEs, diagnostic }

@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3'
 import { and, countDistinct, eq, gt, gte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
-import { int as mysqlInt, mysqlTable, varchar } from 'drizzle-orm/mysql-core'
+import { customType, int as mysqlInt, mysqlTable, varchar } from 'drizzle-orm/mysql-core'
 import { drizzle as mysqlDrizzle } from 'drizzle-orm/mysql2'
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js'
 import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, real, uuid } from 'drizzle-orm/pg-core'
@@ -799,7 +799,7 @@ it('preserves case-sensitive join matches across SQLite subtotal grouping', asyn
   }
 })
 
-it('checks SQLite text join keys on the subtotal base table', async () => {
+it.each(['belongsTo', 'hasMany'] as const)('checks SQLite text join keys on the subtotal base table (%s)', async relationship => {
   const departments = sqliteTable('departments', { id: integer().primaryKey(), code: text(), amount: integer() })
   const employees = sqliteTable('employees', { ref: text(), salary: integer() })
   const parent = defineCube('Departments', {
@@ -814,7 +814,7 @@ it('checks SQLite text join keys on the subtotal base table', async () => {
     sql: () => ({ from: employees, where: sql`true` }),
     dimensions: { ref: { name: 'ref', type: 'string', sql: employees.ref } },
     measures: { average: { name: 'average', type: 'avg', sql: employees.salary } },
-    joins: { Departments: { targetCube: parent, relationship: 'belongsTo', sqlJoinType: 'inner',
+    joins: { Departments: { targetCube: parent, relationship, sqlJoinType: 'inner',
       on: [{ source: employees.ref, target: departments.code }] } }
   })
   const database = new Database(':memory:')
@@ -844,26 +844,35 @@ it('checks SQLite text join keys on the subtotal base table', async () => {
   }
 })
 
-it.skipIf(getTestDatabaseType() !== 'mysql')('checks MySQL text keys on both sides of a subtotal join', async () => {
+it.skipIf(getTestDatabaseType() !== 'mysql').each([false, true])(
+  'checks MySQL text keys on both sides of a subtotal join (custom column: %s)', async custom => {
+  const code = custom ? customType<{ data: string }>({
+    dataType: () => 'varchar (12) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci'
+  })() : varchar({ length: 12 })
+  const codeDimension = custom ? 'Code' : 'code'
+  const codeMember = `Departments.${codeDimension}`
   const departments = mysqlTable('collation_departments', { id: mysqlInt().primaryKey() })
   const budgets = mysqlTable('collation_budgets', {
-    id: mysqlInt().primaryKey(), departmentId: mysqlInt(), code: varchar({ length: 12 }), amount: mysqlInt()
+    id: mysqlInt().primaryKey(), departmentId: mysqlInt(), code, amount: mysqlInt()
   })
   const employees = mysqlTable('collation_employees', {
     departmentId: mysqlInt(), ref: varchar({ length: 12 }), salary: mysqlInt()
   })
-  const codes = mysqlTable('collation_codes', { id: mysqlInt().primaryKey(), code: varchar({ length: 12 }) })
+  const codes = mysqlTable('collation_codes', { id: mysqlInt(), code: varchar({ length: 12 }).primaryKey(), weight: mysqlInt() })
   const codeCube = defineCube('Codes', {
     sql: () => ({ from: codes, where: sql`true` }),
-    dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: codes.id } },
-    measures: {}
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: codes.id },
+      code: { name: 'code', type: 'string', primaryKey: true, sql: codes.code }
+    },
+    measures: { maximum: { name: 'maximum', type: 'max', sql: codes.weight } }
   })
   const parent = defineCube('Departments', {
     sql: () => ({ from: departments, where: sql`true`,
       joins: [{ table: budgets, on: eq(departments.id, budgets.departmentId), type: 'inner' }] }),
     dimensions: {
       id: { name: 'id', type: 'number', primaryKey: true, sql: departments.id },
-      code: { name: 'code', type: 'string', sql: budgets.code },
+      [codeDimension]: { name: codeDimension, type: 'string', sql: budgets.code },
       budgetId: { name: 'budgetId', type: 'number', sql: budgets.id }
     },
     measures: {
@@ -890,17 +899,17 @@ it.skipIf(getTestDatabaseType() !== 'mysql')('checks MySQL text keys on both sid
       code VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci, amount INTEGER)`)
     await database.query(`CREATE TEMPORARY TABLE collation_employees (departmentId INTEGER,
       ref VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, salary INTEGER)`)
-    await database.query(`CREATE TEMPORARY TABLE collation_codes (id INTEGER PRIMARY KEY,
-      code VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin)`)
+    await database.query(`CREATE TEMPORARY TABLE collation_codes (id INTEGER,
+      code VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY, weight INTEGER)`)
     await database.query('INSERT INTO collation_departments VALUES (1)')
     await database.query("INSERT INTO collation_budgets VALUES (3, 1, 'A', 100), (4, 1, 'a', 200)")
     await database.query("INSERT INTO collation_employees VALUES (1, 'A', 50), (1, 'a', 70)")
-    await database.query("INSERT INTO collation_codes VALUES (3, 'A'), (4, 'a')")
+    await database.query("INSERT INTO collation_codes VALUES (3, 'A', 10), (4, 'a', 20)")
     const layer = new SemanticLayerCompiler({ drizzle: mysqlDrizzle(database), engineType: 'mysql' })
     layer.registerCube(child)
     layer.registerCube(parent)
     const measures = ['Employees.salary', 'Departments.budget']
-    await expect(layer.execute({ measures, dimensions: ['Departments.id', 'Departments.code'] }, {}))
+    await expect(layer.execute({ measures, dimensions: ['Departments.id', codeMember] }, {}))
       .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
     const { data } = await layer.execute({ measures, dimensions: ['Departments.id', 'Departments.budgetId'],
       order: { 'Departments.budgetId': 'asc' } }, {})
@@ -920,16 +929,160 @@ it.skipIf(getTestDatabaseType() !== 'mysql')('checks MySQL text keys on both sid
     const downstreamMeasures = ['Employees.average', 'Departments.maximum']
     await expect(downstream.execute({ measures: downstreamMeasures, dimensions: ['Codes.id'] }, {}))
       .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
-    const keyed = await downstream.execute({ measures: downstreamMeasures, dimensions: ['Codes.id', 'Departments.budgetId'],
+    const keyed = await downstream.execute({ measures: downstreamMeasures, dimensions: ['Codes.id', 'Codes.code', 'Departments.budgetId'],
       order: { 'Codes.id': 'asc' } }, {})
     expect(keyed.data).toEqual([
-      { 'Codes.id': 3, 'Departments.budgetId': 3, 'Employees.average': 60, 'Departments.maximum': 100 },
-      { 'Codes.id': 4, 'Departments.budgetId': 4, 'Employees.average': 60, 'Departments.maximum': 200 }
+      { 'Codes.id': 3, 'Codes.code': 'A', 'Departments.budgetId': 3, 'Employees.average': 60, 'Departments.maximum': 100 },
+      { 'Codes.id': 4, 'Codes.code': 'a', 'Departments.budgetId': 4, 'Employees.average': 60, 'Departments.maximum': 200 }
+    ])
+
+    const measureOnly = [...downstreamMeasures, 'Codes.maximum']
+    await expect(downstream.execute({ measures: measureOnly, dimensions: [codeMember] }, {}))
+      .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+    const keyedSubtotals = await downstream.execute({
+      measures: measureOnly,
+      dimensions: [codeMember, 'Departments.budgetId'],
+      order: { 'Departments.budgetId': 'asc' }
+    }, {})
+    expect(keyedSubtotals.data).toEqual([
+      { [codeMember]: 'A', 'Departments.budgetId': 3, 'Employees.average': 60, 'Departments.maximum': 100, 'Codes.maximum': 10 },
+      { [codeMember]: 'a', 'Departments.budgetId': 4, 'Employees.average': 60, 'Departments.maximum': 200, 'Codes.maximum': 20 }
     ])
   } finally {
     await database.end()
   }
 })
+
+it.each(['maximum by code', 'rollup by budget'] as const)('preserves SQLite downstream grain (%s)', async grouping => {
+  const departments = sqliteTable('departments', { id: integer().primaryKey() })
+  const budgets = sqliteTable('budgets', { id: integer().primaryKey(), dept: integer(), code: text(), amount: integer() })
+  const employees = sqliteTable('employees', { dept: integer(), salary: integer() })
+  const codes = sqliteTable('codes', { id: integer().primaryKey(), code: text(), label: text() })
+  const codeCube = defineCube('Codes', {
+    sql: () => ({ from: codes, where: sql`true` }),
+    dimensions: {
+      id: { name: 'id', type: 'number', primaryKey: true, sql: codes.id },
+      label: { name: 'label', type: 'string', sql: codes.label }
+    },
+    measures: {}
+  })
+  const departmentCube = defineCube('Departments', {
+    sql: () => ({ from: departments, where: sql`true`, joins: [
+      { table: budgets, on: eq(departments.id, budgets.dept), type: 'inner' }
+    ] }),
+    dimensions: {
+      id: { name: 'id', type: 'number', primaryKey: true, sql: departments.id },
+      budgetId: { name: 'budgetId', type: 'number', sql: budgets.id }
+    },
+    measures: {
+      maximum: { name: 'maximum', type: 'max', sql: budgets.amount },
+      budget: { name: 'budget', type: 'sum', sql: budgets.amount }
+    },
+    joins: { Codes: { targetCube: codeCube, relationship: 'belongsTo', sqlJoinType: 'inner',
+      on: [{ source: budgets.code, target: codes.code }] } }
+  })
+  const employeeCube = defineCube('Employees', {
+    sql: () => ({ from: employees, where: sql`true` }),
+    dimensions: {},
+    measures: {
+      average: { name: 'average', type: 'avg', sql: employees.salary },
+      salary: { name: 'salary', type: 'sum', sql: employees.salary }
+    },
+    joins: { Departments: { targetCube: departmentCube, relationship: 'belongsTo', sqlJoinType: 'inner',
+      on: [{ source: employees.dept, target: departments.id }] } }
+  })
+  const database = new Database(':memory:')
+  try {
+    database.exec(`
+      CREATE TABLE departments (id INTEGER PRIMARY KEY);
+      CREATE TABLE budgets (id INTEGER PRIMARY KEY, dept INTEGER, code TEXT COLLATE NOCASE, amount INTEGER);
+      CREATE TABLE employees (dept INTEGER, salary INTEGER);
+      CREATE TABLE codes (id INTEGER PRIMARY KEY, code TEXT COLLATE BINARY UNIQUE, label TEXT);
+      INSERT INTO departments VALUES (1), (2);
+      INSERT INTO budgets VALUES (3, 1, 'A', 100), (4, 1, 'a', 200), (5, 2, 'B', 300);
+      INSERT INTO employees VALUES (1, 50), (1, 70), (2, 90);
+      INSERT INTO codes VALUES (3, 'a', 'common'), (5, 'b', 'common');
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+    for (const cube of [employeeCube, departmentCube, codeCube]) layer.registerCube(cube)
+    const byCode = { dimensions: ['Codes.id'], order: { 'Codes.id': 'asc' as const } }
+    if (grouping === 'maximum by code') {
+      const average = await layer.execute({ ...byCode, measures: ['Employees.average', 'Departments.maximum'] }, {})
+      expect(average.data).toEqual([
+        { 'Codes.id': 3, 'Employees.average': 60, 'Departments.maximum': 200 },
+        { 'Codes.id': 5, 'Employees.average': 90, 'Departments.maximum': 300 }
+      ])
+      return
+    }
+
+    database.exec("UPDATE budgets SET code = 'C' WHERE id = 4; INSERT INTO codes VALUES (4, 'c', 'common');")
+    for (const parent of ['Departments.maximum', 'Departments.budget']) {
+      const query = {
+        ...byCode, measures: ['Employees.salary', parent],
+        dimensions: [...byCode.dimensions, 'Departments.budgetId', ...(parent.endsWith('budget') ? ['Departments.id'] : [])]
+      }
+      const owner = parent.endsWith('budget')
+      expect((await layer.execute(query, {})).data).toEqual([
+        { 'Codes.id': 3, 'Departments.budgetId': 3, 'Employees.salary': 120, [parent]: 100, ...(owner ? { 'Departments.id': 1 } : {}) },
+        { 'Codes.id': 4, 'Departments.budgetId': 4, 'Employees.salary': 120, [parent]: 200, ...(owner ? { 'Departments.id': 1 } : {}) },
+        { 'Codes.id': 5, 'Departments.budgetId': 5, 'Employees.salary': 90, [parent]: 300, ...(owner ? { 'Departments.id': 2 } : {}) }
+      ])
+    }
+    await expect(layer.execute({ measures: ['Employees.salary', 'Departments.maximum'], dimensions: ['Codes.label'] }, {}))
+      .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+  } finally {
+    database.close()
+  }
+})
+
+it.each(['text key', 'text comparison', 'custom comparison'] as const)(
+  'refuses a legacy keys rollup without a valid record grain (%s)', async comparison => {
+    const departments = sqliteTable('departments', {
+      id: comparison === 'text key' ? integer() : integer().primaryKey(), code: text().notNull(), amount: integer()
+    },
+      table => comparison === 'text key' ? [primaryKey({ columns: [table.code] })] : [])
+    const employees = sqliteTable('employees', { dept: integer(), ref: text(), salary: integer() })
+    const parent = defineCube('Departments', {
+      sql: () => ({ from: departments, where: sql`true` }),
+      dimensions: {
+        id: { name: 'id', type: 'number', primaryKey: comparison !== 'text key', sql: departments.id },
+        code: { name: 'code', type: 'string', primaryKey: comparison === 'text key', sql: departments.code }
+      },
+      measures: { budget: { name: 'budget', type: 'sum', sql: departments.amount } }
+    })
+    const child = defineCube('Employees', {
+      sql: () => ({ from: employees, where: sql`true` }),
+      dimensions: { ref: { name: 'ref', type: 'string', sql: employees.ref } },
+      measures: { salary: { name: 'salary', type: 'sum', sql: employees.salary } },
+      joins: { Departments: { targetCube: parent, relationship: 'belongsTo', sqlJoinType: 'left', on: [
+        comparison === 'custom comparison'
+          ? { source: employees.dept, target: departments.id, as: (source, target) => sql`${target} <= ${source}` }
+          : { source: employees.ref, target: departments.code }
+      ] } }
+    })
+    const database = new Database(':memory:')
+    try {
+      database.exec(comparison === 'text key' ? `
+        CREATE TABLE departments (id INTEGER, code TEXT NOT NULL COLLATE NOCASE, amount INTEGER,
+          PRIMARY KEY (code COLLATE BINARY));
+        CREATE TABLE employees (dept INTEGER, ref TEXT COLLATE BINARY, salary INTEGER);
+      ` : `
+        CREATE TABLE departments (id INTEGER PRIMARY KEY, code TEXT COLLATE BINARY UNIQUE, amount INTEGER);
+        CREATE TABLE employees (dept INTEGER, ref TEXT COLLATE NOCASE, salary INTEGER);
+      `)
+      database.exec("INSERT INTO departments VALUES (1, 'A', 100), (2, 'a', 200); INSERT INTO employees VALUES (2, 'A', 50);")
+      const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+      layer.registerCube(child)
+      layer.registerCube(parent)
+      await expect(layer.execute({
+        measures: ['Employees.salary', 'Departments.budget'],
+        dimensions: comparison === 'text key' ? ['Employees.ref'] : []
+      }, {})).rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+    } finally {
+      database.close()
+    }
+  }
+)
 
 it('combines multiple parent subtotals in a single-owner calculation and its HAVING filter', async () => {
   const parents = sqliteTable('parents', { id: integer().primaryKey(), budget: integer() })

@@ -29,7 +29,8 @@ export function materializeCTEKeys(cte: CTEPreAggregate, timeDimensions: QueryNo
     const existing = aliases.get(column)
     if (existing) return existing
     let name = originalName
-    while (occupied.has(name.toLowerCase()) && occupied.get(name.toLowerCase()) !== column) {
+    while (occupied.has(name.toLowerCase()) &&
+      (occupied.get(name.toLowerCase()) !== column || cube.dimensions[name]?.sql !== column)) {
       name = `__join_key_${++index}`
     }
     occupied.set(name.toLowerCase(), column)
