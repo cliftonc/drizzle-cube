@@ -15,15 +15,9 @@ describe('hasIntrinsicChartHeight', () => {
     expect(hasIntrinsicChartHeight('proportionBar')).toBe(true)
   })
 
-  it('exempts KPI charts in the compact layout', () => {
-    expect(hasIntrinsicChartHeight('kpiNumber', { layout: 'compact' })).toBe(true)
-    expect(hasIntrinsicChartHeight('kpiDelta', { layout: 'compact' })).toBe(true)
-  })
-
-  it('keeps the floor for KPI charts in the default layout', () => {
-    expect(hasIntrinsicChartHeight('kpiNumber', { layout: 'auto' })).toBe(false)
-    expect(hasIntrinsicChartHeight('kpiNumber', {})).toBe(false)
-    expect(hasIntrinsicChartHeight('kpiNumber')).toBe(false)
+  it('exempts KPI charts, which fit a short box on their own', () => {
+    expect(hasIntrinsicChartHeight('kpiNumber')).toBe(true)
+    expect(hasIntrinsicChartHeight('kpiDelta')).toBe(true)
   })
 
   it('keeps the floor for ordinary charts', () => {
@@ -32,20 +26,8 @@ describe('hasIntrinsicChartHeight', () => {
     expect(hasIntrinsicChartHeight('table')).toBe(false)
   })
 
-  it('ignores a stale compact layout left behind by a chart type change', () => {
-    // setChartType carries the whole displayConfig across, so a portlet that
-    // was a compact KPI still holds layout: 'compact' once it becomes a bar or
-    // line chart. Honouring it there would strip the floor from a chart that
-    // needs it, collapsing it in exactly the short rows this exemption exists
-    // to fix.
-    expect(hasIntrinsicChartHeight('bar', { layout: 'compact' })).toBe(false)
-    expect(hasIntrinsicChartHeight('line', { layout: 'compact' })).toBe(false)
-    expect(hasIntrinsicChartHeight('area', { layout: 'compact' })).toBe(false)
-    expect(hasIntrinsicChartHeight('pie', { layout: 'compact' })).toBe(false)
-  })
-
-  it('exempts content-sized types regardless of layout', () => {
-    expect(hasIntrinsicChartHeight('markdown', { layout: 'compact' })).toBe(true)
-    expect(hasIntrinsicChartHeight('proportionBar', { layout: 'auto' })).toBe(true)
+  it('keeps the floor for a chart that is not a KPI', () => {
+    expect(hasIntrinsicChartHeight('area')).toBe(false)
+    expect(hasIntrinsicChartHeight('pie')).toBe(false)
   })
 })

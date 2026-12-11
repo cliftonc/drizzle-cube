@@ -16,6 +16,27 @@ const VARIANT_STYLE: Record<KpiStateVariant, React.CSSProperties> = {
   }
 }
 
+/** The min height of the default KPI layout. A shorter box clips its content. */
+export const KPI_DEFAULT_LAYOUT_MIN_HEIGHT = 200
+
+/**
+ * Whether a KPI card shows the compact layout.
+ *
+ * The card shows it when `displayConfig.layout` is `'compact'`. It also shows
+ * it when the box that holds the card is shorter than the min height of the
+ * default layout, because the default layout would not fit there.
+ *
+ * @param layout - The `displayConfig.layout` of the card.
+ * @param availableHeight - The content height of the parent box, or 0 when it is not known.
+ */
+export function showsCompactKpiLayout(
+  layout: 'auto' | 'compact' | undefined,
+  availableHeight: number
+): boolean {
+  return layout === 'compact' ||
+    (availableHeight > 0 && availableHeight < KPI_DEFAULT_LAYOUT_MIN_HEIGHT)
+}
+
 /**
  * Resolve the shared `height`/`minHeight` style used by every KPI card state.
  *
@@ -24,7 +45,7 @@ const VARIANT_STYLE: Record<KpiStateVariant, React.CSSProperties> = {
  */
 export function kpiHeightStyle(
   height: string | number,
-  minHeight: string | number = '200px'
+  minHeight: string | number = `${KPI_DEFAULT_LAYOUT_MIN_HEIGHT}px`
 ): React.CSSProperties {
   return {
     height: height === '100%' ? '100%' : height,

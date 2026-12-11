@@ -89,7 +89,7 @@ export function PortletChartView(props: PortletChartViewProps) {
     refreshId
   } = props
 
-  const hasIntrinsicHeight = hasIntrinsicChartHeight(chartType, displayConfig)
+  const hasIntrinsicHeight = hasIntrinsicChartHeight(chartType)
 
   return (
     <>
