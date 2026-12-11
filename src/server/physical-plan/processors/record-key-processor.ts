@@ -48,7 +48,7 @@ export function buildRecordKeyQuery(
     const alias = index === 0 ? 'owner_key' : `owner_key_${index}`
     let matchedKey = sql`${key}`
     if (filteredOwner) {
-      const joinKey = filteredOwner.joinKeys.find(join => join.targetColumn === key.name)
+      const joinKey = filteredOwner.joinKeys.find(join => join.targetColumnObj === key)
       if (!joinKey) throw new Error('Record key aggregation requires the planned filtered owner key')
       matchedKey = sql`${sql.identifier(filteredOwner.cteAlias)}.${sql.identifier(joinKey.targetColumn)}`
     }

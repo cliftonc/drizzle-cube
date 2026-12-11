@@ -466,9 +466,13 @@ export interface CompiledCube
  * Describes how a CTE should be joined to the main query
  */
 export interface JoinKeyInfo {
-  /** Column name in the source table */
+  /** Actual outer cube for this CTE input, when joined directly to a cube. */
+  sourceCubeName?: string
+  /** The declared join predicate requires more than equality of the two exported keys. */
+  customPredicate?: true
+  /** Source column name, or its exported alias when the source is a CTE. */
   sourceColumn: string
-  /** Column name in the target table (CTE) */
+  /** Target column name, or its exported alias when the target is a CTE. */
   targetColumn: string
   /** Optional Drizzle column object for source */
   sourceColumnObj?: AnyColumn

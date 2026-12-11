@@ -7,16 +7,50 @@
  * readable and individually testable.
  */
 
-import type { Cube, CubeJoin, SemanticQuery } from '../types/index.js'
+import type { AnyColumn } from 'drizzle-orm'
+import type { Cube, CubeJoin, JoinKeyInfo, SemanticQuery } from '../types/index.js'
 import { resolveCubeReference } from '../cube-utils.js'
 import { extractCubeNamesFromFilter } from './planner-utils.js'
 
 /** A resolved CTE join key (column names plus the underlying column objects). */
-export interface CTEJoinKey {
-  sourceColumn: string
-  targetColumn: string
-  sourceColumnObj: any
-  targetColumnObj: any
+export interface CTEJoinKey extends JoinKeyInfo {
+  sourceColumnObj: AnyColumn
+  targetColumnObj: AnyColumn
+}
+
+/** Allocate CTE export names once so SELECT and ON refer to the same column.
+ * Two internally joined tables can both have an id, and a public dimension
+ * or a time bucket can occupy the key's usual name.
+ */
+export function assignCTEKeyAliases(
+  cube: Cube, joinKeys: CTEJoinKey[], downstream: { joinKeys: CTEJoinKey[] }[], query: SemanticQuery
+): void {
+  const occupied = new Map<string, unknown>()
+  for (const [name, dimension] of Object.entries(cube.dimensions)) {
+    occupied.set(name.toLowerCase(), dimension.sql)
+  }
+  for (const name of Object.keys(cube.measures)) occupied.set(name.toLowerCase(), null)
+  for (const time of query.timeDimensions ?? []) {
+    const [owner, field] = time.dimension.split('.')
+    if (owner === cube.name && time.granularity) occupied.set(field.toLowerCase(), null)
+  }
+  const aliases = new Map<AnyColumn, string>()
+  let index = 0
+  function exportName(column: AnyColumn): string {
+    const existing = aliases.get(column)
+    if (existing) return existing
+    let name = column.name
+    while (occupied.has(name.toLowerCase()) && occupied.get(name.toLowerCase()) !== column) {
+      name = `__join_key_${++index}`
+    }
+    occupied.set(name.toLowerCase(), column)
+    aliases.set(column, name)
+    return name
+  }
+  for (const key of joinKeys) key.targetColumn = exportName(key.targetColumnObj)
+  for (const edge of downstream) {
+    for (const key of edge.joinKeys) key.sourceColumn = exportName(key.sourceColumnObj)
+  }
 }
 
 /** A join definition located relative to a primary/target cube pair. */
@@ -38,7 +72,8 @@ export function orientJoinKeys(on: CubeJoin['on'], reversed?: boolean): CTEJoinK
       sourceColumn: source.name,
       targetColumn: target.name,
       sourceColumnObj: source,
-      targetColumnObj: target
+      targetColumnObj: target,
+      ...(joinOn.as ? { customPredicate: true as const } : {})
     }
   })
 }
@@ -61,6 +96,7 @@ function deriveBelongsToManyJoinKeys(
   if (isDefinedOnPrimary) {
     // targetKey connects junction -> CTE cube
     return through.targetKey.map(tk => ({
+      ...(tk.as ? { customPredicate: true as const } : {}),
       sourceColumn: tk.source.name, // junction table column
       targetColumn: tk.target.name, // CTE cube column
       sourceColumnObj: tk.source,
@@ -72,6 +108,7 @@ function deriveBelongsToManyJoinKeys(
   // sourceKey[].source = CTE cube's column (CTE SELECT/GROUP BY via targetColumnObj)
   // sourceKey[].target = junction column (outer join condition via sourceColumnObj)
   return through.sourceKey.map(sk => ({
+    ...(sk.as ? { customPredicate: true as const } : {}),
     sourceColumn: sk.target.name,
     targetColumn: sk.source.name,
     sourceColumnObj: sk.target,
@@ -100,6 +137,7 @@ export function deriveDownstreamJoinKeys(joinDef: CubeJoin): CTEJoinKey[] {
     // sourceKey[].source = CTE cube's column (CTE SELECT via sourceColumnObj)
     // sourceKey[].target = junction table column
     return joinDef.through.sourceKey.map(sk => ({
+      ...(sk.as ? { customPredicate: true as const } : {}),
       sourceColumn: sk.source.name,
       targetColumn: sk.target.name,
       sourceColumnObj: sk.source,

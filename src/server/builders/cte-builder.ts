@@ -138,7 +138,9 @@ export class CTEBuilder {
   ): void {
     for (const joinKey of cteInfo.joinKeys) {
       if (!joinKey.targetColumnObj) continue
-      cteSelections[joinKey.targetColumn] = joinKey.targetColumnObj
+      cteSelections[joinKey.targetColumn] = joinKey.targetColumn === joinKey.targetColumnObj.name
+        ? joinKey.targetColumnObj
+        : sql`${joinKey.targetColumnObj}`.as(joinKey.targetColumn)
 
       // Also add an aliased version if there's a matching dimension with a different name
       // This allows the main query to reference it by dimension name
@@ -159,7 +161,9 @@ export class CTEBuilder {
     for (const downstream of cteInfo.downstreamJoinKeys) {
       for (const joinKey of downstream.joinKeys) {
         if (joinKey.sourceColumnObj) {
-          cteSelections[joinKey.sourceColumn] = joinKey.sourceColumnObj
+          cteSelections[joinKey.sourceColumn] = joinKey.sourceColumn === joinKey.sourceColumnObj.name
+            ? joinKey.sourceColumnObj
+            : sql`${joinKey.sourceColumnObj}`.as(joinKey.sourceColumn)
         }
       }
     }
@@ -347,7 +351,7 @@ export class CTEBuilder {
 
   /**
    * Build the GROUP BY fields for a pre-aggregation CTE: join keys, downstream
-   * join keys, and requested dimensions / time dimensions. De-dupes named columns.
+   * join keys, and requested dimensions / time dimensions. Deduplicate join keys by column identity.
    */
   private buildCTEGroupByFields(
     cteInfo: CTEInfo,
@@ -356,21 +360,11 @@ export class CTEBuilder {
     context: QueryContext
   ): any[] {
     const cubeName = cube.name
-    const groupByFields: any[] = []
-    const addedColumnNames = new Set<string>() // Track added columns to avoid duplicates
-
-    // Add column if not already present (named columns de-duped; expressions added directly)
-    const addGroupByField = (col: any) => {
-      const colName = col?.name || (typeof col === 'string' ? col : null)
-      if (colName && !addedColumnNames.has(colName)) {
-        addedColumnNames.add(colName)
-        groupByFields.push(col)
-      } else if (!colName) {
-        groupByFields.push(col)
-      }
-    }
-
-    this.addJoinKeyGroupBy(addGroupByField, cteInfo)
+    const joinColumns = [
+      ...cteInfo.joinKeys.map(key => key.targetColumnObj),
+      ...(cteInfo.downstreamJoinKeys ?? []).flatMap(edge => edge.joinKeys.map(key => key.sourceColumnObj))
+    ]
+    const groupByFields: any[] = [...new Set(joinColumns.filter(Boolean))]
 
     // Add requested dimensions from this cube to GROUP BY
     for (const dimensionName of query.dimensions || []) {
@@ -391,32 +385,6 @@ export class CTEBuilder {
     }
 
     return groupByFields
-  }
-
-  /**
-   * Add join keys (and downstream join keys) to the CTE GROUP BY via the de-dupe
-   * callback.
-   */
-  private addJoinKeyGroupBy(
-    addGroupByField: (col: any) => void,
-    cteInfo: CTEInfo
-  ): void {
-    for (const joinKey of cteInfo.joinKeys) {
-      if (joinKey.targetColumnObj) {
-        addGroupByField(joinKey.targetColumnObj)
-      }
-    }
-
-    // Add downstream join keys (so downstream cubes can join through this CTE)
-    if (cteInfo.downstreamJoinKeys) {
-      for (const downstream of cteInfo.downstreamJoinKeys) {
-        for (const joinKey of downstream.joinKeys) {
-          if (joinKey.sourceColumnObj) {
-            addGroupByField(joinKey.sourceColumnObj)
-          }
-        }
-      }
-    }
   }
 
   /**
@@ -472,9 +440,15 @@ export class CTEBuilder {
     }
 
     for (const candidate of queryPlan.preAggregationCTEs) {
-      if (candidate.cube.name === currentCteInfo.cube.name) {
+      if (candidate.cube.name === currentCteInfo.cube.name ||
+          (joinKey.sourceCubeName && candidate.cube.name !== joinKey.sourceCubeName)) {
         continue
       }
+
+      const exported = candidate.downstreamJoinKeys?.find(edge => edge.targetCubeName === currentCteInfo.cube.name)
+        ?.joinKeys.find(key => key.sourceColumnObj === joinKey.sourceColumnObj)?.sourceColumn ??
+        candidate.joinKeys.find(key => key.targetColumnObj === joinKey.sourceColumnObj)?.targetColumn
+      if (exported) return sql`${sql.identifier(candidate.cteAlias)}.${sql.identifier(exported)}`
 
       for (const [dimensionName, dimension] of Object.entries(candidate.cube.dimensions || {}) as Array<[string, any]>) {
         if (typeof dimension.sql === 'function') {

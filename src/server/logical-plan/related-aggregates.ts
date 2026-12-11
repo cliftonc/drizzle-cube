@@ -178,8 +178,8 @@ export function distinctSubtotalKey(measure: Measure, cte: Partial<Pick<PreAggre
 
 /** Each group identifies one parent through its integral key or the equality-joined FK. */
 function groupFixesParent(
-  join: JoinRef, cte: CTEPreAggregate | undefined, grouped: Set<Column>,
-  context: QueryContext, engine?: OptimiserEngineType, fixedChild?: Table
+  join: JoinRef, cte: CTEPreAggregate | undefined, grouped: (cube: string | undefined, column: Column) => boolean,
+  context: QueryContext, engine?: OptimiserEngineType, fixedChild?: { role: string; table: Table }
 ) {
   const base = resolveCubeBase(join.target.cube, context)
   if (!is(base.from, Table) || (!cte && base.joins?.length) || cte?.intermediateJoins?.length) return false
@@ -192,13 +192,14 @@ function groupFixesParent(
   const equalityJoin = join.joinType !== 'right' && join.joinType !== 'full' && !join.joinDef.on.some(edge => edge.as)
   const joinKeys = cte?.joinKeys ?? orientJoinKeys(join.joinDef.on, join.joinDef.relationship === 'hasMany')
   const fixedByJoin = (key: Column) => equalityJoin &&
-    joinKeys.some(({ sourceColumnObj: fk, targetColumnObj }) => fk && targetColumnObj === key &&
+    joinKeys.some(({ sourceColumnObj: fk, targetColumnObj, sourceCubeName = join.sourceCubeName, customPredicate }) =>
+      !customPredicate && fk && targetColumnObj === key &&
       (integral(key) && integral(fk) || engine === 'postgres' && key.getSQLType() === 'uuid' && fk.getSQLType() === 'uuid') &&
-      (grouped.has(fk) || fk.table === fixedChild))
-  if (!keys.length || !keys.every(key => grouped.has(key) && (integral(key) || directRecordKey) || fixedByJoin(key))) return false
+      (grouped(sourceCubeName, fk) || (fixedChild?.table === fk.table && fixedChild?.role === sourceCubeName)))
+  if (!keys.length || !keys.every(key => grouped(join.target.name, key) && (integral(key) || directRecordKey) || fixedByJoin(key))) return false
   // An internal join can split one base record into a subtotal per joined key.
   return !base.joins?.length || Boolean(cte?.joinKeys.every(({ targetColumnObj }) =>
-    targetColumnObj && (targetColumnObj.table === base.from || grouped.has(targetColumnObj) || fixedByJoin(targetColumnObj))))
+    targetColumnObj && (targetColumnObj.table === base.from || grouped(join.target.name, targetColumnObj) || fixedByJoin(targetColumnObj))))
 }
 
 /** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
@@ -245,24 +246,34 @@ export function resolveAggregateFallback(
     !resolveCubeBase(source.primaryCube.cube, context).joins?.length && source.joins.every(join =>
       join.relationship === 'belongsTo' && !join.junctionTable && join.joinType !== 'right' && join.joinType !== 'full' &&
       join.joinDef.on.every(edge => !edge.as) &&
-      groupFixesParent(join, undefined, new Set(join.joinDef.on.map(({ source }) => source)), context, engine))
+      groupFixesParent(join, undefined, (role, column) => role === join.sourceCubeName &&
+        join.joinDef.on.some(edge => edge.source === column), context, engine))
   const selectedOwners = new Set(plan.measures.map(({ cube }) => cube.name))
   const requestedMembers = new Set([...plan.measures.map(({ name }) => name), ...filteredMembers])
-  const groupedColumns = new Set(groupDefinitions.flatMap(dim =>
-    [dim?.sql, legacyKeys ? undefined : dim?.correlatesOn].filter((column): column is Column => is(column, Column))))
+  // The same Drizzle column can appear under two independent cube roles.
+  const grouped = (role: string | undefined, column: Column) => plan.dimensions.some(({ cube }, index) => {
+    const dimension = groupDefinitions[index]
+    return cube.name === role && (dimension?.sql === column || (!legacyKeys && dimension?.correlatesOn === column))
+  })
   // A grouped primary record also fixes its foreign keys. Outer joins that
   // preserve unmatched parents can put several of them in a null child group.
   const base = resolveCubeBase(source.primaryCube.cube, context)
   const primaryKey = is(base.from, Table) ? getNonNullablePrimaryKey(base.from, engine) : []
   const fixedChild = is(base.from, Table) && !base.joins?.length &&
     source.joins.every(join => join.joinType !== 'right' && join.joinType !== 'full') &&
-    isRecordKey(base.from, primaryKey, engine) && primaryKey.every(key => groupedColumns.has(key)) ? base.from : undefined
+    isRecordKey(base.from, primaryKey, engine) && primaryKey.every(key => grouped(primary, key)) ? { role: primary, table: base.from } : undefined
   const fixedParents = new Set<string>()
   for (const [owner, join] of parentJoins) {
-    if (groupFixesParent(join, parentSubtotals.get(owner), groupedColumns, context, engine, fixedChild)) {
+    if (groupFixesParent(join, parentSubtotals.get(owner), grouped, context, engine, fixedChild)) {
       fixedParents.add(owner)
     }
   }
+  // The CTE builder joins exported keys with equality. A custom predicate
+  // can change the matching rows even when the parent key itself is grouped.
+  const losesJoinPredicate = !executesKeys && [...parentSubtotals.values()].some(cte =>
+    parentJoins.get(cte.cube.name)?.joinDef.on.some(edge => edge.as) || cte.joinKeys.some(key => key.customPredicate) ||
+    cte.intermediateJoins?.some(step => step.joinDef.on.some(edge => edge.as)) ||
+    cte.downstreamJoinKeys?.some(edge => edge.targetCubeName !== primary && edge.joinKeys.some(key => key.customPredicate)))
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
   const multiplied: string[] = []
@@ -309,6 +320,9 @@ export function resolveAggregateFallback(
   }
   // MAX of parent subtotals is valid only when each output group fixes that parent.
   const members = new Set(selectedOwners.size > 1 || owners.size > 1 ? unsafeSubtotals : [])
+  if (losesJoinPredicate) {
+    for (const member of requestedMembers) members.add(member)
+  }
   if (retainsMultiplyingJoin && multiplied.length && related.length) {
     for (const member of [...multiplied, ...related]) members.add(member)
   }

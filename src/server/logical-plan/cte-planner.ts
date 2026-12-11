@@ -32,6 +32,7 @@ import type { JoinRef } from './types.js'
 import {
   type CTEJoinKey,
   type FoundJoinInfo,
+  assignCTEKeyAliases,
   collectDimensionCubeNames,
   deriveCTEJoinKeys,
   deriveDownstreamJoinKeys,
@@ -160,6 +161,8 @@ export class CTEPlanner {
     // Detect downstream cubes that need join keys in the CTE
     const downstreamJoinKeys = this.findDownstreamJoinKeys(cube, query, cubes)
 
+    if (cteReason === 'fanOutPrevention') assignCTEKeyAliases(cube, joinKeys, downstreamJoinKeys, query)
+
     return {
       cube,
       alias,
@@ -192,7 +195,7 @@ export class CTEPlanner {
     if (pathAnalysis?.hasIntermediateHasMany && pathAnalysis.intermediateJoins.length > 0) {
       // Multi-hop fan-out scenario: corrected keys + absorbed intermediate joins
       return {
-        joinKeys: pathAnalysis.correctJoinKeys,
+        joinKeys: pathAnalysis.correctJoinKeys.map(key => ({ ...key, sourceCubeName: primaryCube.name })),
         intermediateJoins: pathAnalysis.intermediateJoins as IntermediateJoinInfo[]
       }
     }
@@ -203,8 +206,13 @@ export class CTEPlanner {
       return null
     }
 
+    const joinKeys = deriveCTEJoinKeys(joinInfo, primaryCube)
+    if (!joinInfo.joinDef.through) {
+      const sourceRole = pathAnalysis?.path.at(-1)?.fromCube ?? (joinInfo.reversed ? primaryCube.name : joinInfo.sourceCube.name)
+      for (const key of joinKeys) key.sourceCubeName = sourceRole
+    }
     return {
-      joinKeys: deriveCTEJoinKeys(joinInfo, primaryCube),
+      joinKeys,
       intermediateJoins: undefined
     }
   }

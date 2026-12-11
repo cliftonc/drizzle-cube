@@ -644,13 +644,19 @@ it.skipIf(getTestDatabaseType() !== 'postgres')('uses native AVG for REAL values
   }
 })
 
-it('requires the budget row key when an internal join splits a department subtotal', async () => {
+it.each([
+  { keyName: 'budget_id', composite: false, cast: false },
+  { keyName: 'id', composite: false, cast: false },
+  { keyName: 'id', composite: true, cast: false },
+  { keyName: 'id', composite: false, cast: true }
+])('preserves the budget row identity ($keyName, composite=$composite, cast=$cast)', async ({ keyName, composite, cast }) => {
   const departments = sqliteTable('departments', { id: integer().primaryKey() })
   const budgets = sqliteTable('budgets', {
-    id: integer('budget_id').primaryKey(), departmentId: integer('department_id'), amount: integer()
+    id: integer(keyName).primaryKey(), departmentId: integer('department_id'), amount: integer()
   })
   const employees = sqliteTable('employees', {
-    id: integer().primaryKey(), budgetId: integer('budget_id'), salary: integer()
+    id: integer().primaryKey(), budgetId: integer('budget_id'), ref: text(),
+    departmentId: integer('department_id'), otherId: integer('other_id'), salary: integer()
   })
   const departmentCube = defineCube('Departments', {
     sql: () => ({
@@ -663,14 +669,37 @@ it('requires the budget row key when an internal join splits a department subtot
     },
     measures: { budget: { name: 'budget', type: 'sum', sql: budgets.amount } }
   })
+  const otherBudgets = defineCube('OtherBudgets', {
+    sql: () => ({ from: budgets, where: sql`true` }),
+    dimensions: { id: { name: 'id', type: 'number', sql: budgets.id } },
+    measures: {}
+  })
   const employeeCube = defineCube('Employees', {
     sql: () => ({ from: employees, where: sql`true` }),
-    dimensions: { budgetId: { name: 'budgetId', type: 'number', sql: employees.budgetId } },
-    measures: { average: { name: 'average', type: 'avg', sql: employees.salary } },
+    dimensions: {
+      budgetId: { name: 'budgetId', type: 'number', sql: employees.budgetId },
+      band: { name: 'band', type: 'string', sql: sql`case when ${employees.salary} > 0 then 'paid' end` }
+    },
+    measures: {
+      average: { name: 'average', type: 'avg', sql: employees.salary },
+      salary: { name: 'salary', type: 'sum', sql: employees.salary }
+    },
     joins: {
       Departments: {
         targetCube: departmentCube, relationship: 'belongsTo', sqlJoinType: 'inner',
-        on: [{ source: employees.budgetId, target: budgets.id }]
+        on: [
+          ...(composite ? [{ source: employees.departmentId, target: departments.id }] : []),
+          cast
+            ? {
+                source: employees.ref, target: budgets.id,
+                as: (source, target) => eq(sql`cast(substr(${source}, 2) as integer)`, target)
+              }
+            : { source: employees.budgetId, target: budgets.id }
+        ]
+      },
+      OtherBudgets: {
+        targetCube: otherBudgets, relationship: 'belongsTo', sqlJoinType: 'left',
+        on: [{ source: employees.otherId, target: budgets.id }]
       }
     }
   })
@@ -679,27 +708,38 @@ it('requires the budget row key when an internal join splits a department subtot
   try {
     database.exec(`
       CREATE TABLE departments (id INTEGER PRIMARY KEY);
-      CREATE TABLE budgets (budget_id INTEGER PRIMARY KEY, department_id INTEGER, amount INTEGER);
-      CREATE TABLE employees (id INTEGER PRIMARY KEY, budget_id INTEGER, salary INTEGER);
+      CREATE TABLE budgets (${keyName} INTEGER PRIMARY KEY, department_id INTEGER, amount INTEGER);
+      CREATE TABLE employees (id INTEGER PRIMARY KEY, budget_id INTEGER, ref TEXT, department_id INTEGER, other_id INTEGER, salary INTEGER);
       INSERT INTO departments VALUES (1);
       INSERT INTO budgets VALUES (10, 1, 100), (20, 1, 200);
-      INSERT INTO employees VALUES (1, 10, 50), (2, 20, 70);
+      INSERT INTO employees VALUES (1, 10, 'B10', 1, 10, 50), (2, 20, 'B20', 1, 10, 70);
     `)
     const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
     layer.registerCube(employeeCube)
     layer.registerCube(departmentCube)
-    const query = { measures: ['Employees.average', 'Departments.budget'], dimensions: ['Departments.id'] }
-    await expect(layer.execute(query, {})).rejects.toMatchObject({
-      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.budget'] }]
-    })
-    for (const key of ['Departments.budgetId', 'Employees.budgetId']) {
-      const { data } = await layer.execute({
-        ...query, dimensions: [...query.dimensions, key], order: { [key]: 'asc' }
-      }, {})
-      expect(data).toEqual([
-        { 'Departments.id': 1, [key]: 10, 'Employees.average': 50, 'Departments.budget': 100 },
-        { 'Departments.id': 1, [key]: 20, 'Employees.average': 70, 'Departments.budget': 200 }
-      ])
+    layer.registerCube(otherBudgets)
+    for (const salary of ['Employees.average', 'Employees.salary']) {
+      const measures = [salary, 'Departments.budget']
+      const dimensions = ['Departments.id']
+      const diagnostic = { reasons: [{
+        code: 'server.errors.mixedAggregateGrain',
+        members: cast ? expect.arrayContaining(['Departments.budget']) : ['Departments.budget']
+      }] }
+      for (const extra of [[], ['OtherBudgets.id'], ['OtherBudgets.id', 'Employees.band']]) {
+        await expect(layer.execute({ measures, dimensions: [...dimensions, ...extra] }, {})).rejects.toMatchObject(diagnostic)
+      }
+      for (const key of ['Departments.budgetId', 'Employees.budgetId']) {
+        const query = { measures, dimensions: [...dimensions, key], order: { [key]: 'asc' as const } }
+        if (cast) {
+          await expect(layer.execute(query, {})).rejects.toMatchObject(diagnostic)
+          continue
+        }
+        const { data } = await layer.execute(query, {})
+        expect(data).toEqual([
+          { 'Departments.id': 1, [key]: 10, [salary]: 50, 'Departments.budget': 100 },
+          { 'Departments.id': 1, [key]: 20, [salary]: 70, 'Departments.budget': 200 }
+        ])
+      }
     }
   } finally {
     database.close()
