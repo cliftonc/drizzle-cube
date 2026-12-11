@@ -33,7 +33,7 @@ import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { listExistenceJoins } from './logical-plan/existence-joins.js'
 import { CTEBuilder } from './builders/cte-builder.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
-import { buildAnnotations } from './execution/annotation-builder.js'
+import { buildAnnotations, withDimensionCategoryAnnotations } from './execution/annotation-builder.js'
 import { postProcessResultRows } from './execution/result-post-processor.js'
 import { FilterCachePreloader } from './execution/filter-cache-preloader.js'
 import { ModeRouter } from './execution/mode-router.js'
@@ -178,17 +178,14 @@ export class QueryExecutor {
       // lookup. The fresh result is still cached later either way.
       const cacheKey = this.resultCache.generateKey(query, securityContext, options?.cubeSetKey)
       const cached = await this.resultCache.lookup(cacheKey, options)
-      if (cached) {
-        return cached
-      }
-
       // Execute inside RLS transaction context if configured.
       // Cache writes happen inside the transaction for simplicity; they are
       // fire-and-forget with swallowed errors so won't block the transaction
       // meaningfully. A future optimisation could split them out.
-      return await this.withRLSContext(securityContext, () =>
+      const result = cached ?? await this.withRLSContext(securityContext, () =>
         this.executeQueryByModeWithCache(mode, cubes, query, securityContext, cacheKey)
       )
+      return withDimensionCategoryAnnotations(result, cubes)
     } catch (error) {
       // Extract the actual database error from the cause chain
       // Drizzle ORM wraps database errors, but the real error is in the cause

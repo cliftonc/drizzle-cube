@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react'
+import React, { useContext, useState, useMemo } from 'react'
 import { useTranslation } from '../../hooks/useTranslation.js'
 import { PieChart as RechartsPieChart, Pie, Cell, Legend } from 'recharts'
 import ChartContainer from './ChartContainer.js'
@@ -7,13 +7,18 @@ import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStat
 import { resolveChartAxisFields } from './chartAxisResolution.js'
 import { CHART_COLORS } from '../../utils/chartConstants.js'
 import { transformChartDataWithSeries, formatTimeValue, getFieldGranularity, formatAxisValue } from '../../utils/chartUtils.js'
+import { getDimensionCategories, getCategory, isHexColor, type CategoryEntries } from '../../utils/dimensionCategories.js'
+import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
 import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps, CubeQuery } from '../../types.js'
 
 interface PieSlice {
   name: string
+  legendKey: string
+  xValue: string | number | bigint | null
   value: number
+  color?: string
 }
 
 /**
@@ -31,6 +36,11 @@ function buildPieData(
   seriesFields: string[],
   queryObject: CubeQuery | undefined,
   getFieldLabel: (field: string) => string,
+  { categories, paletteColors, unknownLabel }: {
+    categories?: CategoryEntries
+    paletteColors: readonly string[]
+    unknownLabel: string
+  },
   sortSeries = false
 ): { pieData: PieSlice[]; originalLength: number } {
   let pieData: PieSlice[]
@@ -52,7 +62,7 @@ function buildPieData(
       const firstRow = chartData[0]
       Object.keys(firstRow).forEach(key => {
         if (key !== 'name' && typeof firstRow[key] === 'number') {
-          pieData.push({ name: String(key), value: firstRow[key] })
+          pieData.push({ name: key, legendKey: key, xValue: key, value: firstRow[key] })
         }
       })
     }
@@ -60,15 +70,34 @@ function buildPieData(
     // Standard measure-based pie chart
     const granularity = getFieldGranularity(queryObject, xField)
     pieData = data.map(item => {
-      let name = formatTimeValue(item[xField], granularity) || String(item[xField]) || 'Unknown'
-      // Handle boolean values with better labels
-      if (typeof item[xField] === 'boolean') {
-        name = item[xField] ? 'Active' : 'Inactive'
-      } else if (name === 'true' || name === 'false') {
-        name = name === 'true' ? 'Active' : 'Inactive'
+      const rawValue: unknown = item[xField]
+      const categoryValue = categories && (
+        rawValue === null || typeof rawValue === 'string' || typeof rawValue === 'number' || typeof rawValue === 'bigint'
+      ) ? rawValue : undefined
+      let label = unknownLabel
+      if (rawValue !== '' && rawValue != null) {
+        label = categoryValue !== undefined ? String(categoryValue) : formatTimeValue(rawValue, granularity)
       }
+      if (typeof rawValue === 'boolean') {
+        label = rawValue ? 'Active' : 'Inactive'
+      } else if (categoryValue === undefined && (label === 'true' || label === 'false')) {
+        label = label === 'true' ? 'Active' : 'Inactive'
+      }
+      const category = getCategory(categories, rawValue, paletteColors)
+      let legendKey = label
+      if (typeof rawValue === 'string' || rawValue === null) {
+        legendKey = JSON.stringify(rawValue)
+      } else if (typeof rawValue === 'number' || typeof rawValue === 'bigint') {
+        legendKey = `${typeof rawValue}:${rawValue}`
+      }
+      let xValue: PieSlice['xValue'] = categoryValue ?? label
+      if (rawValue == null) xValue = null
+      else if (rawValue === '') xValue = ''
       return {
-        name,
+        name: category?.label ?? label,
+        legendKey,
+        xValue,
+        color: category?.color,
         value: typeof item[yAxisFields[0]] === 'string'
           ? parseFloat(item[yAxisFields[0]])
           : (item[yAxisFields[0]] || 0)
@@ -89,6 +118,28 @@ function buildPieData(
   return { pieData, originalLength }
 }
 
+function getPieColors(slices: PieSlice[], paletteColors: readonly string[]): string[] {
+  const reserved = new Set(slices.flatMap(({ color }) => color ? [color.toLowerCase()] : []))
+  if (reserved.size === 0) {
+    return slices.map((_, index) =>
+      paletteColors[index % paletteColors.length] || CHART_COLORS[index % CHART_COLORS.length]
+    )
+  }
+
+  const palette = paletteColors.filter(isHexColor)
+  const fallback = palette.length > 0 && palette.length === paletteColors.length ? palette : CHART_COLORS
+  const available = palette.filter(color => {
+    const key = color.toLowerCase()
+    if (reserved.has(key)) return false
+    reserved.add(key)
+    return true
+  })
+  const unreserved = available.length > 0 ? available : fallback.filter(color => !reserved.has(color.toLowerCase()))
+  const automaticColors = unreserved.length > 0 ? unreserved : fallback
+  let next = 0
+  return slices.map(({ color }, index) => color ?? (automaticColors[next++ % automaticColors.length] || CHART_COLORS[index % CHART_COLORS.length]))
+}
+
 const PieChart = React.memo(function PieChart({
   data,
   chartConfig,
@@ -103,6 +154,7 @@ const PieChart = React.memo(function PieChart({
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
+  const metadata = useContext(CubeMetaContext)
   const sortSeries = useSortSeries(displayConfig)
 
   // Resolve + validate axis fields (hooks-first to satisfy React rules)
@@ -133,6 +185,7 @@ const PieChart = React.memo(function PieChart({
 
     // The errorCode guard above guarantees xAxisField is defined here
     const xField = xAxisField as string
+    const paletteColors = colorPalette?.colors ?? []
 
     const { pieData, originalLength } = buildPieData(
       data,
@@ -141,6 +194,11 @@ const PieChart = React.memo(function PieChart({
       seriesFields,
       queryObject,
       getFieldLabel,
+      {
+        categories: getDimensionCategories(metadata?.meta, xField, metadata?.dimensionAnnotations),
+        paletteColors,
+        unknownLabel: t('chart.runtime.unknownValue')
+      },
       sortSeries
     )
 
@@ -157,6 +215,9 @@ const PieChart = React.memo(function PieChart({
         />
       )
     }
+
+    const hoveredSliceExists = pieData.some(slice => slice.legendKey === hoveredLegend)
+    const sliceColors = getPieColors(pieData, paletteColors)
   
     return (
       <ChartContainer height={height}>
@@ -172,32 +233,32 @@ const PieChart = React.memo(function PieChart({
               `${name} ${((percent || 0) * 100).toFixed(0)}%`
             : undefined}
             cursor={drillEnabled ? 'pointer' : undefined}
-            onClick={(sliceData: any, _index: number, event: React.MouseEvent) => {
-              if (onDataPointClick && drillEnabled && sliceData) {
+            onClick={(sliceData, index, event) => {
+              const xValue = pieData[index]?.xValue
+              if (onDataPointClick && drillEnabled && xValue != null && xValue !== '') {
                 onDataPointClick({
-                  dataPoint: sliceData,
+                  dataPoint: { ...sliceData },
                   clickedField: yAxisFields[0],
-                  xValue: sliceData.name,
+                  xValue,
                   position: { x: event.clientX, y: event.clientY },
                   nativeEvent: event
                 })
               }
             }}
           >
-            {pieData.map((_entry, index) => (
+            {pieData.map((entry, index) => (
               <Cell
                 key={`cell-${index}`}
-                fill={(colorPalette?.colors && colorPalette.colors[index % colorPalette.colors.length]) || CHART_COLORS[index % CHART_COLORS.length]}
-                fillOpacity={hoveredLegend ? (hoveredLegend === pieData[index].name ? 1 : 0.3) : 1}
+                fill={sliceColors[index]}
+                fillOpacity={hoveredSliceExists && entry.legendKey !== hoveredLegend ? 0.3 : 1}
               />
             ))}
           </Pie>
           {safeDisplayConfig.showTooltip && (
             <ChartTooltip
               formatter={safeDisplayConfig.leftYAxisFormat
-                ? (value: any, name: string) => [formatAxisValue(value, safeDisplayConfig.leftYAxisFormat), name]
-                : undefined
-              }
+                ? (value, name) => [formatAxisValue(value, safeDisplayConfig.leftYAxisFormat), name]
+                : undefined}
             />
           )}
           {safeDisplayConfig.showLegend && (
@@ -209,7 +270,10 @@ const PieChart = React.memo(function PieChart({
               layout="horizontal"
               align="center"
               verticalAlign="bottom"
-              onMouseEnter={(o) => setHoveredLegend(String(o.value || ''))}
+              onMouseEnter={({ payload }) => {
+                const key = payload && 'legendKey' in payload ? payload.legendKey : undefined
+                setHoveredLegend(typeof key === 'string' ? key : null)
+              }}
               onMouseLeave={() => setHoveredLegend(null)}
             />
           )}

@@ -14,6 +14,8 @@ import type {
 } from '../types.js'
 import { normalizeFilterMapping, serializeFilterMapping } from '../utils/filterUtils.js'
 import { getReachableDimensionOptions } from '../utils/joinReachability.js'
+import { createCategoryLabeler, getDimensionCategories } from '../utils/dimensionCategories.js'
+import { COMBO_OPERATORS } from '../shared/filters/operators.js'
 import { useTranslation } from '../hooks/useTranslation.js'
 import { useBackdropClose } from '../hooks/useBackdropClose.js'
 
@@ -115,7 +117,11 @@ export default function PortletFilterConfigModal({
     // Handle simple filters
     if ('member' in filter.filter && filter.filter.member) {
       const values = filter.filter.values || []
-      const valuesText = values.length > 0 ? values.join(', ') : t('portlet.filterConfig.noValue')
+      const categories = COMBO_OPERATORS.includes(filter.filter.operator)
+        ? getDimensionCategories(schema, filter.filter.member)
+        : undefined
+      const labels = categories ? values.map(createCategoryLabeler(categories, values)) : values
+      const valuesText = labels.length > 0 ? labels.join(', ') : t('portlet.filterConfig.noValue')
       return `${filter.filter.member} ${filter.filter.operator} ${valuesText}`
     }
 

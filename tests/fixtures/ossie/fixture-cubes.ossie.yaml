@@ -1,0 +1,267 @@
+version: 0.3.0.dev0
+name: fixture_model
+datasets:
+  - name: Employees
+    source: employees
+    primary_key:
+      - id
+    description: People on the payroll
+    ai_context:
+      examples:
+        - How many active employees are there?
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+        extended_metadata:
+          hidden: true
+      - name: name
+        expression:
+          sql: name
+        datatype: String
+        dimension: {}
+        display_name: Employee Name
+        ai_context:
+          synonyms:
+            - staff name
+      - name: emailDomain
+        expression:
+          sql: split_part(email, '@', 2)
+          nonportable_dialects:
+            - dialect: POSTGRES
+              expression: split_part(email, '@', 2)
+        datatype: String
+        dimension: {}
+      - name: departmentId
+        expression:
+          sql: department_id
+        datatype: Integer
+        dimension: {}
+      - name: salary
+        expression:
+          sql: salary
+        datatype: Decimal
+        dimension: {}
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              format: currency
+      - name: active
+        expression:
+          sql: active
+        datatype: Boolean
+        dimension: {}
+      - name: createdAt
+        expression:
+          sql: created_at
+        datatype: DateTimeTz
+        dimension:
+          is_time: true
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              granularities:
+                - day
+                - month
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(DISTINCT id)
+        datatype: Integer
+      - name: activeCount
+        expression:
+          sql: COUNT(id) FILTER (WHERE active = true)
+        datatype: Integer
+      - name: totalSalary
+        expression:
+          sql: SUM(salary)
+        display_name: Total Salary
+        ai_context:
+          synonyms:
+            - payroll
+      - name: avgSalary
+        expression:
+          sql: AVG(salary)
+      - name: medianSalary
+        expression:
+          sql: MEDIAN(salary)
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: Employees
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+          hierarchies:
+            - name: org
+              title: Organisation
+              levels:
+                - departmentId
+                - name
+  - name: Departments
+    source: departments
+    primary_key:
+      - id
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+      - name: name
+        expression:
+          sql: name
+        datatype: String
+        dimension: {}
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(id)
+        datatype: Integer
+      - name: totalBudget
+        expression:
+          sql: SUM(source.budget)
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                budget: Float
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          title: Departments
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+  - name: Badges
+    source: badges
+    primary_key:
+      - id
+    fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: Integer
+        dimension: {}
+      - name: label
+        expression:
+          sql: label
+        datatype: String
+        dimension: {}
+      - name: employee_id
+        expression:
+          sql: employee_id
+        dimension: {}
+        extended_metadata:
+          hidden: true
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              role: join_key
+        datatype: Integer
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(id)
+        datatype: Integer
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+  - name: OrderLines
+    source: order_lines
+    primary_key:
+      - orderId
+      - lineNo
+    fields:
+      - name: orderId
+        expression:
+          sql: order_id
+        datatype: Integer
+        dimension: {}
+      - name: lineNo
+        expression:
+          sql: line_no
+        datatype: Integer
+        dimension: {}
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(DISTINCT concat_ws('|', orderId, lineNo))
+        datatype: Integer
+      - name: totalAmount
+        expression:
+          sql: SUM(source.amount)
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              sourceColumns:
+                amount: Decimal
+      - name: p95Amount
+        expression:
+          sql: PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY source.amount)
+        nonportable_extensions:
+          - vendor_name: DRIZZLE_CUBE
+            data:
+              type: p95
+              sourceColumns:
+                amount: Decimal
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          security:
+            column: organisation_id
+            contextProperty: organisationId
+            datatype: Integer
+relationships:
+  - name: Employees_to_Departments
+    from: Employees
+    to: Departments
+    from_columns:
+      - departmentId
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Employees
+              name: Departments
+              relationship: belongsTo
+            - cube: Departments
+              name: Employees
+              relationship: hasMany
+  - name: Badges_to_Employees
+    from: Badges
+    to: Employees
+    from_columns:
+      - employee_id
+    to_columns:
+      - id
+    cardinality: ManyToOne
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          joins:
+            - cube: Employees
+              name: Badges
+              relationship: hasMany
+            - cube: Badges
+              name: Employees
+              relationship: belongsTo
+metrics:
+  - name: salaryPerHead
+    expression:
+      sql: AGG(Employees.totalSalary) / NULLIF(AGG(Employees.count), 0)
+    nonportable_extensions:
+      - vendor_name: DRIZZLE_CUBE
+        data:
+          cube: Employees
