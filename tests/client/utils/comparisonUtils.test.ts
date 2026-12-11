@@ -207,6 +207,27 @@ describe('comparisonUtils', () => {
         expect(result.data[0]).toHaveProperty('Sales - value (Current)', 50)
         expect(result.data[0]).toHaveProperty('Sales - value (Prior)', 40)
       })
+
+      it('should order the dimension groups largest first with sortSeries, Current before Prior', () => {
+        const result = transformForOverlayMode(
+          dataWithDimensions.map(row => row['Dept.name'] === 'Sales' ? { ...row, value: row.value * 10 } : row),
+          ['value'], 'date', undefined, { sortSeries: true }
+        )
+
+        expect(result.seriesKeys).toEqual([
+          'Sales - value (Current)',
+          'Sales - value (Prior)',
+          'Engineering - value (Current)',
+          'Engineering - value (Prior)'
+        ])
+      })
+    })
+
+    it('should keep the measure order without dimensions with sortSeries', () => {
+      const data = comparisonData.map(row => ({ ...row, big: row.value * 10 }))
+      const result = transformForOverlayMode(data, ['value', 'big'], 'date', undefined, { sortSeries: true })
+
+      expect(result.seriesKeys).toEqual(['value (Current)', 'value (Prior)', 'big (Current)', 'big (Prior)'])
     })
   })
 

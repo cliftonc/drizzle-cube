@@ -245,7 +245,7 @@ export interface ChartDisplayConfig {
   showAllXLabels?: boolean // Force all X-axis category labels to display (interval=0)
   xAxisLabels?: XAxisLabelMode // X-axis label orientation: 'auto' (default) horizontal when labels fit, else angled
   hideHeader?: boolean // Hide portlet header in non-edit mode
-  sortSeries?: boolean // Bar, Line, Area, Pie, Radar, Treemap: order series largest first (sum of absolute values over the x axis), so the largest gets the first palette colour and legend place. Unset follows features.sortSeries (default: false)
+  sortSeries?: boolean // Bar, Line, Area, Pie, Radar, Treemap: order series largest first (sum of absolute values over the x axis), so the largest gets the first palette colour and legend place. A Line chart in comparison mode ranks each dimension group, with Current before Prior. No effect on a Treemap with a series field or a Radar without xAxis/yAxis config. Unset follows features.sortSeries (default: false)
   
   // Pie chart specific display options
   innerRadius?: string // Inner radius for donut variant (e.g., '0%', '20%', '40%', '60%', '80%')
@@ -1040,7 +1040,7 @@ export interface FeaturesConfig {
   dateRangeFilter?: boolean // Offer dashboard date-range filters (the universal time filter): the "+ Date Range" button in edit mode, the date controls of the filter bar, and the chips of saved date-range filters. False removes them all, for a host that owns the time range; saved date-range filters still apply to queries (default: true)
   showDebug?: boolean // Show the "Debug chart configuration" button next to a dashboard card's title in edit mode (and in PortletContainer). False hides it; the debug data is still collected for the XLSX export (default: true)
   portletActionOrder?: PortletActionId[] // Order of the view-mode actions of a dashboard card, in the header and in the hover strip of a grouped card. Listed actions come first, in the listed order; the others follow in the default order. It changes the DOM order, so keyboard focus follows it. It does not show or hide an action (default: ['pauseRefresh', 'refresh', 'expand', 'copy', 'download'])
-  sortSeries?: boolean // Default for displayConfig.sortSeries on every chart that has no value of its own: Bar, Line, Area, Pie, Radar and Treemap order their series largest first (by total over the x axis), so the largest series gets the first palette colour. Saved configs do not change (default: false)
+  sortSeries?: boolean // Default for displayConfig.sortSeries on every chart that has no value of its own: Bar, Line, Area, Pie, Radar and Treemap order their series largest first (by total over the x axis), so the largest series gets the first palette colour. No effect on a Treemap with a series field or a Radar without xAxis/yAxis config. Saved configs do not change (default: false)
 }
 
 // Grid layout types (simplified)

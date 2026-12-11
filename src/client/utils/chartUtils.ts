@@ -211,16 +211,27 @@ export interface ChartSeriesResult {
  * same total keep their given order.
  */
 export function sortSeriesKeysBySize(rows: Record<string, unknown>[], seriesKeys: string[]): string[] {
-  const totals = new Map<string, number>()
-  for (const key of seriesKeys) {
+  return sortSeriesGroupsBySize(rows, seriesKeys.map(key => [key])).flat()
+}
+
+/**
+ * Order groups of series keys largest first, with the rule of
+ * `sortSeriesKeysBySize`. The size of a group is the total of all its keys.
+ * The keys in a group keep their order.
+ */
+export function sortSeriesGroupsBySize(rows: Record<string, unknown>[], groups: string[][]): string[][] {
+  const totals = new Map<string[], number>()
+  for (const group of groups) {
     let total = 0
-    for (const row of rows) {
-      const value = parseNumericValue(row[key])
-      if (value !== null) total += Math.abs(value)
+    for (const key of group) {
+      for (const row of rows) {
+        const value = parseNumericValue(row[key])
+        if (value !== null) total += Math.abs(value)
+      }
     }
-    totals.set(key, total)
+    totals.set(group, total)
   }
-  return [...seriesKeys].sort((a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0))
+  return [...groups].sort((a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0))
 }
 
 // Advanced data transformation that handles both measures and dimensions on Y-axis

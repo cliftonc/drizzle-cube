@@ -17,7 +17,7 @@ import { buildTreemapData } from '../../../../src/client/components/charts/TreeM
 import DisplayOptionControl from '../../../../src/client/components/AnalysisBuilder/DisplayOptionControl'
 import { sortSeriesDisplayOption } from '../../../../src/client/charts/chartConfigHelpers'
 import { CubeFeaturesProvider } from '../../../../src/client/providers/CubeFeaturesProvider'
-import type { ChartDisplayConfig, ColorPalette } from '../../../../src/client/types'
+import type { ChartDisplayConfig, ColorPalette, CubeQuery } from '../../../../src/client/types'
 
 vi.mock('../../../../src/client/components/charts/ChartContainer', () => ({
   default: ({ children }: { children: React.ReactElement<{ width?: number; height?: number }> }) => (
@@ -210,6 +210,51 @@ describe('sortSeries', () => {
       expect(legendLabels(container)).toEqual(['South', 'East', 'North'])
       expect(legendColor(container, 'South')).toBe('#111111')
       expect(seriesColors(container)).toEqual(['#111111', '#222222', '#333333'])
+    })
+  })
+
+  describe('LineChart in comparison mode', () => {
+    // North appears first but is small; South is the largest over both periods.
+    const comparisonRows = [0, 1].flatMap((periodIndex) => [0, 1].flatMap((dayIndex) => [
+      { 'Sales.date': `202${4 - periodIndex}-01-0${dayIndex + 1}`, 'Sales.region': 'North', 'Sales.revenue': 1, __periodIndex: periodIndex, __periodDayIndex: dayIndex, __period: `202${4 - periodIndex}` },
+      { 'Sales.date': `202${4 - periodIndex}-01-0${dayIndex + 1}`, 'Sales.region': 'South', 'Sales.revenue': 100, __periodIndex: periodIndex, __periodDayIndex: dayIndex, __period: `202${4 - periodIndex}` },
+    ]))
+    const comparisonQuery: CubeQuery = {
+      measures: ['Sales.revenue'],
+      dimensions: ['Sales.region'],
+      timeDimensions: [{ dimension: 'Sales.date', granularity: 'day', compareDateRange: [['2024-01-01', '2024-01-02'], ['2023-01-01', '2023-01-02']] }],
+    }
+
+    function comparisonChart(displayConfig: ChartDisplayConfig) {
+      return (
+        <LineChart
+          data={comparisonRows}
+          chartConfig={{ xAxis: ['Sales.date'], yAxis: ['Sales.revenue'], series: ['Sales.region'] }}
+          queryObject={comparisonQuery}
+          displayConfig={displayConfig}
+          colorPalette={palette}
+        />
+      )
+    }
+
+    it('lists and colours the series groups largest first, Current before Prior, when on', () => {
+      const { container } = render(comparisonChart({ sortSeries: true }))
+      expect(legendLabels(container)).toEqual([
+        'South - revenue (Current)',
+        'South - revenue (Prior)',
+        'North - revenue (Current)',
+        'North - revenue (Prior)',
+      ])
+      expect(legendColor(container, 'South - revenue (Current)')).toBe('#111111')
+      expect(legendColor(container, 'South - revenue (Prior)')).toBe('#222222')
+      expect(legendColor(container, 'North - revenue (Current)')).toBe('#333333')
+    })
+
+    it('keeps the first-appearance colours when off', () => {
+      const { container } = render(comparisonChart({}))
+      expect(legendColor(container, 'North - revenue (Current)')).toBe('#111111')
+      expect(legendColor(container, 'North - revenue (Prior)')).toBe('#222222')
+      expect(legendColor(container, 'South - revenue (Current)')).toBe('#333333')
     })
   })
 
