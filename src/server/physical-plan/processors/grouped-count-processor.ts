@@ -1,6 +1,7 @@
 import { max, sql, type SQL } from 'drizzle-orm'
+import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { flattenFilters } from '../../filter-cache.js'
-import type { Cube, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
+import type { Cube, PhysicalQueryPlan, PreAggregationCTEInfo, QueryContext, SemanticQuery } from '../../types/index.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
 import type { SelectionMap } from './shared.js'
 
@@ -77,6 +78,44 @@ export function buildGroupedCountQuery(
   const subtotals = selectFiltered(perKey).groupBy(...dimensionPositions, ...subtotalKeys).as('count_subtotals')
   let result = context.db.select(totals).from(subtotals).groupBy(...group)
   const order = builder.buildOrderBy(query, undefined, orderExpressions)
+  if (order.length) result = result.orderBy(...order)
+  return builder.applyLimitAndOffset(result, query)
+}
+
+/** Keep the filtered primary rows intact and mark one copy of each joined subtotal.
+ * Ties are interchangeable because all copies come from the same CTE row.
+ */
+export function buildScalarSubtotalQuery(
+  primary: Cube,
+  cte: PreAggregationCTEInfo,
+  query: SemanticQuery,
+  context: QueryContext,
+  selectFiltered: (fields: SelectionMap) => ReturnType<QueryContext['db']['select']>,
+  builder: DrizzleSqlBuilder
+) {
+  const subtotal = (name: string) => sql`${sql.identifier(cte.cteAlias)}.${sql.identifier(name)}`
+  const input = (name: string) => sql`${sql.identifier('subtotal_inputs')}.${sql.identifier(name)}`
+  const keys = () => sql.join(cte.joinKeys.map(key => subtotal(key.targetColumn)), sql`, `)
+  const fields: SelectionMap = {
+    position: sql`row_number() over (partition by ${keys()} order by ${keys()})`.as('position')
+  }
+  const totals: SelectionMap = {}
+  for (const [index, member] of (query.measures ?? []).entries()) {
+    const [owner, name] = member.split('.')
+    const alias = `value_${index}`
+    if (owner === primary.name) {
+      const measure = primary.measures[name]
+      // Apply conditional measure filters where the original columns exist.
+      fields[alias] = builder.buildMeasureExpression({ ...measure, type: 'number' }, context).as(alias)
+      totals[member] = builder.buildMeasureExpression({ ...measure, sql: input(alias), filters: undefined }, context).as(member)
+    } else {
+      fields[alias] = subtotal(name).as(alias)
+      const total = sql`sum(case when ${input('position')} = 1 then ${input(alias)} end)`
+      totals[member] = coalesceEmptyCount(cte.cube.measures[name], total).as(member)
+    }
+  }
+  let result = context.db.select(totals).from(selectFiltered(fields).as('subtotal_inputs'))
+  const order = builder.buildOrderBy(query, Object.keys(totals))
   if (order.length) result = result.orderBy(...order)
   return builder.applyLimitAndOffset(result, query)
 }

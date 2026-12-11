@@ -577,6 +577,8 @@ export interface PreAggregationCTEInfo {
    *   so MAX retrieves the value without re-summing
    */
   cteReason?: 'hasMany' | 'fanOutPrevention'
+  /** Count each matched subtotal once while retaining the primary input rows. */
+  deduplicateByJoinKey?: boolean
   /** Every row in the output group reads the same parent subtotal. */
   fixedParentSubtotal?: boolean
 }

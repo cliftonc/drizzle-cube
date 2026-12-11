@@ -367,6 +367,52 @@ function groupFixesParent(
     !cte.downstreamJoinKeys?.some(edge => edge.joinKeys.some(({ sourceColumnObj }) => !fixed(sourceColumnObj))))
 }
 
+/** A cross-owner OR can make the child population different for each primary row. */
+function splitsSubtotal(filter: Filter, owner: string): boolean {
+  if ('member' in filter) return false
+  if (filter.or) {
+    const sides = new Set(flattenFilters(filter.or).map(({ member }) => member.split('.')[0] === owner))
+    return sides.size > 1
+  }
+  return filter.and?.some(child => splitsSubtotal(child, owner)) ?? false
+}
+
+/** A scalar rollup needs at most one parent per input and one subtotal per matched key. */
+function canRollUpSubtotal(
+  plan: QueryNode, source: SimpleSource, cte: CTEPreAggregate, context: QueryContext, engine?: OptimiserEngineType
+): boolean {
+  if (source.ctes.length !== 1 || source.joins.length !== 2 || cte.intermediateJoins?.length ||
+      cte.downstreamJoinKeys?.length || plan.filters.some(filter => splitsSubtotal(filter, cte.cube.name)) ||
+      source.joins.some(join => join.junctionTable ||
+        join.joinType === 'right' || join.joinType === 'full' || join.joinDef.on.some(key => key.as))) return false
+  const parent = source.joins.find(join => join.relationship === 'belongsTo')
+  const child = source.joins.find(join => join.relationship === 'hasMany')
+  if (!parent || !child || child.sourceCubeName !== parent.target.name || child.target.name !== cte.cube.name) return false
+  const base = resolveCubeBase(parent.target.cube, context)
+  const rows = resolveCubeBase(cte.cube.cube, context)
+  if (!is(base.from, Table) || base.joins?.length || !is(rows.from, Table) || rows.joins?.length) return false
+
+  // In particular, do not infer a one-to-one match from text affinity or a
+  // custom comparison. PostgreSQL's ordinary same-type character IDs are keys.
+  const matches = (left: Column, right: Column) => exactEquality(left, right, engine) ||
+    engine === 'postgres' && left.getSQLType() === right.getSQLType() &&
+    /^(?:text|(?:var)?char(?:\(\d+\))?)$/i.test(left.getSQLType())
+  if (!groupsRecord(base.from, key => parent.joinDef.on.some(({ source, target }) =>
+    sameColumn(target, key) && matches(source, key)), engine)) return false
+  if (!cte.joinKeys.length || cte.joinKeys.some(({ sourceColumnObj: left, targetColumnObj: right, sourceCubeName, customPredicate }) =>
+    customPredicate || sourceCubeName !== parent.target.name || !left || !right ||
+    !sameTable(left.table, base.from) || !sameTable(right.table, rows.from) || !matches(left, right))) return false
+
+  return plan.measures.every(({ cube, name, localName }) => {
+    const measure = cube.cube.measures[localName]
+    if (!measure || measure.rollingWindow) return false
+    if (cube.name === source.primaryCube.name) {
+      return is(measure.sql, Column) && ['count', 'countDistinct', 'sum'].includes(measure.type)
+    }
+    return cte.measures.includes(name) && (measure.type === 'count' || measure.type === 'sum')
+  })
+}
+
 /** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
 export function resolveAggregateFallback(
   plan: QueryNode,
@@ -441,6 +487,17 @@ export function resolveAggregateFallback(
     !isRecordKey(legacyKeyTable, plannedSource.joinOn.map(({ column }) => column), engine)
   const downstreamMayRepeatPrimary = !executesKeys && [...parentSubtotals.values()].some(cte =>
     downstreamMayRepeatSubtotal(cte, source, grouped, context, engine))
+  // A belongsTo lookup can reach the same parent from several primary rows.
+  // A downstream hasMany subtotal is then repeated even though the CTE itself
+  // has only one row per key. Direct and grouped rollups have their own rules.
+  const repeatedSubtotals = !executesKeys && !dimensions.length && !plan.timeDimensions.some(time => time.granularity)
+    ? source.ctes.filter(cte => cte.cteReason === 'hasMany' && cte.joinKeys.some(key => {
+      const parent = key.sourceCubeName && parentJoins.get(key.sourceCubeName)
+      return parent && parent.relationship === 'belongsTo' && parent.sourceCubeName === primary
+    })) : []
+  const [scalarSubtotal] = repeatedSubtotals
+  const rollup = scalarSubtotal && !legacyKeys && !filteredMembers.size && selectedOwners.has(primary) &&
+    selectedOwners.has(scalarSubtotal.cube.name) && canRollUpSubtotal(plan, source, scalarSubtotal, context, engine)
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
   const multiplied: string[] = []
@@ -455,6 +512,10 @@ export function resolveAggregateFallback(
       const measure = cubes.get(owner)?.measures[measureName]
       if (!measure) continue
       owners.add(owner)
+      if (!rollup && repeatedSubtotals.some(cte => cte.measures.includes(dependency)) &&
+          (multiplicitySensitiveMeasures.has(measure.type) || measure.type === 'countDistinct')) {
+        unsafeSubtotals.add(member)
+      }
       const parentJoin = parentJoins.get(owner)
       if (parentJoin && measure.type !== 'min' && measure.type !== 'max') {
         const subtotal = parentSubtotals.get(owner)
@@ -498,7 +559,7 @@ export function resolveAggregateFallback(
   const legacyJoinRepeatsRecords = executesKeys && mixedOwners && source.joins.some(join =>
     join.relationship === 'belongsTo' && !fixedParents.has(join.target.name) && join.joinDef.on.some(key =>
       key.as || (engine === 'sqlite' && sqliteKeyCanMatchSeveralRows(key.source, key.target, true))))
-  // MAX of parent subtotals is valid only when each output group fixes that parent.
+  // Mixed owners require both fixed parent subtotals and non-repeating additive inputs.
   const members = new Set(mixedOwners ? unsafeSubtotals : [])
   if (changesJoinMatches || (!members.size && (legacyKeyMergesRecords || legacyJoinRepeatsRecords))) {
     for (const member of requestedMembers) members.add(member)
@@ -516,6 +577,9 @@ export function resolveAggregateFallback(
       params: { members: affected.join(', ') },
       members: affected
     })
+  }
+  if (rollup) {
+    return { ...plan, source: { ...source, ctes: [{ ...scalarSubtotal, deduplicateByJoinKey: true }] } }
   }
   const fixedParentSubtotals = [...fixedParents].filter(owner => parentSubtotals.has(owner))
   return fixedParentSubtotals.length ? { ...plan, fixedParentSubtotals } : plan

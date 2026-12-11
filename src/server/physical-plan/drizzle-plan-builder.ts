@@ -32,7 +32,7 @@ import {
 import { materializeCTEKeys } from './processors/cte-processor.js'
 import { buildRecordKeyQuery } from './processors/record-key-processor.js'
 import { buildMixedOwnerQuery } from './processors/mixed-owner-processor.js'
-import { buildGroupedCountQuery } from './processors/grouped-count-processor.js'
+import { buildGroupedCountQuery, buildScalarSubtotalQuery } from './processors/grouped-count-processor.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
 
 /**
@@ -76,6 +76,7 @@ export class DrizzlePlanBuilder {
         intermediateJoins: cte.intermediateJoins,
         cteType: cte.cteType,
         cteReason: cte.cteReason,
+        deduplicateByJoinKey: cte.deduplicateByJoinKey,
         fixedParentSubtotal: plan.fixedParentSubtotals?.includes(cte.cube.name)
       })),
       keysDeduplication: keysDeduplicationMeta,
@@ -335,6 +336,11 @@ export class DrizzlePlanBuilder {
 
     if (queryPlan.relatedAggregates) {
       return buildMixedOwnerQuery(queryPlan.relatedAggregates, query, context, selectFiltered, this.queryBuilder)
+    }
+
+    const subtotal = queryPlan.preAggregationCTEs?.[0]
+    if (subtotal?.deduplicateByJoinKey) {
+      return buildScalarSubtotalQuery(queryPlan.primaryCube, subtotal, query, context, selectFiltered, this.queryBuilder)
     }
 
     const modifiedSelections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)

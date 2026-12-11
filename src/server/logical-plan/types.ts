@@ -247,6 +247,8 @@ export interface CTEPreAggregate extends LogicalNodeBase {
    * - 'fanOutPrevention': Affected by hasMany elsewhere — outer query uses MAX
    */
   cteReason: 'hasMany' | 'fanOutPrevention'
+  /** Count each matched subtotal once while retaining the primary input rows. */
+  deduplicateByJoinKey?: boolean
 }
 
 /**
