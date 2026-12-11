@@ -46,6 +46,7 @@ describe('aggregates from related record owners', () => {
       ...departments,
       measures: {
         ...departments.measures,
+        doubleBudget: { name: 'doubleBudget', type: 'calculated', calculatedSql: '{totalBudget} * 2' },
         countWithBudget: { name: 'countWithBudget', type: 'count', sql: departmentsTable.budget },
         countAll: { name: 'countAll', type: 'count', sql: sql`*` },
         positiveBudget: {
@@ -212,6 +213,28 @@ describe('aggregates from related record owners', () => {
     })).rejects.toMatchObject({
       reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
     })
+  })
+
+  it('uses the displayed parent budget in calculations and HAVING when several employees share it', async () => {
+    const key = 'Employees.departmentId'
+    const budget = 'Departments.totalBudget'
+    const doubled = 'Departments.doubleBudget'
+    const query = { measures: ['Employees.avgSalary', budget, doubled], dimensions: [key] }
+    const { data } = await executor.executeQuery(query)
+    const departments = await executor.executeQuery({ dimensions: ['Departments.id'], measures: [budget] })
+    const budgets = new Map(departments.data.map(row => [row['Departments.id'], Number(row[budget])]))
+    expect(data.length).toBeGreaterThan(1)
+    for (const row of data) {
+      const value = budgets.get(row[key])
+      expect(value).toBeDefined()
+      expect(row[budget]).toBe(value)
+      expect(row[doubled]).toBe(2 * value!)
+    }
+    for (const member of [budget, doubled]) {
+      const cutoff = Math.max(...data.map(row => Number(row[member])))
+      const filtered = await executor.executeQuery({ ...query, filters: [{ member, operator: 'gt', values: [cutoff] }] })
+      expect(filtered.data).toEqual([])
+    }
   })
 
   it('refuses a hasOne subtotal shared across multiple records in an output group', async () => {

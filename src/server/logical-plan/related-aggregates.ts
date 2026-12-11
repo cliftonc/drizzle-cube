@@ -169,10 +169,10 @@ export function canExecuteKeysDeduplication(members: string[], filters: Filter[]
 }
 
 /** A distinct argument already projected as a CTE grouping key can be counted in the final group. */
-export function distinctSubtotalKey(measure: Measure, cte: Pick<PreAggregationCTEInfo, 'cteReason' | 'joinKeys' | 'downstreamJoinKeys'>) {
+export function distinctSubtotalKey(measure: Measure, cte: Partial<Pick<PreAggregationCTEInfo, 'cteReason' | 'joinKeys' | 'downstreamJoinKeys'>>) {
   if (cte.cteReason !== 'fanOutPrevention' || measure.type !== 'countDistinct' || measure.filters?.length || measure.rollingWindow ||
       !is(measure.sql, Column) || !integral(measure.sql)) return
-  return cte.joinKeys.find(key => key.targetColumnObj === measure.sql)?.targetColumn ??
+  return cte.joinKeys?.find(key => key.targetColumnObj === measure.sql)?.targetColumn ??
     cte.downstreamJoinKeys?.flatMap(edge => edge.joinKeys).find(key => key.sourceColumnObj === measure.sql)?.sourceColumn
 }
 
@@ -272,13 +272,15 @@ export function mixedAggregateFallbackDiagnostic(
       if (parentJoin && measure.type !== 'min' && measure.type !== 'max') {
         const subtotal = parentSubtotals.get(owner)
         const oneParent = groupFixesParent(parentJoin, subtotal, groupedColumns, context, engine, fixedChild)
-        // Raw COUNT DISTINCT ignores repeated rows. A CTE count in HAVING
-        // is re-summed instead. AVG of one parent's repeated value is safe.
-        const safeHaving = (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
+        // A filter can introduce a raw measure even when the parent has a CTE
+        // for another member. Only a projected subtotal uses the shared rollup.
+        const projected = !executesKeys && subtotal?.measures.includes(dependency) ? subtotal : undefined
+        const countsKey = projected && distinctSubtotalKey(measure, projected)
+        const safeHaving = (projected && (oneParent || countsKey)) ||
+          (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
           (measure.type === 'countDistinct' && !subtotal?.measures.includes(dependency))
         const deduplicatesOwner = legacyKeys && executesKeys && owner === keyOwner && (!computedGroup ||
           canCombineByKey && keysCombineOwnerMeasures(plannedSource.joinOn.map(({ column }) => column), parentJoin, plan, context, engine))
-        const countsKey = !executesKeys && subtotal && dependency === member && !filteredMembers.has(member) && distinctSubtotalKey(measure, subtotal)
         if ((computedGroup && filteredMembers.has(member) && !safeHaving) ||
             (subtotal && !oneParent && !deduplicatesOwner && !countsKey)) {
           unsafeSubtotals.add(member)

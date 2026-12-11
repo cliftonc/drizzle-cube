@@ -24,9 +24,11 @@ import type {
   Cube,
   Measure,
   QueryContext,
-  PhysicalQueryPlan
+  PhysicalQueryPlan,
+  PreAggregationCTEInfo
 } from '../types/index.js'
 
+import { distinctSubtotalKey } from '../logical-plan/related-aggregates.js'
 import { isCountMeasure } from '../count-measure.js'
 import { resolveSqlExpression } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
@@ -42,6 +44,22 @@ import {
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
 import { substituteTemplate, getMemberReferences, type ResolvedMeasures } from '../template-substitution.js'
 import { getCubesFromPlan } from '../physical-plan/processors/shared.js'
+
+type SubtotalInfo = Pick<PreAggregationCTEInfo, 'cteAlias' | 'cube' | 'measures'> &
+  Partial<Pick<PreAggregationCTEInfo, 'cteReason' | 'joinKeys' | 'downstreamJoinKeys'>>
+
+/** Use the same parent subtotal in SELECT, calculated expressions and HAVING. */
+export function fanOutSubtotalAggregate(measure: Measure, column: SQL, cte: SubtotalInfo): SQL | undefined {
+  if (cte.cteReason !== 'fanOutPrevention') return
+  const key = distinctSubtotalKey(measure, cte)
+  if (key) {
+    // Keep a missing subtotal NULL inside a formula (including an unguarded
+    // denominator). A selected count applies its usual zero default afterward.
+    const distinct = countDistinct(sql`${sql.identifier(cte.cteAlias)}.${sql.identifier(key)}`)
+    return sql`case when count(${column}) > 0 then ${distinct} end`
+  }
+  return measure.type === 'min' ? min(column) : max(column)
+}
 
 /** A left join can leave a group with no pre-aggregated count to roll up. */
 export function coalesceEmptyCount(measure: Pick<Measure, 'type' | 'sql' | 'filters'>, aggregate: SQL): SQL {
@@ -264,7 +282,7 @@ export class MeasureBuilder {
   buildCTECalculatedMeasure(
     measure: Measure,
     cube: Cube,
-    cteInfo: { cteAlias: string; measures: string[]; cube: Cube },
+    cteInfo: SubtotalInfo,
     allCubes: Map<string, Cube>,
     context: QueryContext
   ): SQL {
@@ -292,7 +310,7 @@ export class MeasureBuilder {
         if (!depCube || !dependency || !cteInfo.measures.includes(member)) continue
 
         const column = sql`${cteAlias}.${sql.identifier(field)}`
-        let aggregate = this.reAggregateCteColumn(dependency.type, column)
+        let aggregate = fanOutSubtotalAggregate(dependency, column, cteInfo) ?? this.reAggregateCteColumn(dependency.type, column)
         if (fillCounts) {
           if (emptyGroup && dependency.type === 'calculated' && dependency.calculatedSql &&
               CalculatedMeasureResolver.dividesOnlyBySafeDivisors(dependency.calculatedSql)) {
@@ -385,7 +403,7 @@ export class MeasureBuilder {
     measure: any,
     context: QueryContext,
     queryPlan: PhysicalQueryPlan,
-    cteInfo: { cteAlias: string; measures: string[]; cube: Cube }
+    cteInfo: SubtotalInfo
   ): SQL {
     if (measure.type === 'calculated' && measure.calculatedSql) {
       const cubeMap = getCubesFromPlan(queryPlan)
@@ -401,7 +419,8 @@ export class MeasureBuilder {
 
     // For non-calculated measures, aggregate the CTE column directly
     const cteColumn = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldKey)}`
-    return coalesceEmptyCount(measure, this.reAggregateCteColumn(measure.type, cteColumn))
+    const aggregate = fanOutSubtotalAggregate(measure, cteColumn, cteInfo) ?? this.reAggregateCteColumn(measure.type, cteColumn)
+    return coalesceEmptyCount(measure, aggregate)
   }
 
   /**
