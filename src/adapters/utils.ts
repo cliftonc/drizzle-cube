@@ -784,6 +784,8 @@ export interface McpAppConfig {
    * Style the `dc-mcp-app-*` and `dc-mcp-chart-switcher-*` class names of the app, or set the
    * `--dc-*` theme variables. With `theme: 'host'` the app sets these variables inline on the
    * root element, so they take effect only with a `'light'` or `'dark'` theme.
+   * The app resource declares no CSP resource domains, so spec-compliant hosts block external
+   * URLs in `@import` or `url(https://…)`; inline rules and `data:` URIs work.
    * @example stylesheet: '.dc-mcp-app-title { font-size: 16px; }'
    * @example theme: 'light', stylesheet: ':root { --dc-surface: #fff; }'
    */

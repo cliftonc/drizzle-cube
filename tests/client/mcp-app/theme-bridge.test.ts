@@ -8,6 +8,7 @@ vi.mock('@modelcontextprotocol/ext-apps', () => ({
 
 import { applyDocumentTheme, applyHostFonts, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 import { applyFixedTheme, applyHostContext } from '../../../src/mcp-app/theme-bridge'
+import { getTheme } from '../../../src/client/theme'
 
 const hostContext = {
   theme: 'dark' as const,
@@ -26,6 +27,7 @@ describe('theme bridge', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     document.documentElement.removeAttribute('data-theme')
     document.documentElement.removeAttribute('style')
     document.body.removeAttribute('style')
@@ -54,5 +56,12 @@ describe('theme bridge', () => {
 
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
     expect(document.documentElement.style.colorScheme).toBe('light')
+  })
+  it('makes the client theme light when the fixed theme is light on a dark system', () => {
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+
+    applyFixedTheme('light')
+
+    expect(getTheme()).toBe('light')
   })
 })

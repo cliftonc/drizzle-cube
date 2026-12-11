@@ -55,13 +55,13 @@ const CHART_TOOL_TYPES: string[] = MCP_APP_CHART_TYPES.filter(
  */
 export function injectMcpAppConfig(html: string, config?: McpAppConfig): string {
   if (!html || !config) return html
-  // Escape `</` → `<\/` so the JSON cannot break out of the script block
+  // Escape every `<` → `\u003c` so a string cannot close the script block or open a comment in it
   const safeJson = JSON.stringify({
     defaultLocale: config.defaultLocale,
     detectBrowserLocale: config.detectBrowserLocale,
     theme: config.theme,
     colorPalette: config.colorPalette,
-  }).replace(/<\//g, '<\\/')
+  }).replace(/</g, '\\u003c')
   const script = `<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = ${safeJson}</script>`
   // Escape a closing style tag so the stylesheet cannot end its own element
   const style = config.stylesheet
