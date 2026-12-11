@@ -978,8 +978,8 @@ export class LogicalPlanBuilder {
       reasonType: cte.cteReason,
       measures: cte.measures,
       joinKeys: cte.joinKeys.map(joinKey => ({
-        sourceColumn: joinKey.sourceColumnObj?.name ?? joinKey.sourceColumn,
-        targetColumn: joinKey.targetColumnObj?.name ?? joinKey.targetColumn
+        sourceColumn: joinKey.sourceColumn,
+        targetColumn: joinKey.targetColumn
       })),
       cteType: cte.cteType
     }))

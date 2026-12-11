@@ -29,6 +29,7 @@ import {
   buildMultiFactMergeQuery,
   getCubesFromPlan
 } from './processors/index.js'
+import { materializeCTEKeys } from './processors/cte-processor.js'
 import { buildRecordKeyQuery } from './processors/record-key-processor.js'
 import { buildMixedOwnerQuery } from './processors/mixed-owner-processor.js'
 import { buildGroupedCountQuery } from './processors/grouped-count-processor.js'
@@ -69,10 +70,9 @@ export class DrizzlePlanBuilder {
         cube: cte.cube.cube,
         alias: cte.alias,
         cteAlias: cte.cteAlias,
-        joinKeys: cte.joinKeys,
+        ...materializeCTEKeys(cte, plan.timeDimensions),
         measures: cte.measures,
         propagatingFilters: cte.propagatingFilters,
-        downstreamJoinKeys: cte.downstreamJoinKeys,
         intermediateJoins: cte.intermediateJoins,
         cteType: cte.cteType,
         cteReason: cte.cteReason,

@@ -32,7 +32,6 @@ import type { JoinRef } from './types.js'
 import {
   type CTEJoinKey,
   type FoundJoinInfo,
-  assignCTEKeyAliases,
   collectDimensionCubeNames,
   deriveCTEJoinKeys,
   deriveDownstreamJoinKeys,
@@ -160,8 +159,6 @@ export class CTEPlanner {
 
     // Detect downstream cubes that need join keys in the CTE
     const downstreamJoinKeys = this.findDownstreamJoinKeys(cube, query, cubes)
-
-    if (cteReason === 'fanOutPrevention') assignCTEKeyAliases(cube, joinKeys, downstreamJoinKeys, query)
 
     return {
       cube,

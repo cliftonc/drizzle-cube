@@ -18,41 +18,6 @@ export interface CTEJoinKey extends JoinKeyInfo {
   targetColumnObj: AnyColumn
 }
 
-/** Allocate CTE export names once so SELECT and ON refer to the same column.
- * Two internally joined tables can both have an id, and a public dimension
- * or a time bucket can occupy the key's usual name.
- */
-export function assignCTEKeyAliases(
-  cube: Cube, joinKeys: CTEJoinKey[], downstream: { joinKeys: CTEJoinKey[] }[], query: SemanticQuery
-): void {
-  const occupied = new Map<string, unknown>()
-  for (const [name, dimension] of Object.entries(cube.dimensions)) {
-    occupied.set(name.toLowerCase(), dimension.sql)
-  }
-  for (const name of Object.keys(cube.measures)) occupied.set(name.toLowerCase(), null)
-  for (const time of query.timeDimensions ?? []) {
-    const [owner, field] = time.dimension.split('.')
-    if (owner === cube.name && time.granularity) occupied.set(field.toLowerCase(), null)
-  }
-  const aliases = new Map<AnyColumn, string>()
-  let index = 0
-  function exportName(column: AnyColumn): string {
-    const existing = aliases.get(column)
-    if (existing) return existing
-    let name = column.name
-    while (occupied.has(name.toLowerCase()) && occupied.get(name.toLowerCase()) !== column) {
-      name = `__join_key_${++index}`
-    }
-    occupied.set(name.toLowerCase(), column)
-    aliases.set(column, name)
-    return name
-  }
-  for (const key of joinKeys) key.targetColumn = exportName(key.targetColumnObj)
-  for (const edge of downstream) {
-    for (const key of edge.joinKeys) key.sourceColumn = exportName(key.sourceColumnObj)
-  }
-}
-
 /** A join definition located relative to a primary/target cube pair. */
 export interface FoundJoinInfo {
   sourceCube: Cube

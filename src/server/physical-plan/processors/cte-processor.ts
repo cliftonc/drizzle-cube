@@ -1,11 +1,49 @@
-import { and, SQL } from 'drizzle-orm'
+import { and, SQL, type AnyColumn } from 'drizzle-orm'
 
 import type {
   PhysicalQueryPlan,
   QueryContext,
   SemanticQuery
 } from '../../types/index.js'
+import type { CTEPreAggregate, QueryNode } from '../../logical-plan/types.js'
 import type { PhysicalBuildDependencies, CTEBuildState } from './shared.js'
+
+/** Allocate names for the exported columns when lowering a logical CTE to SQL.
+ * Both the CTE selection and its outer joins consume the same physical keys.
+ */
+export function materializeCTEKeys(cte: CTEPreAggregate, timeDimensions: QueryNode['timeDimensions']) {
+  const { joinKeys, downstreamJoinKeys } = cte
+  if (cte.cteReason !== 'fanOutPrevention') return { joinKeys, downstreamJoinKeys }
+  const cube = cte.cube.cube
+  const occupied = new Map<string, unknown>()
+  for (const [name, dimension] of Object.entries(cube.dimensions)) occupied.set(name.toLowerCase(), dimension.sql)
+  for (const name of Object.keys(cube.measures)) occupied.set(name.toLowerCase(), null)
+  for (const time of timeDimensions) {
+    if (time.cube.name === cube.name && time.granularity) occupied.set(time.localName.toLowerCase(), null)
+  }
+
+  const aliases = new Map<AnyColumn, string>()
+  let index = 0
+  function exportName(column: AnyColumn | undefined, originalName: string) {
+    if (!column || !originalName) return originalName
+    const existing = aliases.get(column)
+    if (existing) return existing
+    let name = originalName
+    while (occupied.has(name.toLowerCase()) && occupied.get(name.toLowerCase()) !== column) {
+      name = `__join_key_${++index}`
+    }
+    occupied.set(name.toLowerCase(), column)
+    aliases.set(column, name)
+    return name
+  }
+
+  return {
+    joinKeys: joinKeys.map(key => ({ ...key, targetColumn: exportName(key.targetColumnObj, key.targetColumn) })),
+    downstreamJoinKeys: downstreamJoinKeys?.map(edge => ({
+      ...edge, joinKeys: edge.joinKeys.map(key => ({ ...key, sourceColumn: exportName(key.sourceColumnObj, key.sourceColumn) }))
+    }))
+  }
+}
 
 /**
  * Builds pre-aggregation CTE state used by selection/join/predicate processors.
