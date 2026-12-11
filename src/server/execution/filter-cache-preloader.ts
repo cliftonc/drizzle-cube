@@ -7,7 +7,6 @@
  */
 
 import type { Cube, SemanticQuery, QueryContext } from '../types/index.js'
-import { resolveSqlExpression } from '../cube-utils.js'
 import { FilterCacheManager, getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 
@@ -25,91 +24,25 @@ export class FilterCachePreloader {
     cubes: Map<string, Cube>,
     context: QueryContext
   ): void {
-    // Pre-build regular filters
-    if (query.filters && query.filters.length > 0) {
-      // Flatten nested AND/OR filters to get individual conditions
-      for (const filter of flattenFilters(query.filters)) {
-        this.preloadRegularFilter(filter, filterCache, cubes, context)
-      }
+    // Groups can span cubes with different CTE contexts. Cache only their leaves.
+    for (const filter of flattenFilters(query.filters ?? [])) {
+      const key = getFilterKey(filter)
+      if (filterCache.has(key)) continue
 
-      // NOTE: We do NOT cache logical filters (AND/OR) because they can contain
-      // mixed cube references. When some cubes are in CTEs, the cached version
-      // would reference wrong table contexts. Individual simple filters within
-      // logical filters are still cached for deduplication.
+      // Array operators need the column metadata for parameter encoding.
+      if (['arrayContains', 'arrayOverlaps', 'arrayContained'].includes(filter.operator)) continue
+
+      const [condition] = this.queryBuilder.buildWhereConditions(cubes, { filters: [filter] }, context)
+      if (condition) filterCache.set(key, condition)
     }
 
-    // Pre-build time dimension date range filters
-    if (query.timeDimensions) {
-      for (const timeDim of query.timeDimensions) {
-        this.preloadTimeDimensionFilter(timeDim, filterCache, cubes, context)
-      }
-    }
-  }
+    for (const timeDim of query.timeDimensions ?? []) {
+      if (!timeDim.dateRange) continue
+      const key = getTimeDimensionFilterKey(timeDim.dimension, timeDim.dateRange)
+      if (filterCache.has(key)) continue
 
-  /** Resolve the dimension a filter/time-dimension member refers to, or null. */
-  private resolveMemberDimension(
-    member: string,
-    cubes: Map<string, Cube>
-  ): NonNullable<Cube['dimensions']>[string] | null {
-    const [cubeName, fieldName] = member.split('.')
-    const cube = cubes.get(cubeName)
-    if (!cube) return null
-    return cube.dimensions?.[fieldName] ?? null
-  }
-
-  /** Pre-build and cache the SQL for a single simple (non-logical) filter. */
-  private preloadRegularFilter(
-    filter: ReturnType<typeof flattenFilters>[number],
-    filterCache: FilterCacheManager,
-    cubes: Map<string, Cube>,
-    context: QueryContext
-  ): void {
-    const key = getFilterKey(filter)
-
-    // Skip if already cached (from a previous filter in the same query)
-    if (filterCache.has(key)) return
-
-    const dimension = this.resolveMemberDimension(filter.member, cubes)
-    if (!dimension) return
-
-    // For array operators, we need the raw column (not isolated SQL) because
-    // Drizzle's array functions need column type metadata for proper encoding.
-    // Skip caching them - they require special column handling and are built
-    // fresh each time to ensure proper array encoding.
-    const isArrayOperator = ['arrayContains', 'arrayOverlaps', 'arrayContained'].includes(filter.operator)
-    if (isArrayOperator) return
-
-    const filterSQL = this.queryBuilder.buildDimensionFilter(dimension, context, filter)
-
-    if (filterSQL) {
-      filterCache.set(key, filterSQL)
-    }
-  }
-
-  /** Pre-build and cache the date-range SQL for a single time dimension. */
-  private preloadTimeDimensionFilter(
-    timeDim: NonNullable<SemanticQuery['timeDimensions']>[number],
-    filterCache: FilterCacheManager,
-    cubes: Map<string, Cube>,
-    context: QueryContext
-  ): void {
-    if (!timeDim.dateRange) return
-
-    const key = getTimeDimensionFilterKey(timeDim.dimension, timeDim.dateRange)
-
-    // Skip if already cached
-    if (filterCache.has(key)) return
-
-    const dimension = this.resolveMemberDimension(timeDim.dimension, cubes)
-    if (!dimension) return
-
-    // Time dimension date ranges always use isolated SQL because
-    // normalizeDate() returns ISO strings, not Date objects
-    const fieldExpr = resolveSqlExpression(dimension.sql, context)
-    const dateCondition = this.queryBuilder.buildDateRangeCondition(fieldExpr, timeDim.dateRange)
-
-    if (dateCondition) {
-      filterCache.set(key, dateCondition)
+      const [condition] = this.queryBuilder.buildWhereConditions(cubes, { timeDimensions: [timeDim] }, context)
+      if (condition) filterCache.set(key, condition)
     }
   }
 }
