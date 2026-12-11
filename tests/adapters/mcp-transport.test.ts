@@ -1317,17 +1317,17 @@ describe('MCP Transport Layer', () => {
     })
 
     it('escapes every < in the config script so a palette color cannot open a comment', () => {
-      const colors = ['<!--<script>']
-      const result = injectMcpAppConfig(html, { colorPalette: { colors }, stylesheet: '.a{}' })
+      const colorPalette = { colors: ['<!--<script>'], gradient: ['#e6f4ff', '#0958d9'] }
+      const result = injectMcpAppConfig(html, { colorPalette, stylesheet: '.a{}' })
       const configJson = result.split('__DRIZZLE_CUBE_MCP_APP_CONFIG__ = ')[1].split('</script>')[0]
 
       expect(result).toBe(
         '<!DOCTYPE html><html><head><style>.bundle{}</style>' +
-        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"colorPalette":{"colors":["\\u003c!--\\u003cscript>"]}}</script>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"colorPalette":{"colors":["\\u003c!--\\u003cscript>"],"gradient":["#e6f4ff","#0958d9"]}}</script>' +
         '<style data-dc-mcp-app-stylesheet>.a{}</style>' +
         '</head><body></body></html>'
       )
-      expect(JSON.parse(configJson)).toEqual({ colorPalette: { colors } })
+      expect(JSON.parse(configJson)).toEqual({ colorPalette })
     })
   })
 })
