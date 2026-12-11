@@ -121,7 +121,7 @@ const KpiNumber = React.memo(function KpiNumber({
       Math.max(measuredWidth, Math.min(containerWidth * 0.6, 300)),
     deps: [data, chartConfig]
   })
-  const isCompact = showsCompactKpiLayout(displayConfig.layout, availableHeight)
+  const isCompact = showsCompactKpiLayout(displayConfig.layout, availableHeight, height)
 
   // Early returns AFTER all hooks
   if (!data || data.length === 0) {

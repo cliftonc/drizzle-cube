@@ -172,7 +172,7 @@ const KpiDelta = React.memo(function KpiDelta({
     },
     deps: [data, chartConfig],
   });
-  const isCompact = showsCompactKpiLayout(displayConfig.layout, availableHeight);
+  const isCompact = showsCompactKpiLayout(displayConfig.layout, availableHeight, height);
 
   if (!data || data.length === 0) {
     return (

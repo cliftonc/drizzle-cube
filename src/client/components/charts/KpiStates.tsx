@@ -22,19 +22,21 @@ export const KPI_DEFAULT_LAYOUT_MIN_HEIGHT = 200
 /**
  * Whether a KPI card shows the compact layout.
  *
- * The card shows it when `displayConfig.layout` is `'compact'`. It also shows
- * it when the box that holds the card is shorter than the min height of the
- * default layout, because the default layout would not fit there.
+ * The card shows it when `displayConfig.layout` is `'compact'`. A card that
+ * fills its box (`height` is `'100%'`) also shows it when the box is shorter
+ * than the min height of the default layout. Only that card gets the min height.
  *
  * @param layout - The `displayConfig.layout` of the card.
  * @param availableHeight - The content height of the parent box, or 0 when it is not known.
+ * @param height - The `height` prop of the card.
  */
 export function showsCompactKpiLayout(
   layout: 'auto' | 'compact' | undefined,
-  availableHeight: number
+  availableHeight: number,
+  height: string | number
 ): boolean {
   return layout === 'compact' ||
-    (availableHeight > 0 && availableHeight < KPI_DEFAULT_LAYOUT_MIN_HEIGHT)
+    (height === '100%' && availableHeight > 0 && availableHeight < KPI_DEFAULT_LAYOUT_MIN_HEIGHT)
 }
 
 /**

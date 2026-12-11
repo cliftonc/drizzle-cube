@@ -125,6 +125,21 @@ describe('KPI compact layout', () => {
       await new Promise((resolve) => setTimeout(resolve, 100))
       expect(screen.getByText('604').style.fontSize).not.toBe('30px')
     })
+
+    it('keeps the auto layout at a pixel height in a box that has no set height', async () => {
+      const { container } = render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{ layout: 'auto' }}
+          height={150}
+        />,
+        { container: boxOfHeight(150) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(container.firstElementChild).toHaveStyle({ height: '150px' })
+      expect(screen.getByText('604').style.fontSize).not.toBe('30px')
+    })
   })
 
   describe('KpiDelta', () => {
@@ -172,6 +187,21 @@ describe('KPI compact layout', () => {
         { container: boxOfHeight(160) }
       )
       await waitFor(() => expect(screen.getByText('140').style.fontSize).toBe('30px'))
+    })
+
+    it('keeps the auto layout at a pixel height in a box that has no set height', async () => {
+      const { container } = render(
+        <KpiDelta
+          data={series}
+          chartConfig={valueConfig}
+          displayConfig={{ decimals: 0 }}
+          height={150}
+        />,
+        { container: boxOfHeight(150) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(container.firstElementChild).toHaveStyle({ height: '150px' })
+      expect(screen.getByText('140').style.fontSize).not.toBe('30px')
     })
   })
 })
