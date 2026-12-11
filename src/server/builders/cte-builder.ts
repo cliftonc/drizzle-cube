@@ -20,7 +20,7 @@ import type {
   PropagatingFilter
 } from '../types/index.js'
 
-import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
+import { projectedColumnDimension, resolveSqlExpression, resolveCubeBase, sameColumn } from '../cube-utils.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition } from '../physical-plan/semi-join.js'
 
@@ -396,7 +396,8 @@ export class CTEBuilder {
   buildCTEJoinCondition(
     joinCube: PhysicalQueryPlan['joinCubes'][0],
     cteAlias: string,
-    queryPlan: PhysicalQueryPlan
+    queryPlan: PhysicalQueryPlan,
+    projectedDimensions: readonly string[] = []
   ): SQL {
     // Find the pre-aggregation info for this join cube
     const cteInfo = queryPlan.preAggregationCTEs?.find((cte: any) => cte.cube.name === joinCube.cube.name)
@@ -407,7 +408,7 @@ export class CTEBuilder {
     const conditions: SQL[] = []
 
     for (const joinKey of cteInfo.joinKeys) {
-      const sourceCol = this.resolveCTEJoinSourceColumn(joinKey, cteInfo, queryPlan)
+      const sourceCol = this.resolveCTEJoinSourceColumn(joinKey, cteInfo, queryPlan, projectedDimensions)
       const cteCol = sql`${sql.identifier(cteAlias)}.${sql.identifier(joinKey.targetColumn)}`
       conditions.push(eq(sourceCol, cteCol))
     }
@@ -426,7 +427,8 @@ export class CTEBuilder {
   private resolveCTEJoinSourceColumn(
     joinKey: CTEInfo['joinKeys'][number] | undefined,
     currentCteInfo: CTEInfo,
-    queryPlan: PhysicalQueryPlan
+    queryPlan: PhysicalQueryPlan,
+    projectedDimensions: readonly string[]
   ): SQL | any {
     if (!joinKey) {
       throw new Error(
@@ -434,8 +436,9 @@ export class CTEBuilder {
       )
     }
 
-    const defaultSource = joinKey.sourceColumnObj || sql.identifier(joinKey.sourceColumn)
-    if (!joinKey.sourceColumnObj || !queryPlan.preAggregationCTEs) {
+    const column = joinKey.sourceColumnObj
+    const defaultSource = column || sql.identifier(joinKey.sourceColumn)
+    if (!column || !queryPlan.preAggregationCTEs) {
       return defaultSource
     }
 
@@ -446,18 +449,12 @@ export class CTEBuilder {
       }
 
       const exported = candidate.downstreamJoinKeys?.find(edge => edge.targetCubeName === currentCteInfo.cube.name)
-        ?.joinKeys.find(key => key.sourceColumnObj === joinKey.sourceColumnObj)?.sourceColumn ??
-        candidate.joinKeys.find(key => key.targetColumnObj === joinKey.sourceColumnObj)?.targetColumn
+        ?.joinKeys.find(key => sameColumn(key.sourceColumnObj, column))?.sourceColumn ??
+        candidate.joinKeys.find(key => sameColumn(key.targetColumnObj, column))?.targetColumn ??
+        candidate.downstreamJoinKeys?.flatMap(edge => edge.joinKeys)
+          .find(key => sameColumn(key.sourceColumnObj, column))?.sourceColumn ??
+        projectedColumnDimension(candidate.cube, column, projectedDimensions)
       if (exported) return sql`${sql.identifier(candidate.cteAlias)}.${sql.identifier(exported)}`
-
-      for (const [dimensionName, dimension] of Object.entries(candidate.cube.dimensions || {}) as Array<[string, any]>) {
-        if (typeof dimension.sql === 'function') {
-          continue
-        }
-        if (dimension.sql === joinKey.sourceColumnObj) {
-          return sql`${sql.identifier(candidate.cteAlias)}.${sql.identifier(dimensionName)}`
-        }
-      }
     }
 
     return defaultSource

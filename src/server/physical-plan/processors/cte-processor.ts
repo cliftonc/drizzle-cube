@@ -87,7 +87,8 @@ export function buildCTEState(
     preBuiltFilterMap,
     ctes,
     cteAliasMap,
-    downstreamCubeMap
+    downstreamCubeMap,
+    projectedDimensions: query.dimensions?.filter(member => !query.timeDimensions?.some(time => time.dimension === member))
   }
 }
 

@@ -31,6 +31,7 @@ export interface CTEBuildState {
   ctes: any[]
   cteAliasMap: Map<string, string>
   downstreamCubeMap: Map<string, DownstreamJoinState>
+  projectedDimensions?: readonly string[]
 }
 
 export interface JoinBuildState {

@@ -1,10 +1,10 @@
 import type { OwnerAggregateInput } from './aggregate-source.js'
-import { Column, SQL, StringChunk, Table, getTableName, getTableUniqueName, is } from 'drizzle-orm'
+import { Column, Param, SQL, StringChunk, Table, getTableName, is } from 'drizzle-orm'
 import { SQLiteTable } from 'drizzle-orm/sqlite-core'
-import { resolveCubeBase, resolveSqlExpression } from '../cube-utils.js'
+import { projectedColumnDimension, resolveCubeBase, resolveSqlExpression, sameColumn, sameTable } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measureDependencies } from '../measure-classification.js'
-import { filterReadsOnly } from '../physical-plan/processors/joins-processor.js'
+import { bindsValue, filterReadsOnly } from '../physical-plan/processors/joins-processor.js'
 import type { Cube, Filter, Measure, PreAggregationCTEInfo, QueryContext, RelatedAggregates, SemanticQuery } from '../types/index.js'
 import type { OptimiserEngineType } from './optimiser.js'
 import { getNonNullablePrimaryKey, isRecordKey } from './table-primary-key.js'
@@ -12,7 +12,7 @@ import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { refusal } from '../validation-diagnostic.js'
 import { multipliesRows } from './existence-joins.js'
 import { deduplicationRowSource } from './planner-utils.js'
-import type { CTEPreAggregate, JoinRef, QueryNode, SimpleSource } from './types.js'
+import type { CTEPreAggregate, JoinRef, MeasureRef, QueryNode, SimpleSource } from './types.js'
 import { orientJoinKeys } from './cte-planner-helpers.js'
 
 function integral(column: Column) {
@@ -175,10 +175,11 @@ export function canExecuteKeysDeduplication(members: string[], filters: Filter[]
 
 /** A distinct argument already projected as a CTE grouping key can be counted in the final group. */
 export function distinctSubtotalKey(measure: Measure, cte: Partial<Pick<PreAggregationCTEInfo, 'cteReason' | 'joinKeys' | 'downstreamJoinKeys'>>) {
+  const column = measure.sql
   if (cte.cteReason !== 'fanOutPrevention' || measure.type !== 'countDistinct' || measure.filters?.length || measure.rollingWindow ||
-      !is(measure.sql, Column) || !integral(measure.sql)) return
-  return cte.joinKeys?.find(key => key.targetColumnObj === measure.sql)?.targetColumn ??
-    cte.downstreamJoinKeys?.flatMap(edge => edge.joinKeys).find(key => key.sourceColumnObj === measure.sql)?.sourceColumn
+      !is(column, Column) || !integral(column)) return
+  return cte.joinKeys?.find(key => sameColumn(key.targetColumnObj, column))?.targetColumn ??
+    cte.downstreamJoinKeys?.flatMap(edge => edge.joinKeys).find(key => sameColumn(key.sourceColumnObj, column))?.sourceColumn
 }
 
 function groupsRecord(table: Table, grouped: (column: Column) => boolean, engine?: OptimiserEngineType) {
@@ -186,55 +187,94 @@ function groupsRecord(table: Table, grouped: (column: Column) => boolean, engine
   return isRecordKey(table, keys, engine) && keys.every(grouped)
 }
 
+/** A limited raw predicate can act as a conjunct if its enclosing parentheses are intact. */
+function enclosedPredicate(chunks: readonly unknown[]): boolean {
+  let depth = 0
+  for (const [index, chunk] of chunks.entries()) {
+    if (is(chunk, Column) || is(chunk, Param) && bindsValue(chunk)) {
+      if (!depth) return false
+      continue
+    }
+    if (!is(chunk, StringChunk)) return false
+    const text = chunk.value.join('').trim()
+    if (!/^(?:[\s()=<>!+.\d]|\b(?:and|or|is|not|null|true|false)\b)*$/i.test(text)) return false
+    for (let offset = 0; offset < text.length; offset++) {
+      const character = text[offset]
+      if (character === '(') depth++
+      else if (depth === 0) return false
+      else if (character === ')' && --depth === 0) {
+        return index === chunks.length - 1 && offset === text.length - 1
+      }
+    }
+  }
+  return false
+}
+
 /** Collect bare column equalities that the join condition requires. */
-function requiredEqualities(condition: SQL): [Column, Column][] {
+function requiredEqualities(condition: SQL, enclosed = false): [Column, Column][] | undefined {
   const chunks = condition.queryChunks.filter(chunk => !is(chunk, StringChunk) || chunk.value.join('').trim())
-  const operator = (index: number, text: string) => {
-    const chunk = chunks[index]
-    return is(chunk, StringChunk) && chunk.value.join('').trim().toLowerCase() === text
-  }
+  const text = (chunk: unknown) => is(chunk, StringChunk) ? chunk.value.join('').trim().toLowerCase() : ''
   const [first, second, third] = chunks
-  if (chunks.length === 3 && operator(1, '=') && is(first, Column) && is(third, Column)) return [[first, third]]
-  if (chunks.length === 3 && operator(0, '(') && operator(2, ')') && is(second, SQL)) return requiredEqualities(second)
-  if (chunks.every((chunk, index) => index % 2 ? operator(index, 'and') : is(chunk, SQL))) {
-    return chunks.flatMap(chunk => is(chunk, SQL) ? requiredEqualities(chunk) : [])
+  if (chunks.length === 3 && text(second) === '=' && is(first, Column) && is(third, Column)) return [[first, third]]
+  if (chunks.length === 3 && text(first) === '(' && text(third) === ')' && is(second, SQL)) return requiredEqualities(second, true)
+  if (chunks.length === 3 && is(first, Column) && /^(?:=|<>|!=|[<>]=?)$/.test(text(second)) &&
+      (is(third, Param) && bindsValue(third) ||
+        /^[+-]?\d+(?:\.\d+)?$/.test(text(third)))) return []
+  if (chunks.length === 1 && /^(?:true|false|[01])$/.test(text(first))) return []
+  // A nested SQL fragment is interpolated without parentheses. An opaque
+  // conjunct can change precedence, so it invalidates the whole proof.
+  if (chunks.length % 2 && chunks.every((chunk, index) => index % 2
+    ? text(chunk) === 'and' || enclosed && text(chunk) === 'or' : is(chunk, SQL))) {
+    const equalities: [Column, Column][] = []
+    const disjunction = chunks.some(chunk => text(chunk) === 'or')
+    for (const chunk of chunks) {
+      if (!is(chunk, SQL)) continue
+      const required = requiredEqualities(chunk)
+      if (!required) return
+      if (!disjunction) equalities.push(...required)
+    }
+    return equalities
   }
-  return []
+  if (text(first).startsWith('(') && enclosedPredicate(chunks)) return []
 }
 
 /** Each internal join can contribute at most one row per input record. */
 function joinsKeepBaseGrain(joins: NonNullable<ReturnType<Cube['sql']>['joins']>, engine?: OptimiserEngineType) {
   return joins.every(({ table, on, type }) => {
     if (!is(table, Table) || type === 'right' || type === 'full') return false
-    const name = getTableUniqueName(table)
-    const equalities = requiredEqualities(on).filter(([left, right]) => exactEquality(left, right, engine))
-    // Aliased Drizzle tables can return a fresh proxy when reading a column.
+    const equalities = requiredEqualities(on)?.filter(([left, right]) => exactEquality(left, right, engine)) ?? []
     return groupsRecord(table, key => equalities.some(([left, right]) =>
-      left.name === key.name && getTableUniqueName(left.table) === name && getTableUniqueName(right.table) !== name ||
-      right.name === key.name && getTableUniqueName(right.table) === name && getTableUniqueName(left.table) !== name
+      sameColumn(left, key) && !sameTable(right.table, table) ||
+      sameColumn(right, key) && !sameTable(left.table, table)
     ), engine)
   })
 }
 
-/** The legacy aggregate scan groups only by the base record's key. */
-export function subtotalSlicesBaseRecord(
-  cte: CTEPreAggregate, source: SimpleSource, query: SemanticQuery, context: QueryContext, engine?: OptimiserEngineType
+/** The legacy scan must preserve both the parent subtotal and regular measure inputs. */
+export function subtotalRequiresCte(
+  cte: CTEPreAggregate, source: SimpleSource, query: SemanticQuery, regular: readonly MeasureRef[],
+  context: QueryContext, engine?: OptimiserEngineType
 ): boolean {
   const cube = cte.cube.cube
   const { from, joins } = resolveCubeBase(cube, context)
   if (!joins?.length || joinsKeepBaseGrain(joins, engine)) return false
-  if (cte.joinKeys.some(key => key.targetColumnObj?.table !== from)) return true
+  // The keys route evaluates regular measures after joining every internal row.
+  if (regular.some(({ cube, localName }) => {
+    const measure = cube.cube.measures[localName]
+    return measure && (multiplicitySensitiveMeasures.has(measure.type) || measure.type === 'number')
+  })) return true
+  if (cte.joinKeys.some(key => !sameTable(key.targetColumnObj?.table, from))) return true
   // The keys query uses the original joins, even where the CTE planner omitted exports.
   if (source.joins.some(join => join.sourceCubeName === cube.name &&
     [...join.joinDef.on, ...(join.joinDef.through?.sourceKey ?? [])].some(({ source, target }) =>
-      joins.some(({ table }) => table === source.table || table === target.table)))) return true
+      joins.some(({ table }) => sameTable(table, source.table) || sameTable(table, target.table))))) return true
   const groups = [...(query.dimensions ?? []), ...(query.timeDimensions ?? []).filter(time => time.granularity).map(time => time.dimension)]
   return groups.some(member => {
     const [role, name] = member.split('.')
     const dimension = cube.dimensions[name]
     if (role !== cube.name || !dimension) return false
     const expression = resolveSqlExpression(dimension.sql, context)
-    return is(expression, Column) ? expression.table !== from : !filterReadsOnly(expression, [from])
+    return is(expression, Column) ? !sameTable(expression.table, from) : !filterReadsOnly(expression, [from])
   })
 }
 
@@ -242,10 +282,12 @@ export function subtotalSlicesBaseRecord(
 function subtotalCanMergeJoinValues(
   cte: CTEPreAggregate, plan: QueryNode, source: SimpleSource, engine?: OptimiserEngineType
 ): boolean {
+  const members = plan.dimensions.map(({ name }) => name).filter(name =>
+    !plan.timeDimensions.some(time => time.name === name))
   const cteGroupsBy = (column: Column) =>
-    cte.joinKeys.some(key => key.targetColumnObj === column) ||
-    Boolean(cte.downstreamJoinKeys?.some(edge => edge.joinKeys.some(key => key.sourceColumnObj === column))) ||
-    plan.dimensions.some(({ cube, localName }) => cube.name === cte.cube.name && cube.cube.dimensions[localName]?.sql === column)
+    cte.joinKeys.some(key => sameColumn(key.targetColumnObj, column)) ||
+    Boolean(cte.downstreamJoinKeys?.some(edge => edge.joinKeys.some(key => sameColumn(key.sourceColumnObj, column)))) ||
+    Boolean(projectedColumnDimension(cte.cube.cube, column, members))
   const mergesJoinValues = (groupedKey?: Column, joinedKey?: Column, groupedKeyOnLeft = false) => {
     if (!groupedKey || !joinedKey) return false
     // A case-insensitive CTE key can group values that the join distinguishes.
@@ -274,15 +316,22 @@ function downstreamMayRepeatSubtotal(
   context: QueryContext, engine?: OptimiserEngineType
 ): boolean {
   const base = resolveCubeBase(cte.cube.cube, context)
-  if (!base.joins?.length) return false
   return Boolean(cte.downstreamJoinKeys?.some(edge => {
     if (edge.targetCubeName === source.primaryCube.name) return false
-    const slices = edge.joinKeys.filter(key => key.sourceColumnObj && key.sourceColumnObj.table !== base.from)
-    if (!slices.length) return false
+    const slices = base.joins?.length
+      ? edge.joinKeys.filter(key => key.sourceColumnObj && !sameTable(key.sourceColumnObj.table, base.from)) : []
     const target = source.joins.find(join => join.target.name === edge.targetCubeName)?.target.cube
     const targetBase = target && resolveCubeBase(target, context)
-    if (edge.throughJunction || !targetBase || !is(targetBase.from, Table) || targetBase.joins?.length ||
-        !groupsRecord(targetBase.from, column => grouped(edge.targetCubeName, column), engine)) return true
+    const canMatchMultiple = !edge.throughJunction && edge.joinKeys.some(({ sourceColumnObj, targetColumnObj }) =>
+      sourceColumnObj && targetColumnObj && engine === 'sqlite' &&
+      sqliteKeyCanMatchSeveralRows(sourceColumnObj, targetColumnObj, true))
+    if (!slices.length && !canMatchMultiple) return false
+    if (edge.throughJunction || !targetBase || !is(targetBase.from, Table) || targetBase.joins?.length) return true
+    if (base.joins?.length && joinsKeepBaseGrain(base.joins, engine) &&
+        groupsRecord(targetBase.from, column => edge.joinKeys.some(({ sourceColumnObj, targetColumnObj, customPredicate }) =>
+          sourceColumnObj && targetColumnObj && !customPredicate && sameColumn(targetColumnObj, column) &&
+          exactEquality(sourceColumnObj, targetColumnObj, engine)), engine)) return false
+    if (!groupsRecord(targetBase.from, column => grouped(edge.targetCubeName, column), engine)) return true
     return slices.some(({ sourceColumnObj: column, targetColumnObj: compared }) => column && !(
       groupsRecord(column.table, key => grouped(cte.cube.name, key), engine) ||
       (compared && (integral(column) && integral(compared) ||
@@ -305,13 +354,13 @@ function groupFixesParent(
   const joinKeys = cte?.joinKeys ?? orientJoinKeys(join.joinDef.on, join.joinDef.relationship === 'hasMany')
   const fixedByJoin = (key: Column) => equalityJoin &&
     joinKeys.some(({ sourceColumnObj: fk, targetColumnObj, sourceCubeName = join.sourceCubeName, customPredicate }) =>
-      !customPredicate && fk && targetColumnObj === key &&
+      !customPredicate && fk && sameColumn(targetColumnObj, key) &&
       exactEquality(key, fk, engine) &&
-      (grouped(sourceCubeName, fk) || (fixedChild?.table === fk.table && fixedChild?.role === sourceCubeName)))
+      (grouped(sourceCubeName, fk) || (sameTable(fixedChild?.table, fk.table) && fixedChild?.role === sourceCubeName)))
   if (!keys.length || !keys.every(key => grouped(join.target.name, key) && (integral(key) || directRecordKey) || fixedByJoin(key))) return false
   // An internal join can split one base record into a subtotal per joined key.
   const fixed = (column: Column | undefined) => column && (
-    column.table === base.from || grouped(join.target.name, column) ||
+    sameTable(column.table, base.from) || grouped(join.target.name, column) ||
     fixedByJoin(column) || groupsRecord(column.table, key => grouped(join.target.name, key), engine)
   )
   return !cte || (cte.joinKeys.every(({ targetColumnObj }) => fixed(targetColumnObj)) &&
@@ -363,13 +412,13 @@ export function resolveAggregateFallback(
       join.relationship === 'belongsTo' && !join.junctionTable && join.joinType !== 'right' && join.joinType !== 'full' &&
       join.joinDef.on.every(edge => !edge.as) &&
       groupFixesParent(join, undefined, (role, column) => role === join.sourceCubeName &&
-        join.joinDef.on.some(edge => edge.source === column), context, engine))
+        join.joinDef.on.some(edge => sameColumn(edge.source, column)), context, engine))
   const selectedOwners = new Set(plan.measures.map(({ cube }) => cube.name))
   const requestedMembers = new Set([...plan.measures.map(({ name }) => name), ...filteredMembers])
   // The same Drizzle column can appear under two independent cube roles.
   const grouped = (role: string | undefined, column: Column) => plan.dimensions.some(({ cube }, index) => {
     const dimension = groupDefinitions[index]
-    return cube.name === role && (dimension?.sql === column || (!legacyKeys && dimension?.correlatesOn === column))
+    return cube.name === role && (sameColumn(dimension?.sql, column) || (!legacyKeys && sameColumn(dimension?.correlatesOn, column)))
   })
   // A grouped primary record also fixes its foreign keys. Outer joins that
   // preserve unmatched parents can put several of them in a null child group.
@@ -383,17 +432,6 @@ export function resolveAggregateFallback(
       fixedParents.add(owner)
     }
   }
-  // The CTE builder joins exported keys with equality. A custom predicate
-  // can change the matching rows even when the parent key itself is grouped.
-  // Standalone hasMany measures retain their existing pre-aggregation rules.
-  const changesJoinMatches = !executesKeys && (
-    source.ctes.some(cte => (cte.cteReason === 'fanOutPrevention' || selectedOwners.size > 1) &&
-      subtotalCanMergeJoinValues(cte, plan, source, engine)) ||
-    [...parentSubtotals.values()].some(cte =>
-      parentJoins.get(cte.cube.name)?.joinDef.on.some(edge => edge.as) || cte.joinKeys.some(key => key.customPredicate) ||
-      cte.intermediateJoins?.some(step => step.joinDef.on.some(edge => edge.as)) ||
-      cte.downstreamJoinKeys?.some(edge => edge.targetCubeName !== primary && edge.joinKeys.some(key => key.customPredicate)))
-  )
   // keys-aggregation reads the original joins and can safely bypass CTE
   // comparison checks, but its own PK grouping and raw measure inputs must
   // still preserve the records. A belongsTo declaration does not make an
@@ -401,9 +439,6 @@ export function resolveAggregateFallback(
   const legacyKeyTable = executesKeys && engine === 'sqlite' ? resolveCubeBase(keyedCube, context).from : undefined
   const legacyKeyMergesRecords = plannedSource.type === 'keysDeduplication' && is(legacyKeyTable, SQLiteTable) &&
     !isRecordKey(legacyKeyTable, plannedSource.joinOn.map(({ column }) => column), engine)
-  const legacyJoinRepeatsRecords = executesKeys && selectedOwners.size > 1 && source.joins.some(join =>
-    join.relationship === 'belongsTo' && !fixedParents.has(join.target.name) && join.joinDef.on.some(key =>
-      key.as || (engine === 'sqlite' && sqliteKeyCanMatchSeveralRows(key.source, key.target, true))))
   const downstreamMayRepeatPrimary = !executesKeys && [...parentSubtotals.values()].some(cte =>
     downstreamMayRepeatSubtotal(cte, source, grouped, context, engine))
   const owners = new Set<string>()
@@ -450,8 +485,21 @@ export function resolveAggregateFallback(
     if (readsMultipliedPrimary) multiplied.push(member)
     if (readsRelated) related.push(member)
   }
+  const mixedOwners = selectedOwners.size > 1 || owners.size > 1
+  // Standalone hasMany measures retain their existing pre-aggregation rules.
+  const changesJoinMatches = !executesKeys && (
+    source.ctes.some(cte => (cte.cteReason === 'fanOutPrevention' || mixedOwners) &&
+      subtotalCanMergeJoinValues(cte, plan, source, engine)) ||
+    [...parentSubtotals.values()].some(cte =>
+      parentJoins.get(cte.cube.name)?.joinDef.on.some(edge => edge.as) || cte.joinKeys.some(key => key.customPredicate) ||
+      cte.intermediateJoins?.some(step => step.joinDef.on.some(edge => edge.as)) ||
+      cte.downstreamJoinKeys?.some(edge => edge.targetCubeName !== primary && edge.joinKeys.some(key => key.customPredicate)))
+  )
+  const legacyJoinRepeatsRecords = executesKeys && mixedOwners && source.joins.some(join =>
+    join.relationship === 'belongsTo' && !fixedParents.has(join.target.name) && join.joinDef.on.some(key =>
+      key.as || (engine === 'sqlite' && sqliteKeyCanMatchSeveralRows(key.source, key.target, true))))
   // MAX of parent subtotals is valid only when each output group fixes that parent.
-  const members = new Set(selectedOwners.size > 1 || owners.size > 1 ? unsafeSubtotals : [])
+  const members = new Set(mixedOwners ? unsafeSubtotals : [])
   if (changesJoinMatches || (!members.size && (legacyKeyMergesRecords || legacyJoinRepeatsRecords))) {
     for (const member of requestedMembers) members.add(member)
   }

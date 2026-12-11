@@ -47,7 +47,7 @@ import { refusal, type ValidationDiagnostic } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 import { deduplicationRowSource, measuredCubes } from './planner-utils.js'
 import { buildOwnerAggregateSource, customJoinAggregateDiagnostic } from './aggregate-source.js'
-import { subtotalSlicesBaseRecord } from './related-aggregates.js'
+import { subtotalRequiresCte } from './related-aggregates.js'
 import { incompleteLegacyRecordKey } from './record-key-deduplication.js'
 
 /** The joins that lead from the primary cube to a cube in a join plan, in order. */
@@ -501,7 +501,7 @@ export class LogicalPlanBuilder {
       const owner = classification.multiplied[0].cube.cube
       const diagnostic = incompleteLegacyRecordKey(owner, ctx, this.engine, query.measures ?? [])
       const subtotal = simpleSource.ctes.find(cte => cte.cube.name === owner.name && cte.cteReason === 'fanOutPrevention')
-      if (subtotal && subtotalSlicesBaseRecord(subtotal, simpleSource, query, ctx, this.engine)) {
+      if (subtotal && subtotalRequiresCte(subtotal, simpleSource, query, classification.regular, ctx, this.engine)) {
         return { source: simpleSource, strategy: 'ctePreAggregateFallback', classification, preAggregationCTEs, diagnostic }
       }
       const source = diagnostic ? simpleSource : this.buildKeysDeduplicationSource(simpleSource, classification)

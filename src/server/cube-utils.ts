@@ -4,7 +4,7 @@
  */
 
 import type { SQL, AnyColumn } from 'drizzle-orm'
-import { and, Column, eq, is, sql } from 'drizzle-orm'
+import { and, Column, eq, getTableUniqueName, is, sql, Table } from 'drizzle-orm'
 import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 import type {
   BaseQueryDefinition,
@@ -15,6 +15,24 @@ import type {
   MultiCubeQueryContext,
   SqlExpression
 } from './types/index.js'
+
+/** Columns read from an aliased table can be distinct Drizzle proxies. */
+export function sameTable(left: unknown, right: unknown): boolean {
+  return is(left, Table) && is(right, Table) &&
+    (left === right || getTableUniqueName(left) === getTableUniqueName(right))
+}
+
+export function sameColumn(left: unknown, right: Column): boolean {
+  return left === right || is(left, Column) && left.name === right.name && sameTable(left.table, right.table)
+}
+
+/** Find a bare column projected by the query, under this cube role. */
+export function projectedColumnDimension(cube: Cube, column: Column, members: readonly string[]): string | undefined {
+  for (const member of members) {
+    const [owner, field] = member.split('.')
+    if (owner === cube.name && sameColumn(cube.dimensions[field]?.sql, column)) return field
+  }
+}
 
 /**
  * Resolve cube reference (handles direct, lazy, and string name references)

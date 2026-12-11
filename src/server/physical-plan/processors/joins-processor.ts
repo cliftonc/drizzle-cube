@@ -316,7 +316,7 @@ function resolveCubeJoinTarget(
     // Join to CTE instead of base table - use sql table reference
     return {
       joinTarget: sql`${sql.identifier(cteAlias)}`,
-      joinCondition: deps.cteBuilder.buildCTEJoinCondition(joinCube, cteAlias, queryPlan),
+      joinCondition: deps.cteBuilder.buildCTEJoinCondition(joinCube, cteAlias, queryPlan, cteState.projectedDimensions),
       // CTE already has security applied inside it, don't apply again
       securityCondition: undefined,
       // CTE branch leaves joinCubeBase undefined because the CTE definition
@@ -545,7 +545,7 @@ function chunkReadsOnly(chunk: unknown, relations: readonly QueryableRelation[])
 }
 
 /** True when the parameter's encoder gives a driver value, not SQL of its own. */
-function bindsValue(param: Param): boolean {
+export function bindsValue(param: Param): boolean {
   if (param.value === null) {
     return true
   }
