@@ -1,4 +1,5 @@
 import {
+  countDistinct,
   sql,
   SQL,
   sum,
@@ -14,6 +15,7 @@ import type {
   QueryContext,
   SemanticQuery
 } from '../../types/index.js'
+import { distinctSubtotalKey } from '../../logical-plan/related-aggregates.js'
 import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { applyPostAggregationWindows } from './window-processor.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
@@ -112,6 +114,8 @@ function buildCteMeasureAggregate(
   allCubes: Map<string, Cube>,
   deps: Pick<PhysicalBuildDependencies, 'databaseAdapter'>
 ): SQL {
+  const distinctKey = distinctSubtotalKey(measure, cteInfo)
+  if (distinctKey) return countDistinct(sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(distinctKey)}`)
   const isFanOutPrevention = cteInfo.cteReason === 'fanOutPrevention'
   const useMaxAtJoinKeyGrain = shouldUseMaxForHasManyAtJoinKeyGrain(cteInfo, query, allCubes)
   const useMax = isFanOutPrevention || useMaxAtJoinKeyGrain

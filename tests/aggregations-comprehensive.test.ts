@@ -482,7 +482,7 @@ describe('Comprehensive Aggregations', () => {
       const allMeasures = [
         'Employees.count', 'Employees.totalSalary', 'Employees.avgSalary',
         'Productivity.recordCount', 'Productivity.totalLinesOfCode', 'Productivity.avgHappinessIndex',
-        'Departments.count', 'Departments.totalBudget'
+        'Departments.count', 'Departments.maxBudget'
       ]
 
       const query = TestQueryBuilder.create()

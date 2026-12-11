@@ -641,7 +641,7 @@ interface RelatedAggregateOwner {
 export interface RelatedAggregates {
   child: RelatedAggregateOwner
   parent: RelatedAggregateOwner
-  groups: Array<{ member: string; column: AnyColumn } | { member: string; expression: Dimension['sql'] }>
+  groups: Array<{ member: string; column: AnyColumn } | { member: string; expression: Dimension['sql']; granularity?: TimeGranularity }>
 }
 
 /**

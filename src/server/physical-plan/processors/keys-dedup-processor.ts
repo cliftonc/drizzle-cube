@@ -16,7 +16,7 @@ import type {
   SemanticQuery
 } from '../../types/index.js'
 import { resolveSqlExpression, resolveCubeBase, resolveJunctionSecurity } from '../../cube-utils.js'
-import { recordAverageArgument } from '../../logical-plan/related-aggregates.js'
+import { canExecuteKeysDeduplication, recordAverageArgument } from '../../logical-plan/related-aggregates.js'
 import { isRecordKey } from '../../logical-plan/table-primary-key.js'
 import { applyJoinByType, getCubesFromPlan } from './shared.js'
 import { buildJoinedCubeSecurityWhere, cubeJoinRelation, filteredRelation } from './joins-processor.js'
@@ -59,7 +59,7 @@ export function buildKeysDeduplicationQuery(
     return null
   }
 
-  if (!canExecuteKeysDeduplication(query, multipliedCube, dedup.multipliedCubeName)) {
+  if (!canExecuteKeysDeduplication(query.measures, query.filters ?? [], multipliedCube)) {
     return null
   }
 
@@ -586,63 +586,6 @@ function buildKeysOuterQuery(
   }
 
   return deps.queryBuilder.applyLimitAndOffset(finalQuery, query)
-}
-
-function canExecuteKeysDeduplication(
-  query: SemanticQuery,
-  multipliedCube: Cube,
-  multipliedCubeName: string
-): boolean {
-  if (!query.measures?.length) {
-    return false
-  }
-
-  // Validate multiplied cube measures are supported types
-  for (const measureName of query.measures) {
-    const [cubeName, localName] = measureName.split('.')
-    if (cubeName !== multipliedCubeName) {
-      // Regular measures are validated by the logical planner
-      continue
-    }
-    const measure = multipliedCube.measures?.[localName]
-    if (!measure) {
-      return false
-    }
-    if (!['sum', 'count', 'number', 'min', 'max', 'avg'].includes(measure.type)) {
-      return false
-    }
-  }
-
-  return !queryContainsMeasureFilter(query, multipliedCube, multipliedCubeName)
-}
-
-function queryContainsMeasureFilter(
-  query: SemanticQuery,
-  cube: Cube,
-  cubeName: string
-): boolean {
-  const visit = (filters?: SemanticQuery['filters']): boolean => {
-    if (!filters) return false
-    for (const filter of filters) {
-      if ('and' in filter) {
-        if (visit(filter.and)) return true
-        continue
-      }
-      if ('or' in filter) {
-        if (visit(filter.or)) return true
-        continue
-      }
-      if ('member' in filter) {
-        const [memberCube, localName] = filter.member.split('.')
-        if (memberCube === cubeName && cube.measures?.[localName]) {
-          return true
-        }
-      }
-    }
-    return false
-  }
-
-  return visit(query.filters)
 }
 
 function getPrimaryKeyDimensions(cube: Cube): string[] {

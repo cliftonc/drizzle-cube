@@ -219,7 +219,7 @@ describe('Comprehensive Multi-Cube Queries', () => {
           'Productivity.workingDaysCount',
           'Departments.totalBudget'
         ])
-        .dimensions(['Departments.name'])
+        .dimensions(['Departments.id', 'Departments.name'])
         .order({ 'Employees.count': 'desc' })
         .build()
 
@@ -369,7 +369,7 @@ describe('Comprehensive Multi-Cube Queries', () => {
           'Productivity.avgHappinessIndex',
           'Departments.totalBudget'
         ])
-        .dimensions(['Departments.name'])
+        .dimensions(['Departments.id', 'Departments.name'])
         .build()
 
       const result = await performanceMeasurer.measure(

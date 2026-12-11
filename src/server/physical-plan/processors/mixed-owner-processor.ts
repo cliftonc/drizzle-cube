@@ -30,7 +30,10 @@ export function buildMixedOwnerQuery(
   }
   const groupKeys = groups.map((group, index) => {
     const alias = `group_${index}`
-    const column = input(alias, 'column' in group ? group.column : resolveSqlExpression(group.expression, context))
+    const expression = 'column' in group ? group.column
+      : group.granularity ? builder.buildTimeDimensionExpression(group.expression, group.granularity, context)
+      : resolveSqlExpression(group.expression, context)
+    const column = input(alias, expression)
     keyFields[alias] = sql`${column}`.as(alias)
     output[group.member] = matchedColumn(alias).as(group.member)
     return column

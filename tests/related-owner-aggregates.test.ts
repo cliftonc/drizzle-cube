@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { eq, gt, gte, sql } from 'drizzle-orm'
+import { and, countDistinct, eq, gt, gte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js'
 import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, real, uuid } from 'drizzle-orm/pg-core'
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { SemanticLayerCompiler } from '../src/server/compiler'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
-import type { DrizzleDatabase, SemanticQuery } from '../src/server/types'
+import type { DatabaseExecutor, DrizzleDatabase, SemanticQuery } from '../src/server/types'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { getTestCubes } from './helpers/test-cubes'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
@@ -18,13 +18,15 @@ import { TestExecutor } from './helpers/test-utilities'
 describe('aggregates from related record owners', () => {
   let executor: TestExecutor
   let comparatorExecutor: TestExecutor
+  let database: DatabaseExecutor
   let close: (() => void) | undefined
   const filters = [{ member: 'Productivity.linesOfCode', operator: 'gt' as const, values: [0] }]
   const level = 'Productivity.happinessLevel'
   const salary = 'Employees.totalSalary'
 
   beforeAll(async () => {
-    const { executor: database, close: cleanup } = await createTestDatabaseExecutor()
+    const { executor: db, close: cleanup } = await createTestDatabaseExecutor()
+    database = db
     close = cleanup
     const cubes = await getTestCubes()
     const employees = cubes.get('Employees')!
@@ -200,6 +202,168 @@ describe('aggregates from related record owners', () => {
       filters: [{ member: 'Departments.totalBudget', operator: 'gt', values: [0] }]
     })).rejects.toMatchObject({
       reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [salary, 'Departments.totalBudget'] }]
+    })
+  })
+
+  it.each([{ dimensions: [] }, { dimensions: ['Departments.name'] }])('refuses a department budget without a department key ($dimensions)', async ({ dimensions }) => {
+    await expect(executor.executeQuery({
+      measures: ['Employees.count', 'Productivity.recordCount', 'Departments.totalBudget'],
+      dimensions
+    })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+    })
+  })
+
+  it('counts distinct department IDs across repeated parent subtotals', async () => {
+    const { employees, departments } = await getTestSchema()
+    const { organisationId } = testSecurityContexts.org1
+    const [expected] = await database.db.select({ n: countDistinct(departments.id) })
+      .from(employees)
+      .innerJoin(departments, eq(employees.departmentId, departments.id))
+      .where(and(eq(employees.organisationId, organisationId), eq(departments.organisationId, organisationId)))
+    const { data } = await executor.executeQuery({
+      measures: ['Employees.count', 'Productivity.recordCount', 'Departments.count']
+    })
+    expect(Number(expected.n)).toBeGreaterThan(1)
+    expect(data).toHaveLength(1)
+    expect(Number(data[0]['Departments.count'])).toBe(Number(expected.n))
+  })
+
+  describe('time entry aggregates', () => {
+    const avgHours = 'TimeEntries.avgHours'
+    const totalHours = 'TimeEntries.totalHours'
+    const budget = 'Departments.totalBudget'
+    const date = 'TimeEntries.date'
+    const allocation = 'TimeEntries.allocationType'
+    const employee = 'TimeEntries.employeeId'
+    const department = 'TimeEntries.departmentId'
+    // Excludes days from both the first and second quarter.
+    const dateRange = ['2024-02-01', '2024-05-31']
+
+    interface Entry {
+      entry_date: Date | string
+      allocation: string
+      hours: number | string
+      employee_id: number
+      department_id: number
+      salary: number | string | null
+      budget: number | string | null
+    }
+
+    let entries: Entry[]
+
+    beforeAll(async () => {
+      const { timeEntries, employees, departments } = await getTestSchema()
+      const { organisationId } = testSecurityContexts.org1
+      entries = await database.db.select({
+        entry_date: timeEntries.date,
+        allocation: timeEntries.allocationType,
+        hours: timeEntries.hours,
+        employee_id: timeEntries.employeeId,
+        department_id: timeEntries.departmentId,
+        salary: employees.salary,
+        budget: departments.budget
+      }).from(timeEntries)
+        .leftJoin(employees, and(eq(employees.id, timeEntries.employeeId), eq(employees.organisationId, organisationId)))
+        .leftJoin(departments, and(eq(departments.id, timeEntries.departmentId), eq(departments.organisationId, organisationId)))
+        .where(eq(timeEntries.organisationId, organisationId))
+    })
+
+    function calendarDate(value: unknown) {
+      return (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10)
+    }
+
+    function ownerTotal(
+      group: Entry[],
+      id: 'employee_id' | 'department_id',
+      measure: 'salary' | 'budget'
+    ) {
+      const byId = new Map<number, number>()
+      for (const entry of group) {
+        if (entry[measure] != null) byId.set(Number(entry[id]), Number(entry[measure]))
+      }
+      return byId.size ? [...byId.values()].reduce((sum, value) => sum + value, 0) : null
+    }
+
+    async function expectEntryTotals(
+      dimensions: string[],
+      options: { granularity?: 'year' | 'quarter'; range?: string[]; includeBudget?: boolean } = {}
+    ) {
+      const { granularity, range, includeBudget } = options
+      const groupMembers = granularity ? [...dimensions, date] : dimensions
+      const groupKey = (row: Record<string, unknown>) => JSON.stringify(groupMembers.map(member => {
+        if (member === date) return calendarDate(row[member])
+        if (member === employee || member === department) return Number(row[member])
+        return row[member]
+      }))
+      const groups = new Map<string, Entry[]>()
+      for (const entry of entries) {
+        const day = calendarDate(entry.entry_date)
+        if (range && (day < range[0] || day > range[1])) continue
+        const month = Number(day.slice(5, 7))
+        const bucketMonth = granularity === 'quarter' ? 1 + 3 * Math.floor((month - 1) / 3) : 1
+        const key = groupKey({
+          [allocation]: entry.allocation,
+          [employee]: entry.employee_id,
+          [department]: entry.department_id,
+          [date]: `${day.slice(0, 4)}-${String(bucketMonth).padStart(2, '0')}-01`
+        })
+        const group = groups.get(key) ?? []
+        group.push(entry)
+        groups.set(key, group)
+      }
+      expect(groups.size).toBeGreaterThan(0)
+
+      const { data } = await executor.executeQuery({
+        dimensions,
+        measures: includeBudget ? [avgHours, salary, budget] : [avgHours, salary],
+        timeDimensions: granularity || range ? [{ dimension: date, granularity, dateRange: range }] : undefined
+      })
+      expect(data).toHaveLength(groups.size)
+      for (const row of data) {
+        if (!granularity) expect(row).not.toHaveProperty([date])
+        const key = groupKey(row)
+        const group = groups.get(key)
+        expect(group, key).toBeDefined()
+        if (!group) throw new Error(`Unexpected or repeated group ${key}`)
+
+        const hours = group.reduce((sum, entry) => sum + Number(entry.hours), 0)
+        expect(Number(row[avgHours]), key).toBeCloseTo(hours / group.length, 5)
+        expect(row[salary], key).toBe(ownerTotal(group, 'employee_id', 'salary'))
+        if (includeBudget) expect(row[budget], key).toBe(ownerTotal(group, 'department_id', 'budget'))
+        groups.delete(key)
+      }
+    }
+
+    it.each(['year', 'quarter'] as const)('counts salaries by employee within each %s bucket', async granularity => {
+      await expectEntryTotals([], { granularity })
+    })
+
+    it('groups by allocation and quarter within a partial date range', async () => {
+      await expectEntryTotals([allocation], { granularity: 'quarter', range: dateRange })
+    })
+
+    it('filters entries by date without adding a grouping bucket', async () => {
+      await expectEntryTotals([], { range: dateRange })
+    })
+
+    it.each([
+      { child: avgHours, dimensions: [allocation], affected: [salary, budget] },
+      { child: totalHours, dimensions: [allocation], affected: [salary, budget] },
+      { child: avgHours, dimensions: ['TimeEntries.hoursBand'], affected: [salary, budget] },
+      { child: avgHours, dimensions: [employee], affected: [budget] },
+      { child: avgHours, dimensions: [department], affected: [salary] }
+    ])('refuses subtotals for $affected with $child grouped by $dimensions', async ({ child, dimensions, affected }) => {
+      await expect(executor.executeQuery({
+        measures: [child, salary, budget],
+        dimensions
+      })).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: affected }]
+      })
+    })
+
+    it('retains three-owner totals when both parent IDs are grouped', async () => {
+      await expectEntryTotals([employee, department], { includeBudget: true })
     })
   })
 
