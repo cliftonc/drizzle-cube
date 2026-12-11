@@ -67,7 +67,8 @@ export function injectMcpAppConfig(html: string, config?: McpAppConfig): string 
   const style = config.stylesheet
     ? `<style data-dc-mcp-app-stylesheet>${config.stylesheet.replace(/<\/(style)/gi, '<\\/$1')}</style>`
     : ''
-  return html.replace('</head>', `${script}${style}</head>`)
+  // A function replacement keeps `$` patterns in the host CSS as they are
+  return html.replace('</head>', () => `${script}${style}</head>`)
 }
 
 /**

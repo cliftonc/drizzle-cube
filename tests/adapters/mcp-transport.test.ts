@@ -1298,6 +1298,15 @@ describe('MCP Transport Layer', () => {
       )
     })
 
+    it('keeps the dollar signs of the host stylesheet as they are', () => {
+      expect(injectMcpAppConfig(html, { stylesheet: '.a::after { content: "$$ $& $` $\'" }' })).toBe(
+        '<!DOCTYPE html><html><head><style>.bundle{}</style>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {}</script>' +
+        '<style data-dc-mcp-app-stylesheet>.a::after { content: "$$ $& $` $\'" }</style>' +
+        '</head><body></body></html>'
+      )
+    })
+
     it('escapes a closing style tag in the host stylesheet', () => {
       expect(injectMcpAppConfig(html, { stylesheet: 'a{}</STYLE><script>alert(1)</script>' })).toBe(
         '<!DOCTYPE html><html><head><style>.bundle{}</style>' +

@@ -492,6 +492,26 @@ describe('McpApp host theme options', () => {
     expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
   })
 
+  it('applies the fixed theme and ignores the host colors when the host sets the dark theme', async () => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'dark' }
+    render(<McpApp />)
+    act(() => mockApp.onhostcontextchanged?.(hostContext))
+
+    expect(applyFixedTheme).toHaveBeenCalledExactlyOnceWith('dark')
+    expect(applyFallbackTheme).not.toHaveBeenCalled()
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
+  })
+
+  it('applies the fallback theme and the host colors when the host sets an unknown theme', async () => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'auto' }
+    render(<McpApp />)
+    act(() => mockApp.onhostcontextchanged?.(hostContext))
+
+    expect(applyFallbackTheme).toHaveBeenCalledTimes(1)
+    expect(applyFixedTheme).not.toHaveBeenCalled()
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: true })
+  })
+
   it('passes the host color palette to the chart', async () => {
     ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {
       colorPalette: { colors: ['#1677ff', '#fa8c16'], gradient: ['#e6f4ff', '#0958d9'] }

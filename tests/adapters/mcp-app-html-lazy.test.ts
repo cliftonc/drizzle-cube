@@ -111,4 +111,23 @@ describe('MCP App HTML is loaded lazily', () => {
     expect(content.text).toContain('"defaultLocale":"nl-NL"')
     expect(htmlModule.loads).toBe(1)
   })
+
+  it('serves the theme, palette and stylesheet of mcp.app in the app resource', async () => {
+    const content = await readResource(
+      {
+        app: {
+          theme: 'light',
+          colorPalette: { colors: ['#1677ff'], gradient: ['#e6f4ff', '#0958d9'] },
+          stylesheet: '.dc-mcp-app-title { font-size: 16px; }'
+        }
+      },
+      MCP_APP_RESOURCE_URI
+    )
+    expect(content.text).toBe(
+      '<!DOCTYPE html><html><head><title>stub</title>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"theme":"light","colorPalette":{"colors":["#1677ff"],"gradient":["#e6f4ff","#0958d9"]}}</script>' +
+        '<style data-dc-mcp-app-stylesheet>.dc-mcp-app-title { font-size: 16px; }</style></head>' +
+        '<body>mcp-app-stub</body></html>'
+    )
+  })
 })

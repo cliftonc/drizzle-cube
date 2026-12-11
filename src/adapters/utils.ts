@@ -747,9 +747,9 @@ async function handleRetentionDryRun(
  * Series and gradient colors for the MCP App charts.
  */
 export interface McpAppColorPalette {
-  /** Colors for series-based charts (bar, line, pie, area, scatter, radar and others). */
+  /** Colors for series-based charts (bar, line, pie, area, scatter, radar and others). At least one. */
   colors: string[]
-  /** Colors for gradient-based charts (bubble, activity grid), from low to high values. */
+  /** Colors for gradient-based charts (bubble, activity grid), from low to high values. At least two. */
   gradient: string[]
 }
 
@@ -781,9 +781,11 @@ export interface McpAppConfig {
   colorPalette?: McpAppColorPalette
   /**
    * CSS that the MCP App adds after its own styles, so a rule with the same specificity wins.
-   * Set the `--dc-*` theme variables, or style the `dc-mcp-app-*` and `dc-mcp-chart-switcher-*`
-   * class names of the app.
-   * @example stylesheet: ':root { --dc-surface: #fff; } .dc-mcp-app-title { font-size: 16px; }'
+   * Style the `dc-mcp-app-*` and `dc-mcp-chart-switcher-*` class names of the app, or set the
+   * `--dc-*` theme variables. With `theme: 'host'` the app sets these variables inline on the
+   * root element, so they take effect only with a `'light'` or `'dark'` theme.
+   * @example stylesheet: '.dc-mcp-app-title { font-size: 16px; }'
+   * @example theme: 'light', stylesheet: ':root { --dc-surface: #fff; }'
    */
   stylesheet?: string
 }
@@ -816,7 +818,7 @@ export interface MCPOptions {
    * Enable MCP App visualization for load tool results.
    * Pass `true` to enable with defaults, or a config object to set the locale and look options.
    * @example app: { defaultLocale: 'nl-NL', detectBrowserLocale: false }
-   * @example app: { theme: 'light', colorPalette: { colors: ['#1677ff'], gradient: ['#0958d9'] } }
+   * @example app: { theme: 'light', colorPalette: { colors: ['#1677ff'], gradient: ['#e6f4ff', '#0958d9'] } }
    */
   app?: boolean | McpAppConfig
   /**
