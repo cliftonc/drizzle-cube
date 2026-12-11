@@ -1,4 +1,3 @@
-import React from 'react'
 import { render, fireEvent, cleanup } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import McpChartSwitcher from '../../../src/mcp-app/McpChartSwitcher'
