@@ -501,7 +501,7 @@ export class LogicalPlanBuilder {
       const owner = classification.multiplied[0].cube.cube
       const diagnostic = incompleteLegacyRecordKey(owner, ctx, this.engine, query.measures ?? [])
       const subtotal = simpleSource.ctes.find(cte => cte.cube.name === owner.name && cte.cteReason === 'fanOutPrevention')
-      if (subtotal && subtotalSlicesBaseRecord(subtotal, simpleSource, query, ctx)) {
+      if (subtotal && subtotalSlicesBaseRecord(subtotal, simpleSource, query, ctx, this.engine)) {
         return { source: simpleSource, strategy: 'ctePreAggregateFallback', classification, preAggregationCTEs, diagnostic }
       }
       const source = diagnostic ? simpleSource : this.buildKeysDeduplicationSource(simpleSource, classification)

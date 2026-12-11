@@ -1028,6 +1028,16 @@ it.each(['maximum by code', 'rollup by budget'] as const)('preserves SQLite down
         { 'Codes.id': 5, 'Departments.budgetId': 5, 'Employees.salary': 90, [parent]: 300, ...(owner ? { 'Departments.id': 2 } : {}) }
       ])
     }
+    const internalGroups = await layer.execute({
+      measures: ['Employees.salary', 'Departments.budget'],
+      dimensions: ['Departments.id', 'Departments.budgetId'],
+      order: { 'Departments.budgetId': 'asc' }
+    }, {})
+    expect(internalGroups.data).toEqual([
+      { 'Departments.id': 1, 'Departments.budgetId': 3, 'Employees.salary': 120, 'Departments.budget': 100 },
+      { 'Departments.id': 1, 'Departments.budgetId': 4, 'Employees.salary': 120, 'Departments.budget': 200 },
+      { 'Departments.id': 2, 'Departments.budgetId': 5, 'Employees.salary': 90, 'Departments.budget': 300 }
+    ])
     await expect(layer.execute({ measures: ['Employees.salary', 'Departments.maximum'], dimensions: ['Codes.label'] }, {}))
       .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
   } finally {

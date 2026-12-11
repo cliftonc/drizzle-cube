@@ -1,5 +1,5 @@
 import type { OwnerAggregateInput } from './aggregate-source.js'
-import { Column, Table, getTableName, is } from 'drizzle-orm'
+import { Column, SQL, StringChunk, Table, getTableName, getTableUniqueName, is } from 'drizzle-orm'
 import { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { resolveCubeBase, resolveSqlExpression } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
@@ -17,6 +17,11 @@ import { orientJoinKeys } from './cte-planner-helpers.js'
 
 function integral(column: Column) {
   return /^(?:(?:tiny|small|medium|big)?int(?:eger)?|(?:small|big)?serial)(?: unsigned)?$/i.test(column.getSQLType())
+}
+
+function exactEquality(left: Column, right: Column, engine?: OptimiserEngineType) {
+  return integral(left) && integral(right) ||
+    engine === 'postgres' && left.getSQLType() === 'uuid' && right.getSQLType() === 'uuid'
 }
 
 const supportedMeasures = new Set<Measure['type']>(['sum', 'avg', 'min', 'max', 'count', 'countDistinct'])
@@ -181,13 +186,43 @@ function groupsRecord(table: Table, grouped: (column: Column) => boolean, engine
   return isRecordKey(table, keys, engine) && keys.every(grouped)
 }
 
+/** Collect bare column equalities that the join condition requires. */
+function requiredEqualities(condition: SQL): [Column, Column][] {
+  const chunks = condition.queryChunks.filter(chunk => !is(chunk, StringChunk) || chunk.value.join('').trim())
+  const operator = (index: number, text: string) => {
+    const chunk = chunks[index]
+    return is(chunk, StringChunk) && chunk.value.join('').trim().toLowerCase() === text
+  }
+  const [first, second, third] = chunks
+  if (chunks.length === 3 && operator(1, '=') && is(first, Column) && is(third, Column)) return [[first, third]]
+  if (chunks.length === 3 && operator(0, '(') && operator(2, ')') && is(second, SQL)) return requiredEqualities(second)
+  if (chunks.every((chunk, index) => index % 2 ? operator(index, 'and') : is(chunk, SQL))) {
+    return chunks.flatMap(chunk => is(chunk, SQL) ? requiredEqualities(chunk) : [])
+  }
+  return []
+}
+
+/** Each internal join can contribute at most one row per input record. */
+function joinsKeepBaseGrain(joins: NonNullable<ReturnType<Cube['sql']>['joins']>, engine?: OptimiserEngineType) {
+  return joins.every(({ table, on, type }) => {
+    if (!is(table, Table) || type === 'right' || type === 'full') return false
+    const name = getTableUniqueName(table)
+    const equalities = requiredEqualities(on).filter(([left, right]) => exactEquality(left, right, engine))
+    // Aliased Drizzle tables can return a fresh proxy when reading a column.
+    return groupsRecord(table, key => equalities.some(([left, right]) =>
+      left.name === key.name && getTableUniqueName(left.table) === name && getTableUniqueName(right.table) !== name ||
+      right.name === key.name && getTableUniqueName(right.table) === name && getTableUniqueName(left.table) !== name
+    ), engine)
+  })
+}
+
 /** The legacy aggregate scan groups only by the base record's key. */
 export function subtotalSlicesBaseRecord(
-  cte: CTEPreAggregate, source: SimpleSource, query: SemanticQuery, context: QueryContext
+  cte: CTEPreAggregate, source: SimpleSource, query: SemanticQuery, context: QueryContext, engine?: OptimiserEngineType
 ): boolean {
   const cube = cte.cube.cube
   const { from, joins } = resolveCubeBase(cube, context)
-  if (!joins?.length) return false
+  if (!joins?.length || joinsKeepBaseGrain(joins, engine)) return false
   if (cte.joinKeys.some(key => key.targetColumnObj?.table !== from)) return true
   // The keys query uses the original joins, even where the CTE planner omitted exports.
   if (source.joins.some(join => join.sourceCubeName === cube.name &&
@@ -271,7 +306,7 @@ function groupFixesParent(
   const fixedByJoin = (key: Column) => equalityJoin &&
     joinKeys.some(({ sourceColumnObj: fk, targetColumnObj, sourceCubeName = join.sourceCubeName, customPredicate }) =>
       !customPredicate && fk && targetColumnObj === key &&
-      (integral(key) && integral(fk) || engine === 'postgres' && key.getSQLType() === 'uuid' && fk.getSQLType() === 'uuid') &&
+      exactEquality(key, fk, engine) &&
       (grouped(sourceCubeName, fk) || (fixedChild?.table === fk.table && fixedChild?.role === sourceCubeName)))
   if (!keys.length || !keys.every(key => grouped(join.target.name, key) && (integral(key) || directRecordKey) || fixedByJoin(key))) return false
   // An internal join can split one base record into a subtotal per joined key.
@@ -350,8 +385,10 @@ export function resolveAggregateFallback(
   }
   // The CTE builder joins exported keys with equality. A custom predicate
   // can change the matching rows even when the parent key itself is grouped.
+  // Standalone hasMany measures retain their existing pre-aggregation rules.
   const changesJoinMatches = !executesKeys && (
-    source.ctes.some(cte => subtotalCanMergeJoinValues(cte, plan, source, engine)) ||
+    source.ctes.some(cte => (cte.cteReason === 'fanOutPrevention' || selectedOwners.size > 1) &&
+      subtotalCanMergeJoinValues(cte, plan, source, engine)) ||
     [...parentSubtotals.values()].some(cte =>
       parentJoins.get(cte.cube.name)?.joinDef.on.some(edge => edge.as) || cte.joinKeys.some(key => key.customPredicate) ||
       cte.intermediateJoins?.some(step => step.joinDef.on.some(edge => edge.as)) ||
@@ -365,7 +402,7 @@ export function resolveAggregateFallback(
   const legacyKeyMergesRecords = plannedSource.type === 'keysDeduplication' && is(legacyKeyTable, SQLiteTable) &&
     !isRecordKey(legacyKeyTable, plannedSource.joinOn.map(({ column }) => column), engine)
   const legacyJoinRepeatsRecords = executesKeys && selectedOwners.size > 1 && source.joins.some(join =>
-    join.relationship === 'belongsTo' && join.joinDef.on.some(key =>
+    join.relationship === 'belongsTo' && !fixedParents.has(join.target.name) && join.joinDef.on.some(key =>
       key.as || (engine === 'sqlite' && sqliteKeyCanMatchSeveralRows(key.source, key.target, true))))
   const downstreamMayRepeatPrimary = !executesKeys && [...parentSubtotals.values()].some(cte =>
     downstreamMayRepeatSubtotal(cte, source, grouped, context, engine))
