@@ -512,8 +512,10 @@ export function resolveAggregateFallback(
       const measure = cubes.get(owner)?.measures[measureName]
       if (!measure) continue
       owners.add(owner)
+      // Only extrema tolerate repeated subtotals. Check a selected formula
+      // through its dependencies, including opaque SQL and nested subtotals.
       if (!rollup && repeatedSubtotals.some(cte => cte.measures.includes(dependency)) &&
-          (multiplicitySensitiveMeasures.has(measure.type) || measure.type === 'countDistinct')) {
+          measure.type !== 'min' && measure.type !== 'max' && !(measure.type === 'calculated' && dependency === member)) {
         unsafeSubtotals.add(member)
       }
       const parentJoin = parentJoins.get(owner)

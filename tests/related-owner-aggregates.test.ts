@@ -842,7 +842,11 @@ it('counts documents once per party while retaining every tag assignment', async
     measures: {
       count: { name: 'count', type: 'count', sql: documents.id },
       recent: { name: 'recent', type: 'count', sql: documents.id, filters: [() => gt(documents.id, 100)] },
-      parties: { name: 'parties', type: 'countDistinct', sql: documents.party }
+      parties: { name: 'parties', type: 'countDistinct', sql: documents.party },
+      approx: { name: 'approx', type: 'countDistinctApprox', sql: documents.id },
+      custom: { name: 'custom', type: 'number', sql: sql`count(${documents.id})` },
+      first: { name: 'first', type: 'min', sql: documents.id },
+      last: { name: 'last', type: 'max', sql: documents.id }
     },
     joins: { party: { targetCube: primaryRecords, relationship: 'belongsTo',
       on: [{ source: documents.party, target: parties.id }] } }
@@ -925,9 +929,13 @@ it('counts documents once per party while retaining every tag assignment', async
     nonUnique.registerCube(primaryRecords)
     nonUnique.registerCube(documentCube)
     await expect(nonUnique.execute({ measures }, {})).rejects.toMatchObject(unsafe)
-    await expect(layer.execute({ measures: ['PartyTags.count', 'Documents.parties'] }, {})).rejects.toMatchObject({
-      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Documents.parties'] }]
-    })
+    for (const member of ['Documents.parties', 'Documents.approx', 'Documents.custom']) {
+      await expect(layer.execute({ measures: ['PartyTags.count', member] }, {})).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [member] }]
+      })
+    }
+    expect((await layer.execute({ measures: ['PartyTags.count', 'Documents.first', 'Documents.last'] }, {})).data)
+      .toEqual([{ 'PartyTags.count': 4, 'Documents.first': 100, 'Documents.last': 104 }])
   } finally {
     database.close()
   }
