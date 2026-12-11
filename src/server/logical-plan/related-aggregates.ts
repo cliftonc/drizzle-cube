@@ -191,11 +191,14 @@ function groupFixesParent(
   ))) return false
   const equalityJoin = join.joinType !== 'right' && join.joinType !== 'full' && !join.joinDef.on.some(edge => edge.as)
   const joinKeys = cte?.joinKeys ?? orientJoinKeys(join.joinDef.on, join.joinDef.relationship === 'hasMany')
-  return keys.length > 0 && keys.every(key =>
-    grouped.has(key) && (integral(key) || directRecordKey) ||
-    equalityJoin && joinKeys.some(({ sourceColumnObj: fk, targetColumnObj }) => fk && targetColumnObj === key &&
+  const fixedByJoin = (key: Column) => equalityJoin &&
+    joinKeys.some(({ sourceColumnObj: fk, targetColumnObj }) => fk && targetColumnObj === key &&
       (integral(key) && integral(fk) || engine === 'postgres' && key.getSQLType() === 'uuid' && fk.getSQLType() === 'uuid') &&
-      (grouped.has(fk) || fk.table === fixedChild)))
+      (grouped.has(fk) || fk.table === fixedChild))
+  if (!keys.length || !keys.every(key => grouped.has(key) && (integral(key) || directRecordKey) || fixedByJoin(key))) return false
+  // An internal join can split one base record into a subtotal per joined key.
+  return !base.joins?.length || Boolean(cte?.joinKeys.every(({ targetColumnObj }) =>
+    targetColumnObj && (targetColumnObj.table === base.from || grouped.has(targetColumnObj) || fixedByJoin(targetColumnObj))))
 }
 
 /** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */

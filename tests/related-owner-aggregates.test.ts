@@ -644,6 +644,68 @@ it.skipIf(getTestDatabaseType() !== 'postgres')('uses native AVG for REAL values
   }
 })
 
+it('requires the budget row key when an internal join splits a department subtotal', async () => {
+  const departments = sqliteTable('departments', { id: integer().primaryKey() })
+  const budgets = sqliteTable('budgets', {
+    id: integer('budget_id').primaryKey(), departmentId: integer('department_id'), amount: integer()
+  })
+  const employees = sqliteTable('employees', {
+    id: integer().primaryKey(), budgetId: integer('budget_id'), salary: integer()
+  })
+  const departmentCube = defineCube('Departments', {
+    sql: () => ({
+      from: departments, where: sql`true`,
+      joins: [{ table: budgets, on: eq(departments.id, budgets.departmentId), type: 'inner' }]
+    }),
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true },
+      budgetId: { name: 'budgetId', type: 'number', sql: budgets.id }
+    },
+    measures: { budget: { name: 'budget', type: 'sum', sql: budgets.amount } }
+  })
+  const employeeCube = defineCube('Employees', {
+    sql: () => ({ from: employees, where: sql`true` }),
+    dimensions: { budgetId: { name: 'budgetId', type: 'number', sql: employees.budgetId } },
+    measures: { average: { name: 'average', type: 'avg', sql: employees.salary } },
+    joins: {
+      Departments: {
+        targetCube: departmentCube, relationship: 'belongsTo', sqlJoinType: 'inner',
+        on: [{ source: employees.budgetId, target: budgets.id }]
+      }
+    }
+  })
+
+  const database = new Database(':memory:')
+  try {
+    database.exec(`
+      CREATE TABLE departments (id INTEGER PRIMARY KEY);
+      CREATE TABLE budgets (budget_id INTEGER PRIMARY KEY, department_id INTEGER, amount INTEGER);
+      CREATE TABLE employees (id INTEGER PRIMARY KEY, budget_id INTEGER, salary INTEGER);
+      INSERT INTO departments VALUES (1);
+      INSERT INTO budgets VALUES (10, 1, 100), (20, 1, 200);
+      INSERT INTO employees VALUES (1, 10, 50), (2, 20, 70);
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+    layer.registerCube(employeeCube)
+    layer.registerCube(departmentCube)
+    const query = { measures: ['Employees.average', 'Departments.budget'], dimensions: ['Departments.id'] }
+    await expect(layer.execute(query, {})).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.budget'] }]
+    })
+    for (const key of ['Departments.budgetId', 'Employees.budgetId']) {
+      const { data } = await layer.execute({
+        ...query, dimensions: [...query.dimensions, key], order: { [key]: 'asc' }
+      }, {})
+      expect(data).toEqual([
+        { 'Departments.id': 1, [key]: 10, 'Employees.average': 50, 'Departments.budget': 100 },
+        { 'Departments.id': 1, [key]: 20, 'Employees.average': 70, 'Departments.budget': 200 }
+      ])
+    }
+  } finally {
+    database.close()
+  }
+})
+
 it('combines multiple parent subtotals in a single-owner calculation and its HAVING filter', async () => {
   const parents = sqliteTable('parents', { id: integer().primaryKey(), budget: integer() })
   const children = sqliteTable('children', { id: integer().primaryKey(), parentId: integer('parent_id'), tag: text() })
