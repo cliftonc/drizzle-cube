@@ -15,8 +15,8 @@ export interface DimensionMeta {
   /** String dimension display settings keyed by exact stored value. Sparse maps are allowed. */
   categories?: DimensionCategories
   /**
-   * Label or color for nonempty values without an exact entry in categories.
-   * An exact entry wins in full. Values sharing a display label keep their own IDs.
+   * Optional label and color for nonempty values. An exact categories entry
+   * with a valid label or color takes precedence in full. Values keep their own IDs.
    */
   unmappedValueDisplay?: DimensionCategory
 }
