@@ -8,7 +8,7 @@
 
 import {
   and,
-  or,
+  sql,
   is,
   SQL,
   type AnyColumn
@@ -138,8 +138,7 @@ export class FilterBuilder {
   }
 
   /**
-   * Build a logical filter (AND/OR) - used by executor for cache preloading
-   * This handles nested filter structures and builds combined SQL
+   * Build a logical filter (AND/OR).
    */
   buildLogicalFilter(
     filter: Filter,
@@ -169,12 +168,11 @@ export class FilterBuilder {
       .filter((c): c is SQL => c !== null)
     if (conditions.length === 0) return null
     if (conditions.length === 1) return conditions[0]
-    return isAnd ? and(...conditions) as SQL : or(...conditions) as SQL
+    return isAnd ? and(...conditions) as SQL : sql`(${sql.join(conditions, sql` OR `)})`
   }
 
   /**
-   * Build SQL for a single filter condition (simple or logical)
-   * Used for cache preloading to build filters independently of query context
+   * Build a dimension filter or filter group without physical-plan rewrites.
    */
   buildSingleFilter(
     filter: Filter,

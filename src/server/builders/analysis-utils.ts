@@ -59,24 +59,6 @@ export function asGroupFilter(filter: Filter): GroupFilterParts | null {
 }
 
 /**
- * A step filter with the analysis UI's `{ type, filters }` groups rewritten as
- * `and` / `or` groups, the one group format the rest of the server reads.
- */
-export function withServerGroups(filter: Filter): Filter {
-  if ('and' in filter || 'or' in filter) {
-    return {
-      ...filter,
-      ...(Array.isArray(filter.and) && { and: filter.and.map(withServerGroups) }),
-      ...(Array.isArray(filter.or) && { or: filter.or.map(withServerGroups) })
-    }
-  }
-  const group = asGroupFilter(filter)
-  if (!group) return filter
-  const filters = Array.isArray(group.filters) ? group.filters.map(withServerGroups) : group.filters
-  return group.isAnd ? { and: filters } : { or: filters }
-}
-
-/**
  * A single multi-cube field mapping (binding key or time dimension), e.g.
  * `{ cube: 'Events', dimension: 'Events.userId' }`.
  */

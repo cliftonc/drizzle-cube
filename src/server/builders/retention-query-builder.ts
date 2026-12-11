@@ -9,7 +9,7 @@
  * - Single-cube and multi-cube configurations
  */
 
-import { sql, SQL, and } from 'drizzle-orm'
+import { sql, SQL } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type {
@@ -27,8 +27,6 @@ import type {
   QueryContext,
   SemanticQuery,
   Filter,
-  FilterCondition,
-  LogicalFilter,
   AnalysisConfigValidationResult
 } from '../types/index.js'
 import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
@@ -37,7 +35,6 @@ import {
   combineWhere,
   resolveBindingKeyExpr,
   extractDimensionName,
-  withServerGroups,
   type BindingKeyErrors,
   type WithSubquery
 } from './analysis-utils.js'
@@ -379,8 +376,8 @@ export class RetentionQueryBuilder {
 
     const timeExpr = resolveSqlExpression(timeDimension.sql, context) as SQL
     const bindingKeyExpr = resolveBindingKeyExpr(config.bindingKey, cube, context, RETENTION_BINDING_KEY_ERRORS, cubes)
-    const cohortFilterConditions = this.buildFilterConditions(config.cohortFilters, cube, cubes, context)
-    const activityFilterConditions = this.buildFilterConditions(config.activityFilters, cube, cubes, context)
+    const cohortFilterConditions = this.buildFilterConditions(config.cohortFilters, cubes, context)
+    const activityFilterConditions = this.buildFilterConditions(config.activityFilters, cubes, context)
 
     // Resolve breakdown dimensions if specified
     const breakdowns: Array<{ dimension: string; expr: SQL }> = []
@@ -403,69 +400,14 @@ export class RetentionQueryBuilder {
    */
   private buildFilterConditions(
     filters: Filter | Filter[] | undefined,
-    baseCube: Cube,
     cubes: Map<string, Cube>,
     context: QueryContext
   ): SQL[] {
     if (!filters) return []
 
-    const filterArray = (Array.isArray(filters) ? filters : [filters]).map(withServerGroups)
-    const conditions: SQL[] = []
-
-    for (const filter of filterArray) {
-      const condition = this.buildSingleFilterCondition(filter, baseCube, cubes, context)
-      if (condition) {
-        conditions.push(condition)
-      }
-    }
-
-    return conditions
-  }
-
-  /**
-   * Build a single filter condition
-   */
-  private buildSingleFilterCondition(
-    filter: Filter,
-    baseCube: Cube,
-    cubes: Map<string, Cube>,
-    context: QueryContext
-  ): SQL | null {
-    // Handle logical filters
-    if ('and' in filter || 'or' in filter) {
-      const logicalFilter = filter as LogicalFilter
-      const subConditions: SQL[] = []
-      const isAndFilter = 'and' in logicalFilter && !!logicalFilter.and
-      const filterList = logicalFilter.and || logicalFilter.or || []
-
-      for (const subFilter of filterList) {
-        const condition = this.buildSingleFilterCondition(subFilter, baseCube, cubes, context)
-        if (condition) {
-          subConditions.push(condition)
-        }
-      }
-
-      if (subConditions.length === 0) return null
-      if (subConditions.length === 1) return subConditions[0]
-
-      if (isAndFilter) {
-        return and(...subConditions) as SQL
-      } else {
-        return sql`(${sql.join(subConditions, sql` OR `)})`
-      }
-    }
-
-    // Handle simple filter
-    const simpleFilter = filter as FilterCondition
-    const [filterCubeName, dimName] = simpleFilter.member.split('.')
-
-    const filterCube = cubes.get(filterCubeName)
-    if (!filterCube) return null
-
-    const dimension = filterCube.dimensions?.[dimName]
-    if (!dimension) return null
-
-    return this.filterBuilder.buildDimensionFilter(dimension, context, simpleFilter)
+    return (Array.isArray(filters) ? filters : [filters])
+      .map(filter => this.filterBuilder.buildSingleFilter(filter, cubes, context))
+      .filter((condition): condition is SQL => condition !== null)
   }
 
   /**
