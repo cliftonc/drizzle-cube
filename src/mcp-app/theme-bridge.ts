@@ -30,14 +30,19 @@ const HOST_TO_DC_MAP: Record<string, string> = {
 }
 
 /**
- * Apply host context styling: theme, variables, fonts, safe area insets, and dc-* bridge
+ * Apply host context styling: theme, variables, fonts, safe area insets, and dc-* bridge.
+ * With `hostColors: false` only the fonts and the safe area insets apply, so a
+ * fixed app theme and a host stylesheet keep their colors.
  */
-export function applyHostContext(ctx: McpUiHostContext): void {
-  if (ctx.theme) {
+export function applyHostContext(
+  ctx: McpUiHostContext,
+  { hostColors = true }: { hostColors?: boolean } = {}
+): void {
+  if (hostColors && ctx.theme) {
     applyDocumentTheme(ctx.theme)
   }
 
-  if (ctx.styles?.variables) {
+  if (hostColors && ctx.styles?.variables) {
     applyHostStyleVariables(ctx.styles.variables)
     // Bridge host variables to dc-* variables
     bridgeHostVariables()
@@ -89,4 +94,14 @@ export function applyFallbackTheme(): void {
     root.style.setProperty('--dc-border', '#e2e8f0')
     root.style.setProperty('--dc-accent', '#6366f1')
   }
+}
+
+/**
+ * Keep the app in one theme, whatever the host theme. The `data-theme`
+ * attribute selects the light or dark `--dc-*` values of the client theme.
+ */
+export function applyFixedTheme(theme: 'light' | 'dark'): void {
+  const root = document.documentElement
+  root.setAttribute('data-theme', theme)
+  root.style.colorScheme = theme
 }

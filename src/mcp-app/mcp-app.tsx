@@ -34,7 +34,7 @@ import MarkdownChart from '../client/components/charts/MarkdownChart.js'
 
 // Context & types
 import { CubeMetaContext, type CubeMetaContextValue } from '../client/providers/CubeMetaContext.js'
-import type { ChartAxisConfig, ChartDisplayConfig, FieldLabelMap, ChartProps } from '../client/types.js'
+import type { ChartAxisConfig, ChartDisplayConfig, FieldLabelMap, ChartProps, ColorPalette } from '../client/types.js'
 import { isSankeyData } from '../client/types/flow.js'
 
 // Chart type selector (MCP-specific: only shows types with real components)
@@ -45,7 +45,7 @@ import { autoSelectChartType, deriveChartConfig, type ChartSelection } from './c
 import { isMcpAppChartType, type McpAppChartType } from './chartTypes.js'
 import { parseLoadResult, type LoadResult } from './parseLoadResult.js'
 import { fillChartRows } from '../client/utils/gapFilling.js'
-import { applyHostContext, applyFallbackTheme } from './theme-bridge.js'
+import { applyHostContext, applyFallbackTheme, applyFixedTheme } from './theme-bridge.js'
 import './global.css'
 
 // The MCP App is a single inlined HTML bundle, so components are static imports
@@ -195,6 +195,13 @@ export function McpApp() {
   const [loading, setLoading] = useState(false)
   const [appRef, setAppRef] = useState<App | null>(null)
   const { t } = useTranslation()
+  const appConfig = useMemo(readMcpAppConfig, [])
+  const fixedTheme = appConfig.theme === 'light' || appConfig.theme === 'dark' ? appConfig.theme : null
+  const colorPalette = useMemo<ColorPalette | undefined>(() => (
+    appConfig.colorPalette
+      ? { name: 'host', label: 'Host', colors: appConfig.colorPalette.colors, gradient: appConfig.colorPalette.gradient }
+      : undefined
+  ), [appConfig])
 
   const labelMap = useMemo<FieldLabelMap>(() => {
     if (!result?.annotation) return {}
@@ -287,14 +294,18 @@ export function McpApp() {
         processResult(res, chartHintRef.current)
       }
       appInstance.onhostcontextchanged = (ctx) => {
-        applyHostContext(ctx)
+        applyHostContext(ctx, { hostColors: fixedTheme === null })
       }
     },
   })
 
   useEffect(() => {
-    applyFallbackTheme()
-  }, [])
+    if (fixedTheme) {
+      applyFixedTheme(fixedTheme)
+    } else {
+      applyFallbackTheme()
+    }
+  }, [fixedTheme])
 
   const handleChartTypeChange = useCallback((ct: McpAppChartType) => {
     if (!result) return
@@ -319,7 +330,7 @@ export function McpApp() {
 
   if (connectError) {
     return (
-      <div style={{ padding: 16, color: 'var(--dc-error, #ef4444)' }}>
+      <div className="dc-mcp-app-error">
         <strong>{t('mcp.error.connectionLabel')}</strong> {connectError.message}
       </div>
     )
@@ -327,7 +338,7 @@ export function McpApp() {
 
   if (error) {
     return (
-      <div style={{ padding: 16, color: 'var(--dc-error, #ef4444)' }}>
+      <div className="dc-mcp-app-error">
         <strong>{t('mcp.error.errorLabel')}</strong> {error}
       </div>
     )
@@ -335,19 +346,18 @@ export function McpApp() {
 
   if (loading || !isConnected) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 32, color: 'var(--dc-text-secondary, #64748b)' }}>
-        <svg width="20" height="20" viewBox="0 0 24 24" style={{ animation: 'spin 1s linear infinite', marginRight: 8 }}>
+      <div className="dc-mcp-app-status">
+        <svg className="dc-mcp-app-spinner" width="20" height="20" viewBox="0 0 24 24">
           <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" fill="none" strokeDasharray="31.4 31.4" strokeLinecap="round" />
         </svg>
         {!isConnected ? t('mcp.status.connecting') : t('mcp.status.loading')}
-        <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
       </div>
     )
   }
 
   if (!result) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 32, color: 'var(--dc-text-muted, #94a3b8)' }}>
+      <div className="dc-mcp-app-status dc-mcp-app-waiting">
         {t('mcp.status.waiting')}
       </div>
     )
@@ -362,10 +372,10 @@ export function McpApp() {
 
   return (
     <CubeMetaContext.Provider value={metaContextValue}>
-      <div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+      <div className="dc-mcp-app">
+        <div className="dc-mcp-app-header">
           {chartTitle ? (
-            <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--dc-text, #1e293b)' }}>
+            <div className="dc-mcp-app-title">
               {chartTitle}
             </div>
           ) : <div />}
@@ -377,16 +387,18 @@ export function McpApp() {
             onSelect={handleChartTypeChange}
           />
         </div>
-        <div style={{ height: 360, marginTop: 8 }}>
+        {/* The chart reads its height from the prop, so the frame keeps it inline */}
+        <div className="dc-mcp-app-chart" style={{ height: 360 }}>
           <ChartComponent
             data={result.data}
             chartConfig={chartConfig}
             displayConfig={displayConfig}
             queryObject={query}
             height={360}
+            colorPalette={colorPalette}
           />
         </div>
-        <div style={{ marginTop: 12, fontSize: 11, color: 'var(--dc-text-muted, #94a3b8)' }}>
+        <div className="dc-mcp-app-footer">
           {formatFooterCounts(t, result.data.length, query.measures?.length ?? 0, query.dimensions?.length ?? 0)}
         </div>
       </div>
@@ -401,12 +413,17 @@ export function McpApp() {
 interface McpAppWindowConfig {
   defaultLocale?: string
   detectBrowserLocale?: boolean
+  theme?: 'host' | 'light' | 'dark'
+  colorPalette?: Pick<ColorPalette, 'colors' | 'gradient'>
+}
+
+/** The config that the server injects into the page (see `injectMcpAppConfig`). */
+function readMcpAppConfig(): McpAppWindowConfig {
+  return (typeof window !== 'undefined' && (window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__) || {}
 }
 
 function resolveMcpAppLocale(): string {
-  const config: McpAppWindowConfig =
-    (typeof window !== 'undefined' && (window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__) || {}
-  const { defaultLocale = 'en-GB', detectBrowserLocale = true } = config
+  const { defaultLocale = 'en-GB', detectBrowserLocale = true } = readMcpAppConfig()
 
   if (detectBrowserLocale && typeof navigator !== 'undefined' && navigator.language) {
     return navigator.language

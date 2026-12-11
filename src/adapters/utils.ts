@@ -744,7 +744,17 @@ async function handleRetentionDryRun(
 // ============================================
 
 /**
- * Locale configuration for the MCP App visualization.
+ * Series and gradient colors for the MCP App charts.
+ */
+export interface McpAppColorPalette {
+  /** Colors for series-based charts (bar, line, pie, area, scatter, radar and others). */
+  colors: string[]
+  /** Colors for gradient-based charts (bubble, activity grid), from low to high values. */
+  gradient: string[]
+}
+
+/**
+ * Locale and look configuration for the MCP App visualization.
  */
 export interface McpAppConfig {
   /**
@@ -757,6 +767,25 @@ export interface McpAppConfig {
    * Set to false to force defaultLocale regardless of the browser setting.
    */
   detectBrowserLocale?: boolean
+  /**
+   * The color theme of the MCP App.
+   * - `'host'` (default): follow the host's light or dark theme and copy its color variables.
+   * - `'light'` or `'dark'`: keep this theme and ignore the host's theme and colors.
+   *   Use it with `stylesheet` to give the app your own look in every host.
+   */
+  theme?: 'host' | 'light' | 'dark'
+  /**
+   * The chart colors. Defaults to the drizzle-cube default palette.
+   * @example colorPalette: { colors: ['#1677ff', '#fa8c16'], gradient: ['#e6f4ff', '#0958d9'] }
+   */
+  colorPalette?: McpAppColorPalette
+  /**
+   * CSS that the MCP App adds after its own styles, so a rule with the same specificity wins.
+   * Set the `--dc-*` theme variables, or style the `dc-mcp-app-*` and `dc-mcp-chart-switcher-*`
+   * class names of the app.
+   * @example stylesheet: ':root { --dc-surface: #fff; } .dc-mcp-app-title { font-size: 16px; }'
+   */
+  stylesheet?: string
 }
 
 /**
@@ -785,8 +814,9 @@ export interface MCPOptions {
   allowedOrigins?: string[]
   /**
    * Enable MCP App visualization for load tool results.
-   * Pass `true` to enable with defaults, or a config object to set locale options.
+   * Pass `true` to enable with defaults, or a config object to set the locale and look options.
    * @example app: { defaultLocale: 'nl-NL', detectBrowserLocale: false }
+   * @example app: { theme: 'light', colorPalette: { colors: ['#1677ff'], gradient: ['#0958d9'] } }
    */
   app?: boolean | McpAppConfig
   /**

@@ -38,6 +38,21 @@ describe('getCubeTools app option', () => {
     expect(t.toolNames).toContain('drizzle_cube_chart')
   })
 
+  it('serves the host-supplied HTML with the theme, the color palette and the stylesheet injected', () => {
+    const t = tools({
+      html: HTML,
+      theme: 'light',
+      colorPalette: { colors: ['#1677ff'], gradient: ['#0958d9'] },
+      stylesheet: '.dc-mcp-app-title { font-size: 16px; }'
+    })
+    expect(appResource(t)?.text).toBe(
+      '<!DOCTYPE html><html><head><title>app</title>' +
+      '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"theme":"light","colorPalette":{"colors":["#1677ff"],"gradient":["#0958d9"]}}</script>' +
+      '<style data-dc-mcp-app-stylesheet>.dc-mcp-app-title { font-size: 16px; }</style>' +
+      '</head><body>host-supplied-app</body></html>'
+    )
+  })
+
   it('does not put the html option into the injected config', () => {
     const text = appResource(tools({ html: HTML, defaultLocale: 'en-US' }))?.text ?? ''
     expect(text.match(/host-supplied-app/g)).toHaveLength(1)
