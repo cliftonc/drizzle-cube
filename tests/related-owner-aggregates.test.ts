@@ -746,6 +746,56 @@ it.each([
   }
 })
 
+it('preserves case-sensitive join matches across SQLite subtotal grouping', async () => {
+  const departments = sqliteTable('departments', { id: integer().primaryKey() })
+  const budgets = sqliteTable('budgets', {
+    id: integer().primaryKey(), departmentId: integer(), code: text(), amount: integer()
+  })
+  const employees = sqliteTable('employees', { ref: text(), salary: integer() })
+  const parent = defineCube('Departments', {
+    sql: () => ({ from: departments, where: sql`true`,
+      joins: [{ table: budgets, on: eq(departments.id, budgets.departmentId), type: 'inner' }] }),
+    dimensions: {
+      id: { name: 'id', type: 'number', primaryKey: true, sql: departments.id },
+      code: { name: 'code', type: 'string', sql: budgets.code },
+      budgetId: { name: 'budgetId', type: 'number', sql: budgets.id }
+    },
+    measures: { budget: { name: 'budget', type: 'sum', sql: budgets.amount } }
+  })
+  const child = defineCube('Employees', {
+    sql: () => ({ from: employees, where: sql`true` }),
+    dimensions: {},
+    measures: { average: { name: 'average', type: 'avg', sql: employees.salary } },
+    joins: { Departments: { targetCube: parent, relationship: 'belongsTo', sqlJoinType: 'inner',
+      on: [{ source: employees.ref, target: budgets.code }] } }
+  })
+  const database = new Database(':memory:')
+  try {
+    database.exec(`
+      CREATE TABLE departments (id INTEGER PRIMARY KEY);
+      CREATE TABLE budgets (id INTEGER PRIMARY KEY, departmentId INTEGER, code TEXT COLLATE NOCASE, amount INTEGER);
+      CREATE TABLE employees (ref TEXT COLLATE BINARY, salary INTEGER);
+      INSERT INTO departments VALUES (1);
+      INSERT INTO budgets VALUES (3, 1, 'A', 100), (4, 1, 'a', 200);
+      INSERT INTO employees VALUES ('A', 50), ('a', 70);
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+    layer.registerCube(child)
+    layer.registerCube(parent)
+    const measures = ['Employees.average', 'Departments.budget']
+    await expect(layer.execute({ measures, dimensions: ['Departments.id', 'Departments.code'] }, {}))
+      .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+    const { data } = await layer.execute({ measures, dimensions: ['Departments.id', 'Departments.budgetId'],
+      order: { 'Departments.budgetId': 'asc' } }, {})
+    expect(data).toEqual([
+      { 'Departments.id': 1, 'Departments.budgetId': 3, 'Employees.average': 50, 'Departments.budget': 100 },
+      { 'Departments.id': 1, 'Departments.budgetId': 4, 'Employees.average': 70, 'Departments.budget': 200 }
+    ])
+  } finally {
+    database.close()
+  }
+})
+
 it('combines multiple parent subtotals in a single-owner calculation and its HAVING filter', async () => {
   const parents = sqliteTable('parents', { id: integer().primaryKey(), budget: integer() })
   const children = sqliteTable('children', { id: integer().primaryKey(), parentId: integer('parent_id'), tag: text() })

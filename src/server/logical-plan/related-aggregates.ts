@@ -176,6 +176,26 @@ export function distinctSubtotalKey(measure: Measure, cte: Partial<Pick<PreAggre
     cte.downstreamJoinKeys?.flatMap(edge => edge.joinKeys).find(key => key.sourceColumnObj === measure.sql)?.sourceColumn
 }
 
+function groupsRecord(table: Table, grouped: (column: Column) => boolean, engine?: OptimiserEngineType) {
+  const keys = getNonNullablePrimaryKey(table, engine)
+  return isRecordKey(table, keys, engine) && keys.every(grouped)
+}
+
+/** The grouping inside the CTE must preserve every value the outer join can distinguish. */
+function mergesSQLiteJoinValues(cte: CTEPreAggregate, plan: QueryNode, context: QueryContext): boolean {
+  const base = resolveCubeBase(cte.cube.cube, context)
+  if (!base.joins?.length) return false
+  const cteGroupsBy = (column: Column) =>
+    cte.joinKeys.some(key => key.targetColumnObj === column) ||
+    Boolean(cte.downstreamJoinKeys?.some(edge => edge.joinKeys.some(key => key.sourceColumnObj === column))) ||
+    plan.dimensions.some(({ cube, localName }) => cube.name === cte.cube.name && cube.cube.dimensions[localName]?.sql === column)
+  // A NOCASE target can merge 'A' and 'a' before a BINARY source compares
+  // them. Grouping by the target row's integer PK keeps both values intact.
+  return cte.joinKeys.some(({ sourceColumnObj: fk, targetColumnObj: target }) =>
+    fk && target && target.table !== base.from && sqliteKeyCanMatchSeveralRows(fk, target, true) &&
+    !groupsRecord(target.table, cteGroupsBy, 'sqlite'))
+}
+
 /** Each group identifies one parent through its integral key or the equality-joined FK. */
 function groupFixesParent(
   join: JoinRef, cte: CTEPreAggregate | undefined, grouped: (cube: string | undefined, column: Column) => boolean,
@@ -199,7 +219,8 @@ function groupFixesParent(
   if (!keys.length || !keys.every(key => grouped(join.target.name, key) && (integral(key) || directRecordKey) || fixedByJoin(key))) return false
   // An internal join can split one base record into a subtotal per joined key.
   return !base.joins?.length || Boolean(cte?.joinKeys.every(({ targetColumnObj }) =>
-    targetColumnObj && (targetColumnObj.table === base.from || grouped(join.target.name, targetColumnObj) || fixedByJoin(targetColumnObj))))
+    targetColumnObj && (targetColumnObj.table === base.from || grouped(join.target.name, targetColumnObj) ||
+      fixedByJoin(targetColumnObj) || groupsRecord(targetColumnObj.table, key => grouped(join.target.name, key), engine))))
 }
 
 /** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
@@ -258,10 +279,9 @@ export function resolveAggregateFallback(
   // A grouped primary record also fixes its foreign keys. Outer joins that
   // preserve unmatched parents can put several of them in a null child group.
   const base = resolveCubeBase(source.primaryCube.cube, context)
-  const primaryKey = is(base.from, Table) ? getNonNullablePrimaryKey(base.from, engine) : []
   const fixedChild = is(base.from, Table) && !base.joins?.length &&
     source.joins.every(join => join.joinType !== 'right' && join.joinType !== 'full') &&
-    isRecordKey(base.from, primaryKey, engine) && primaryKey.every(key => grouped(primary, key)) ? { role: primary, table: base.from } : undefined
+    groupsRecord(base.from, key => grouped(primary, key), engine) ? { role: primary, table: base.from } : undefined
   const fixedParents = new Set<string>()
   for (const [owner, join] of parentJoins) {
     if (groupFixesParent(join, parentSubtotals.get(owner), grouped, context, engine, fixedChild)) {
@@ -270,10 +290,11 @@ export function resolveAggregateFallback(
   }
   // The CTE builder joins exported keys with equality. A custom predicate
   // can change the matching rows even when the parent key itself is grouped.
-  const losesJoinPredicate = !executesKeys && [...parentSubtotals.values()].some(cte =>
+  const changesJoinMatches = !executesKeys && [...parentSubtotals.values()].some(cte =>
     parentJoins.get(cte.cube.name)?.joinDef.on.some(edge => edge.as) || cte.joinKeys.some(key => key.customPredicate) ||
     cte.intermediateJoins?.some(step => step.joinDef.on.some(edge => edge.as)) ||
-    cte.downstreamJoinKeys?.some(edge => edge.targetCubeName !== primary && edge.joinKeys.some(key => key.customPredicate)))
+    cte.downstreamJoinKeys?.some(edge => edge.targetCubeName !== primary && edge.joinKeys.some(key => key.customPredicate)) ||
+    (engine === 'sqlite' && mergesSQLiteJoinValues(cte, plan, context)))
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
   const multiplied: string[] = []
@@ -320,7 +341,7 @@ export function resolveAggregateFallback(
   }
   // MAX of parent subtotals is valid only when each output group fixes that parent.
   const members = new Set(selectedOwners.size > 1 || owners.size > 1 ? unsafeSubtotals : [])
-  if (losesJoinPredicate) {
+  if (changesJoinMatches) {
     for (const member of requestedMembers) members.add(member)
   }
   if (retainsMultiplyingJoin && multiplied.length && related.length) {
