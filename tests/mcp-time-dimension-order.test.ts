@@ -30,6 +30,20 @@ describe('MCP load ordered by a time dimension (SQLite execution)', () => {
     return response.data.map(row => [new Date(row['Documents.uploadedAt'] as string | Date).toISOString().slice(0, 7), Number(row['Documents.count'])])
   }
 
+  const firstQuarterCount = async (order: unknown) => {
+    const response = await handleLoad(semanticLayer, securityContext, {
+      query: {
+        measures: ['Documents.count'],
+        timeDimensions: [{ dimension: 'Documents.uploadedAt', dateRange: ['2026-01-01', '2026-03-31'] }],
+        order
+      } as never
+    })
+    return {
+      order: response.query.order,
+      data: response.data.map(row => Number(row['Documents.count']))
+    }
+  }
+
   beforeAll(() => {
     client.exec(`CREATE TABLE order_documents (
       name TEXT PRIMARY KEY, uploaded_at INTEGER NOT NULL, organisation_id INTEGER NOT NULL
@@ -96,5 +110,19 @@ describe('MCP load ordered by a time dimension (SQLite execution)', () => {
       ['2026-03', 2],
       ['2026-02', 1]
     ])
+  })
+
+  it('should replace an order on a time dimension without a granularity with the first measure', async () => {
+    expect(await firstQuarterCount({ 'Documents.uploadedAt': 'desc' })).toEqual({
+      order: { 'Documents.count': 'desc' },
+      data: [6]
+    })
+  })
+
+  it('should keep only the selected fields of an order that also names a time dimension without a granularity', async () => {
+    expect(await firstQuarterCount({ 'Documents.uploadedAt': 'desc', 'Documents.count': 'desc' })).toEqual({
+      order: { 'Documents.count': 'desc' },
+      data: [6]
+    })
   })
 })

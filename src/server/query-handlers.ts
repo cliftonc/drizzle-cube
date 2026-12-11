@@ -181,10 +181,14 @@ function mergeOrderArray(order: unknown[]): Record<string, unknown> {
   return merged
 }
 
-/** The set of fully-qualified fields the query selects (measures, dimensions and time dimensions). */
+/**
+ * The set of fully-qualified fields the query selects (measures, dimensions and time dimensions).
+ * A time dimension without a granularity is a date filter only. The query does not select it.
+ */
 function collectQueryFields(query: Record<string, unknown>): Set<string> {
   const timeDimensions = Array.isArray(query.timeDimensions)
     ? (query.timeDimensions as Array<Record<string, unknown>>)
+        .filter(td => typeof td.granularity === 'string')
         .map(td => td.dimension)
         .filter((dimension): dimension is string => typeof dimension === 'string')
     : []
@@ -222,7 +226,7 @@ function resolveOrderKey(key: string, queryFields: Set<string>): string | null {
     }
   }
 
-  // Drop order keys not in the query's measures, dimensions or time dimensions
+  // Drop order keys not in the query's measures, dimensions or time dimensions with a granularity
   if (queryFields.size > 0 && !queryFields.has(dpFixed)) {
     return null
   }
