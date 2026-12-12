@@ -8,11 +8,16 @@
  * SQL generation is implemented here.
  */
 
-import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
+import { Column, is, sql, type SQL, type AnyColumn } from 'drizzle-orm'
+import { PgTimestamp, PgTimestampString } from 'drizzle-orm/pg-core'
 import type { TimeGranularity } from '../types/index.js'
 import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
 
 import { promotePostgresDivision, promotePostgresValue } from './postgres-arithmetic.js'
+
+export function isPostgresTimestampWithTimezone(field: AnyColumn | SQL): boolean {
+  return (is(field, PgTimestamp) || is(field, PgTimestampString)) && field.withTimezone
+}
 
 export class PostgresAdapter extends BaseDatabaseAdapter {
   getEngineType(): 'postgres' {
@@ -118,28 +123,32 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
    * Extracted from executor.ts:649-670 and multi-cube-builder.ts:306-320
    */
   buildTimeDimension(granularity: TimeGranularity, fieldExpr: AnyColumn | SQL): SQL {
-    // PostgreSQL uses DATE_TRUNC with explicit timestamp casting
+    // Casting timestamptz to timestamp uses the session time zone. Keep typed
+    // instants on the same UTC calendar as date ranges and gap filling.
+    const timestamp = isPostgresTimestampWithTimezone(fieldExpr)
+      ? sql`(${fieldExpr} AT TIME ZONE 'UTC')`
+      : this.castToType(fieldExpr, 'timestamp')
     switch (granularity) {
       case 'year':
-        return sql`DATE_TRUNC('year', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('year', ${timestamp})`
       case 'quarter':
-        return sql`DATE_TRUNC('quarter', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('quarter', ${timestamp})`
       case 'month':
-        return sql`DATE_TRUNC('month', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('month', ${timestamp})`
       case 'week':
-        return sql`DATE_TRUNC('week', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('week', ${timestamp})`
       case 'day':
         // Ensure we return the truncated date as a timestamp
-        return sql`DATE_TRUNC('day', ${fieldExpr}::timestamp)::timestamp`
+        return sql`DATE_TRUNC('day', ${timestamp})::timestamp`
       case 'hour':
-        return sql`DATE_TRUNC('hour', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('hour', ${timestamp})`
       case 'minute':
-        return sql`DATE_TRUNC('minute', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('minute', ${timestamp})`
       case 'second':
-        return sql`DATE_TRUNC('second', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('second', ${timestamp})`
       default:
         // Fallback to the original expression if granularity is not recognized
-        return fieldExpr as SQL
+        return is(fieldExpr, Column) ? sql`${fieldExpr}` : fieldExpr
     }
   }
 

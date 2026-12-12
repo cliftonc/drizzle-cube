@@ -172,12 +172,9 @@ function rewriteCteDimensions(
       matchingJoinKey = cteInfo.joinKeys.find((jk: any) => jk.targetColumnObj === dimensionSql)
     }
 
-    if (matchingJoinKey) {
-      // Reference the join key from the CTE using the dimension name
-      modifiedSelections[selectionName] = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`.as(selectionName) as unknown as SQL
-    } else if (isTimeDimension && cube?.dimensions?.[fieldName]) {
-      // This is a time dimension that should be available in the CTE
-      modifiedSelections[selectionName] = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`.as(selectionName) as unknown as SQL
+    if (matchingJoinKey || (isTimeDimension && cube?.dimensions?.[fieldName])) {
+      const cteColumn = cteInfo.timeBucketAliases?.get(fieldName) ?? fieldName
+      modifiedSelections[selectionName] = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(cteColumn)}`.as(selectionName) as unknown as SQL
     }
     // For non-join-key dimensions from CTE cubes that aren't handled above,
     // the original selection is kept (which may cause SQL errors if not properly handled)

@@ -525,6 +525,8 @@ export interface PreAggregationCTEInfo {
   alias: string
   /** CTE alias (WITH clause name) */
   cteAlias: string
+  /** Physical aliases for time buckets that share a member name with a join key. */
+  timeBucketAliases?: Map<string, string>
   /** Join keys to connect CTE back to main query (e.g., employee_id for Employees → EmployeeTeams) */
   joinKeys: JoinKeyInfo[]
   /** List of measure names included in this CTE (aggregate measures + window base measures) */

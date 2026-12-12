@@ -28,6 +28,7 @@ export function buildCTEState(
 
   if (queryPlan.preAggregationCTEs && queryPlan.preAggregationCTEs.length > 0) {
     for (const cteInfo of queryPlan.preAggregationCTEs) {
+      cteInfo.timeBucketAliases = deps.databaseAdapter.getEngineType() === 'postgres' ? new Map() : undefined
       const cte = deps.cteBuilder.buildPreAggregationCTE(
         cteInfo,
         query,

@@ -6,7 +6,9 @@
 
 import {
   and,
+  Column,
   eq,
+  is,
   sql,
   SQL
 } from 'drizzle-orm'
@@ -19,6 +21,7 @@ import type {
 } from '../types/index.js'
 
 import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
+import { isPostgresTimestampWithTimezone } from '../adapters/postgres-adapter.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition } from '../physical-plan/semi-join.js'
 
@@ -117,8 +120,9 @@ export class CTEBuilder {
 
     this.addJoinKeySelections(cteSelections, cteInfo, cube)
     this.addDownstreamKeySelections(cteSelections, cteInfo)
+    const joinKeyAliases = cteInfo.timeBucketAliases && new Set(Object.keys(cteSelections))
     this.addMeasureSelections(cteSelections, cteInfo, cube, context)
-    this.addDimensionSelections(cteSelections, cube, query, context)
+    this.addDimensionSelections(cteSelections, cteInfo, query, context, joinKeyAliases)
 
     return cteSelections
   }
@@ -180,10 +184,12 @@ export class CTEBuilder {
   /** Add requested dimensions and time dimensions (from this cube) to the CTE SELECT. */
   private addDimensionSelections(
     cteSelections: Record<string, any>,
-    cube: CTEInfo['cube'],
+    cteInfo: CTEInfo,
     query: SemanticQuery,
-    context: QueryContext
+    context: QueryContext,
+    joinKeyAliases: Set<string> | undefined
   ): void {
+    const { cube, timeBucketAliases } = cteInfo
     const cubeName = cube.name
 
     for (const dimensionName of query.dimensions || []) {
@@ -199,10 +205,25 @@ export class CTEBuilder {
     for (const timeDim of query.timeDimensions || []) {
       const [timeCubeName, fieldName] = timeDim.dimension.split('.')
       if (timeCubeName === cubeName && cube.dimensions?.[fieldName]) {
-        const timeExpr = this.queryBuilder.buildTimeDimensionExpression(
-          cube.dimensions[fieldName].sql, timeDim.granularity, context
-        )
-        cteSelections[fieldName] = sql`${timeExpr}`.as(fieldName)
+        const dimensionSql = cube.dimensions[fieldName].sql
+        const field = typeof dimensionSql === 'function' ? dimensionSql(context) : dimensionSql
+        const timeExpr = this.queryBuilder.buildTimeDimensionExpression(field, timeDim.granularity, context)
+
+        // Keep the original instant available to joins when the bucket uses the same name.
+        let alias = fieldName
+        if (timeBucketAliases && timeDim.granularity && joinKeyAliases?.has(fieldName) && isPostgresTimestampWithTimezone(field)) {
+          const joinKey = cteSelections[fieldName]
+          if (is(joinKey, Column)) {
+            // Drizzle's casing can change the emitted name of an unaliased column.
+            cteSelections[fieldName] = sql`${joinKey}`.as(fieldName)
+          }
+          let index = 0
+          do {
+            alias = `__time_bucket_${index++}`
+          } while (Object.hasOwn(cteSelections, alias) || Object.hasOwn(cube.dimensions, alias))
+          timeBucketAliases.set(fieldName, alias)
+        }
+        cteSelections[alias] = sql`${timeExpr}`.as(alias)
       }
     }
   }
