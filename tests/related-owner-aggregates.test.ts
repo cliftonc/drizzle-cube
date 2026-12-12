@@ -824,7 +824,7 @@ it('preserves case-sensitive join matches across SQLite subtotal grouping', asyn
 
 describe('mixed measures through repeated lookups', () => {
   const visits = sqliteTable('visits', {
-    id: integer().primaryKey(), party: integer(), tag: integer(), day: integer({ mode: 'timestamp' })
+    id: integer().primaryKey(), party: integer(), tag: integer(), day: integer({ mode: 'timestamp' }), label: text()
   })
   const parties = sqliteTable('parties', { id: integer().primaryKey(), branch: integer(), code: integer() })
   const branches = sqliteTable('branches', { id: integer().primaryKey() })
@@ -834,15 +834,16 @@ describe('mixed measures through repeated lookups', () => {
   const row = (count: number, documents: number, amount: number) =>
     ({ 'Visits.count': count, 'Documents.owner': documents, 'Documents.amount': amount })
 
-  async function check(path: 'direct' | 'extra' | 'reverse' | 'code', test: (layer: SemanticLayerCompiler, db: Database.Database) => Promise<void>) {
+  type Path = 'direct' | 'extra' | 'reverse' | 'code' | 'nocase'
+  async function check(path: Path, test: (layer: SemanticLayerCompiler, db: Database.Database) => Promise<void>) {
     const db = new Database(':memory:')
     try {
       db.exec(`
-        CREATE TABLE visits(id INTEGER PRIMARY KEY, party INTEGER, tag INTEGER, day INTEGER);
+        CREATE TABLE visits(id INTEGER PRIMARY KEY, party INTEGER, tag INTEGER, day INTEGER, label TEXT COLLATE NOCASE);
         CREATE TABLE parties(id INTEGER PRIMARY KEY, branch INTEGER, code INTEGER COLLATE NOCASE);
         CREATE TABLE branches(id INTEGER PRIMARY KEY);
-        CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER, amount INTEGER, code INTEGER COLLATE BINARY);
-        INSERT INTO visits VALUES(1,10,1,0),(2,10,2,86400),(3,20,1,0);
+        CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER, amount INTEGER, code INTEGER COLLATE ${path === 'nocase' ? 'NOCASE' : 'BINARY'});
+        INSERT INTO visits VALUES(1,10,1,0,'X'),(2,10,2,86400,'x'),(3,20,1,0,'Z');
         INSERT INTO parties VALUES(10,1,'A'),(20,2,'B');
         INSERT INTO branches VALUES(1),(2);
         INSERT INTO docs VALUES(101,10,5,'A'),(102,10,0,'a'),(103,20,5,'B');
@@ -855,7 +856,10 @@ describe('mixed measures through repeated lookups', () => {
           tag: { name: 'tag', type: 'number', sql: visits.tag },
           day: { name: 'day', type: 'time', sql: visits.day }
         },
-        measures: { count: { name: 'count', type: 'count', sql: visits.id } },
+        measures: {
+          count: { name: 'count', type: 'count', sql: visits.id },
+          labels: { name: 'labels', type: 'countDistinct', sql: visits.label }
+        },
         joins: path === 'reverse' ? {} : { party: { targetCube: 'Parties', relationship: 'belongsTo',
           on: [{ source: visits.party, target: parties.id }] } }
       }))
@@ -867,7 +871,7 @@ describe('mixed measures through repeated lookups', () => {
           on: [{ source: parties.branch, target: branches.id }] } } : {
           ...(path === 'reverse' && { visits: { targetCube: 'Visits', relationship: 'hasMany' as const,
             on: [{ source: parties.id, target: visits.party }] } }),
-          docs: { targetCube: 'Documents', relationship: 'hasMany', on: path === 'code'
+          docs: { targetCube: 'Documents', relationship: 'hasMany', on: path === 'code' || path === 'nocase'
             ? [{ source: parties.code, target: docs.code }] : [{ source: parties.id, target: docs.owner }] }
         }
       }))
@@ -883,6 +887,7 @@ describe('mixed measures through repeated lookups', () => {
         dimensions: { Owner: { name: 'Owner', type: 'number', sql: docs.owner } },
         measures: {
           owner: { name: 'owner', type: 'count', sql: docs.id },
+          codes: { name: 'codes', type: 'countDistinct', sql: docs.code },
           amount: { name: 'amount', type: 'sum', sql: docs.amount },
           all: { name: 'all', type: 'count', sql: sql`*` },
           net: { name: 'net', type: 'sum', sql: sql`distinct ${docs.amount}` },
@@ -911,6 +916,15 @@ describe('mixed measures through repeated lookups', () => {
       expect.soft(monthly.data).toMatchObject([row(3, 3, 10)])
       db.exec('UPDATE docs SET amount = 1 WHERE id = 102')
       expect.soft((await layer.execute({ measures }, {})).data).toEqual([row(3, 3, 11)])
+    }))
+
+  it.each(['code', 'nocase'] as const)('keeps DISTINCT collation on both sides (%s)', path =>
+    check(path, async layer => {
+      const counts = ['Visits.labels', 'Documents.codes']
+      const expected = { 'Visits.labels': 2, 'Documents.codes': path === 'code' ? 3 : 2 }
+      expect.soft((await layer.execute({ measures: counts }, {})).data).toEqual([expected])
+      expect((await layer.execute({ measures: counts, dimensions: ['Parties.category'] }, {})).data)
+        .toEqual([{ 'Parties.category': 0, ...expected }])
     }))
 
   it('accepts count(*) and refuses non-additive SQL arguments', () => check('direct', async layer => {

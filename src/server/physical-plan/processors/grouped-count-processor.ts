@@ -133,13 +133,16 @@ export function buildSubtotalQuery(
       const measure = primary.measures[name]
       const value = builder.buildMeasureExpression({ ...measure, type: 'number' }, context)
       fields[alias] = project(alias, value).as(alias)
-      const argument = primaryKey ? once('primary_position', alias) : input(alias)
+      // DISTINCT already ignores copies. CASE strips the column's SQLite
+      // collation, so keep the projected argument bare on both sides.
+      const argument = primaryKey && measure.type !== 'countDistinct' ? once('primary_position', alias) : input(alias)
       totals[member] = builder.buildMeasureExpression({ ...measure, sql: argument, filters: undefined }, context).as(member)
     } else {
       const measure = cte.cube.measures[name]
-      fields[alias] = project(alias, subtotal(distinctSubtotalKey(measure, cte) ?? name)).as(alias)
+      const distinctKey = distinctSubtotalKey(measure, cte)
+      fields[alias] = project(alias, subtotal(distinctKey ?? name)).as(alias)
       const type = measure.type === 'count' ? 'sum' : measure.type
-      const total = builder.buildMeasureExpression({ type, sql: once('position', alias) }, context)
+      const total = builder.buildMeasureExpression({ type, sql: distinctKey ? input(alias) : once('position', alias) }, context)
       totals[member] = coalesceEmptyCount(measure, total).as(member)
     }
   }
