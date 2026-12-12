@@ -439,7 +439,7 @@
     "fastify": "^5.6.2",
     "globals": "^17.0.0",
     "highlight.js": "^11.9.0",
-    "hono": "^4.0.0",
+    "hono": "^5.0.0",
     "html2canvas": "^1.4.1",
     "jsdom": "^31.0.0",
     "knap": "^0.6.0",
