@@ -35,6 +35,7 @@ import type { PlanOptimiser } from './logical-plan/index.js'
 import type { DatabaseCapabilities } from './adapters/base-adapter.js'
 import { t } from '../i18n/runtime.js'
 import { UsageEventRegistry } from './usage-events/registry.js'
+import { warnInvalidDimensionCategories } from './dimension-category-meta.js'
 
 // Re-exported for backward compatibility — the implementation now lives in
 // query-validator.ts so the executor can import it without depending on the
@@ -418,6 +419,7 @@ export class SemanticLayerCompiler {
    */
   private prepareCube(cube: Cube, visibleCubes: Map<string, Cube>): void {
     this.validateCalculatedMeasures(cube, visibleCubes)
+    warnInvalidDimensionCategories(cube)
     const resolver = new CalculatedMeasureResolver(visibleCubes)
     resolver.populateDependencies(cube)
   }

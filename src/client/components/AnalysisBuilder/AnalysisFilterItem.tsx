@@ -11,9 +11,11 @@ import { getIcon } from '../../icons/index.js'
 import type { SimpleFilter } from '../../types.js'
 import type { MetaResponse } from '../../shared/types.js'
 import { FILTER_OPERATORS } from '../../shared/types.js'
+import { COMBO_OPERATORS } from '../../shared/filters/operators.js'
 import { getFieldTitle, findFieldInSchema } from './utils/index.js'
 import FilterConfigModal from './FilterConfigModal.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { createCategoryLabeler, getDimensionCategories } from '../../utils/dimensionCategories.js'
 
 const CloseIcon = getIcon('close')
 const DimensionIcon = getIcon('dimension')
@@ -55,7 +57,9 @@ export default function AnalysisFilterItem({
   const operatorLabel = operatorMeta?.label ? t(operatorMeta.label) : filter.operator
 
   // Format value display
-  const valueDisplay = formatValueDisplay(filter, operatorMeta, t)
+  const categories = COMBO_OPERATORS.includes(filter.operator) ? getDimensionCategories(schema, filter.member) : undefined
+  const formatLabel = createCategoryLabeler(categories, filter.values ?? [])
+  const valueDisplay = formatValueDisplay(filter, operatorMeta?.requiresValues, formatLabel, t)
 
   // Get appropriate icon and colors based on field type
   const FieldIcon = isTimeField ? TimeDimensionIcon : isMeasureField ? MeasureIcon : DimensionIcon
@@ -117,9 +121,14 @@ export default function AnalysisFilterItem({
  * Formats the filter value(s) for display in the chip.
  * Handles various value types and multiple values.
  */
-function formatValueDisplay(filter: SimpleFilter, operatorMeta: any, t: (key: string, params?: Record<string, unknown>) => string): string {
+function formatValueDisplay(
+  filter: SimpleFilter,
+  requiresValues: boolean | undefined,
+  formatLabel: (value: unknown) => string,
+  t: (key: string, params?: Record<string, unknown>) => string
+): string {
   // No value required for set/notSet operators
-  if (!operatorMeta?.requiresValues) {
+  if (!requiresValues) {
     return ''
   }
 
@@ -138,16 +147,6 @@ function formatValueDisplay(filter: SimpleFilter, operatorMeta: any, t: (key: st
     return t('filter.valueDisplay.empty')
   }
 
-  // Single value
-  if (values.length === 1) {
-    return String(values[0])
-  }
-
-  // Two values
-  if (values.length === 2) {
-    return `${values[0]}, ${values[1]}`
-  }
-
-  // More than two values - show first two plus count
-  return `${values[0]}, ${values[1]}, +${values.length - 2} ${t('filter.valueDisplay.more')}`
+  const summary = values.slice(0, 2).map(formatLabel).join(', ')
+  return values.length > 2 ? `${summary}, +${values.length - 2} ${t('filter.valueDisplay.more')}` : summary
 }

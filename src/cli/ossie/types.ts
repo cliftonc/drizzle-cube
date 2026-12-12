@@ -1,4 +1,5 @@
 import type { OssieJsonObject } from '../../server/ossie/types.js'
+import type { readDimensionCategories } from '../../server/dimension-category-meta.js'
 import type { DimensionType, MeasureType, TimeGranularity } from '../../server/types/core.js'
 import type { GeneratorWarning, PgColumnBuilder } from '../dbt/types.js'
 
@@ -47,6 +48,7 @@ export interface ImportDimension {
   format?: string
   granularities?: TimeGranularity[]
   fillMissingDates?: boolean
+  categories?: ReturnType<typeof readDimensionCategories>
   meta?: OssieJsonObject
 }
 

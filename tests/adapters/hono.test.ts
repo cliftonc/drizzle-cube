@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { Hono } from 'hono'
 import { createCubeRoutes, mountCubeRoutes, createCubeApp } from '../../src/adapters/hono'
+import { MemoryCacheProvider, SemanticLayerCompiler, type Cube, type CubeMetadata, type QueryResult } from '../../src/server'
 import {
   createTestSemanticLayer,
   getTestSchema,
@@ -9,7 +10,6 @@ import {
 } from '../helpers/test-database'
 import { testSecurityContexts } from '../helpers/enhanced-test-data'
 import { createTestCubesForCurrentDatabase } from '../helpers/test-cubes'
-import { SemanticLayerCompiler } from '../../src/server'
 import {
   batchClaimingUser,
   oversizedBatch,
@@ -101,6 +101,100 @@ describe('Hono Adapter', () => {
     expect(data.cubes).toBeDefined()
     expect(Array.isArray(data.cubes)).toBe(true)
     expect(data.cubes[0].name).toBe('Employees')
+  })
+
+  it('serves category metadata on fresh and cached REST and MCP responses for each cube set', async () => {
+    const member = 'Employees.name'
+    const rawId = 'Alex Chen'
+    const legacy = 'Employees.legacyName'
+    const hidden = 'Employees.hiddenName'
+    const query = {
+      dimensions: [member, legacy, hidden],
+      filters: [{ or: [
+        { member, operator: 'contains', values: ['Label'] },
+        { member, operator: 'equals', values: [
+          ...Array.from({ length: 450 }, (_, index) => `employee-${String(index).padStart(32, '0')}`),
+          rawId
+        ] }
+      ] }],
+      limit: 25
+    }
+    const provider = new MemoryCacheProvider()
+    const cacheEvents: string[] = []
+    const semanticLayer = new SemanticLayerCompiler({
+      ...createRoutesOptions(),
+      contextToCubeSetId: ctx => String(ctx.cubeSet),
+      cache: {
+        provider,
+        securityContextSerializer: ctx => String(ctx.organisationId),
+        onCacheEvent: event => cacheEvents.push(event.type)
+      }
+    })
+    const cube: Cube = dynamicEmployeesCube
+    const withCategories = (label: string): Cube => ({
+      ...cube,
+      dimensions: {
+        ...cube.dimensions,
+        name: {
+          ...cube.dimensions.name,
+          categories: { [rawId]: { label, color: '#123456' }, invalid: { color: 'invalid' } }
+        },
+        legacyName: { ...cube.dimensions.name, name: 'legacyName', meta: { categories: ['internal'] } },
+        hiddenName: { ...cube.dimensions.name, name: 'hiddenName', shown: false, categories: { [rawId]: { label: 'Hidden' } } }
+      }
+    })
+    semanticLayer.registerCubeSet('a', [withCategories('Label A')])
+    semanticLayer.registerCubeSet('b', [withCategories('Label B')])
+    const categoryApp = createCubeRoutes({
+      semanticLayer,
+      extractSecurityContext: (c: import('hono').Context) => ({ ...testSecurityContexts.org1, cubeSet: c.req.header('x-test-set') })
+    })
+
+    try {
+      for (const [set, label] of [['a', 'Label A'], ['b', 'Label B']]) {
+        const headers = { 'x-test-set': set }
+        const expected = { categories: { [rawId]: { label, color: '#123456' } } }
+        const meta = await categoryApp.request('/cubejs-api/v1/meta', { headers })
+        expect(meta.status).toBe(200)
+        const catalog: { cubes: CubeMetadata[] } = JSON.parse(await meta.text())
+        expect(catalog.cubes[0].dimensions).toContainEqual(expect.objectContaining({ name: member, meta: expected }))
+        expect(catalog.cubes[0].dimensions.find(dimension => dimension.name === legacy)?.meta).toBeUndefined()
+        expect(catalog.cubes[0].dimensions).not.toContainEqual(expect.objectContaining({ name: hidden }))
+
+        const loadRest = async () => {
+          const response = await categoryApp.request('/cubejs-api/v1/load', {
+            method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ query })
+          })
+          expect(response.status).toBe(200)
+          const payload: { results: QueryResult[] } = JSON.parse(await response.text())
+          return payload.results[0]
+        }
+        const loadMcp = async () => {
+          const response = await categoryApp.request('/mcp', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'load', arguments: { query } } })
+          })
+          expect(response.status).toBe(200)
+          const payload: { result: { isError: boolean; content: Array<{ text: string }> } } = JSON.parse(await response.text())
+          expect(payload.result.isError).toBe(false)
+          const result: QueryResult = JSON.parse(payload.result.content[0].text)
+          return result
+        }
+        const loads = set === 'a' ? [loadRest, loadRest, loadMcp] : [loadMcp, loadMcp, loadRest]
+        for (const [index, load] of loads.entries()) {
+          cacheEvents.length = 0
+          const { data, annotation } = await load()
+          expect(cacheEvents[0]).toBe(index === 0 ? 'miss' : 'hit')
+          expect(data).toEqual([{ [member]: rawId, [legacy]: rawId, [hidden]: rawId }])
+          expect(annotation.dimensions[member].meta).toEqual(expected)
+          expect(annotation.dimensions[legacy].meta).toBeUndefined()
+          expect(annotation.dimensions[hidden].meta).toBeUndefined()
+        }
+      }
+    } finally {
+      await provider.close()
+    }
   })
 
   it('should handle POST /cubejs-api/v1/sql', async () => {

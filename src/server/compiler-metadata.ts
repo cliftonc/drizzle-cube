@@ -16,6 +16,7 @@ import type {
   TimeGranularity
 } from './types/index.js'
 import { resolveCubeReference } from './cube-utils.js'
+import { getDimensionCategoryMeta } from './dimension-category-meta.js'
 
 /** Default time granularities used when a time dimension omits `granularities`. */
 export const DEFAULT_TIME_GRANULARITIES: TimeGranularity[] = [
@@ -97,6 +98,7 @@ export function buildDimensionMetadata(cube: Cube): DimensionMetadata[] {
     const granularities: TimeGranularity[] | undefined = dimension.type === 'time'
       ? (dimension.granularities || DEFAULT_TIME_GRANULARITIES)
       : undefined
+    const meta = getDimensionCategoryMeta(dimension)
 
     dimensions.push({
       name: `${cube.name}.${key}`,
@@ -107,6 +109,7 @@ export function buildDimensionMetadata(cube: Cube): DimensionMetadata[] {
       description: dimension.description,
       synonyms: dimension.synonyms,
       granularities,
+      ...(meta && { meta }),
       ...(dimension.type === 'time' && dimension.fillMissingDates !== undefined && {
         fillMissingDates: dimension.fillMissingDates
       })

@@ -358,9 +358,8 @@ function ProgressStyleSelector({
 }
 
 /**
- * Value → colour mappings for a badge column. Colours are palette indices, not
- * hex, so badges follow the dashboard theme; a value with no row here renders
- * neutral rather than being given a guessed colour.
+ * Per-value palette overrides for a badge column. Other values use the cube's
+ * category colours or neutral styling.
  */
 function BadgeColorRows({
   format,

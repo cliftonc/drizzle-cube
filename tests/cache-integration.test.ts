@@ -11,18 +11,20 @@ import {
   normalizeQuery,
   fnv1aHash
 } from '../src/server'
-import type { CacheConfig, CacheEvent, SemanticQuery } from '../src/server/types'
+import type { CacheConfig, CacheEvent, DatabaseExecutor, SemanticQuery } from '../src/server/types'
 import { createTestDatabaseExecutor } from './helpers/test-database'
 import { createTestCubesForCurrentDatabase } from './helpers/test-cubes'
 
 describe('Cache Integration', () => {
   let semanticLayer: SemanticLayerCompiler
+  let databaseExecutor: DatabaseExecutor
   let cacheProvider: MemoryCacheProvider
   let cacheEvents: CacheEvent[]
   let cleanup: () => void
 
   beforeEach(async () => {
     const { executor: dbExecutor, close } = await createTestDatabaseExecutor()
+    databaseExecutor = dbExecutor
     cleanup = close
     const { testEmployeesCube, testDepartmentsCube, testProductivityCube } =
       await createTestCubesForCurrentDatabase()
@@ -86,6 +88,37 @@ describe('Cache Integration', () => {
 
       // Data should be identical
       expect(result1.data).toEqual(result2.data)
+    })
+
+    it('applies current category metadata to rows cached before it was defined', async () => {
+      const member = 'Employees.name'
+      const query: SemanticQuery = { dimensions: [member], measures: ['Employees.count'] }
+      const context = { organisationId: 1 }
+      const original = await semanticLayer.execute(query, context)
+      expect(original.annotation.dimensions[member].meta).toBeUndefined()
+      const rawName = original.data[0]?.[member]
+      if (typeof rawName !== 'string') throw new Error('Expected a stored employee name')
+
+      const categories = { [rawName]: { label: 'Current label', color: '#2563eb' } }
+      const updated = new SemanticLayerCompiler({
+        databaseExecutor,
+        cache: { provider: cacheProvider, keyPrefix: 'test:' }
+      })
+      for (const cube of semanticLayer.getAllCubes(context)) {
+        updated.registerCube(cube.name === 'Employees' ? {
+          ...cube,
+          dimensions: {
+            ...cube.dimensions,
+            name: { ...cube.dimensions.name, categories }
+          }
+        } : cube)
+      }
+
+      const cached = await updated.execute(query, context)
+      expect(cached.cache?.hit).toBe(true)
+      expect(cached.annotation.dimensions[member].meta?.categories).toEqual(categories)
+      expect(cached.data).toEqual(original.data)
+      expect(original.annotation.dimensions[member].meta).toBeUndefined()
     })
 
     it('should return cache metadata with TTL information', async () => {

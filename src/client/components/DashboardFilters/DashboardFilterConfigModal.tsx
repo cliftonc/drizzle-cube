@@ -92,7 +92,7 @@ export default function DashboardFilterConfigModal({
 
   const { containerRef, isOperatorDropdownOpen, setIsOperatorDropdownOpen, isValueDropdownOpen, setIsValueDropdownOpen, isDateRangeDropdownOpen, setIsDateRangeDropdownOpen } = dropdowns
   const { activeSchema, isTimeField, isMeasureField, operatorMeta, availableOperators, operatorLabel, shouldShowDateRange, shouldShowComboBox } = field
-  const { distinctValues, valuesLoading, valuesError, searchText, setSearchText, handleValueSelect, handleValueRemove } = values
+  const { categories, distinctValues, valuesLoading, valuesError, searchText, setSearchText, handleValueSelect, handleValueRemove } = values
   const { rangeType, numberValue, dateRangeLabel, handleRangeTypeChange, handleNumberValueChange, handleCustomStartDate, handleCustomEndDate } = dateRange
 
   const showFieldSection = !initialFilter.isUniversalTime
@@ -207,6 +207,7 @@ export default function DashboardFilterConfigModal({
                   handleDirectInput={handleDirectInput}
                   isValueDropdownOpen={isValueDropdownOpen}
                   distinctValues={distinctValues}
+                  categories={categories}
                   valuesLoading={valuesLoading}
                   valuesError={valuesError}
                   searchText={searchText}

@@ -7,11 +7,12 @@
  * share a cached result.
  */
 
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { createTestDatabaseExecutor } from './helpers/test-database'
 import { createTestCubesForCurrentDatabase } from './helpers/test-cubes'
 import { SemanticLayerCompiler, BASE_CUBE_SET_ID, SINGLE_TENANT_CONTEXT } from '../src/server'
 import { generateCacheKey } from '../src/server/cache-utils'
+import { readDimensionCategories } from '../src/server/dimension-category-meta'
 import type { Cube, SecurityContext, CubeSetRegistrationInfo } from '../src/server'
 
 let employeesCube: Cube
@@ -43,6 +44,57 @@ describe('Cube sets (per-tenant cube definitions)', () => {
     const cubes = await createTestCubesForCurrentDatabase()
     employeesCube = cubes.testEmployeesCube
     departmentsCube = cubes.testDepartmentsCube
+  })
+
+  it('reports a rejected non-numeric palette index and preserves the label', () => {
+    const onInvalid = vi.fn()
+    expect(readDimensionCategories({ rejected: { label: 'Keep', color: { paletteIndex: '2' } } }, onInvalid))
+      .toEqual({ rejected: { label: 'Keep' } })
+    expect(onInvalid).toHaveBeenCalledOnce()
+  })
+
+  it.each(['base', 'tenant'])('warns at %s cube registration while retaining valid category settings', registration => {
+    const layer = new SemanticLayerCompiler({
+      databaseExecutor: executor,
+      contextToCubeSetId: context => String(context.organisationId)
+    })
+    const cube: Cube = {
+      ...employeesCube,
+      dimensions: {
+        ...employeesCube.dimensions,
+        name: {
+          ...employeesCube.dimensions.name,
+          categories: {
+            short: { color: '#FFF' },
+            named: { label: 'Keep this label', color: 'red' },
+            index: { color: { paletteIndex: 2, fallback: '#FFF' } },
+            fixed: { color: '#123abc' }
+          }
+        },
+        id: {
+          ...employeesCube.dimensions.id,
+          categories: { '1': { label: 'Unsupported dimension type' } }
+        }
+      }
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      if (registration === 'base') layer.registerCube(cube)
+      else layer.registerCubeSet('1', [cube])
+
+      expect(warn).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring invalid category settings for Employees.name'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring categories for Employees.id'))
+      const [meta] = layer.getMetadata(tenantA)
+      expect(meta.dimensions.find(dimension => dimension.name === 'Employees.name')?.meta?.categories).toEqual({
+        named: { label: 'Keep this label' },
+        index: { color: { paletteIndex: 2 } },
+        fixed: { color: '#123abc' }
+      })
+      expect(warn).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   describe('backward compatibility', () => {

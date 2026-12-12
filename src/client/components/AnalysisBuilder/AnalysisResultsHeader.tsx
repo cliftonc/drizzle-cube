@@ -17,6 +17,7 @@
 import { getIcon } from '../../icons/index.js'
 import ColorPaletteSelector from '../ColorPaletteSelector.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 
 const SuccessIcon = getIcon('success')
 const ErrorIcon = getIcon('error')
@@ -174,14 +175,22 @@ function RefreshButton({
   onRefreshClick,
   canRefresh,
   isRefreshing,
-  showCacheBustIndicator,
+  showCacheBustIndicator: showShiftIndicator,
   setIsHoveringRefresh,
 }: Pick<ResultsToolbarActions, 'onRefreshClick' | 'canRefresh' | 'isRefreshing' | 'showCacheBustIndicator' | 'setIsHoveringRefresh'>) {
   const { t } = useTranslation()
+  const bypassOnShift = useCubeFeatures().features.shiftClickCacheBypass !== false
+  const showCacheBustIndicator = bypassOnShift && showShiftIndicator
   if (!onRefreshClick || !canRefresh) return null
+  const refreshTitle = isRefreshing
+    ? t('results.toolbar.refreshingTitle')
+    : showCacheBustIndicator
+      ? t('results.toolbar.cacheBustTitle')
+      : t(bypassOnShift ? 'results.toolbar.refreshTitle' : 'results.toolbar.refresh')
+
   return (
     <button
-      onClick={(e) => onRefreshClick({ bustCache: e.shiftKey })}
+      onClick={(e) => onRefreshClick({ bustCache: bypassOnShift && e.shiftKey })}
       onMouseEnter={() => setIsHoveringRefresh(true)}
       onMouseLeave={() => setIsHoveringRefresh(false)}
       disabled={isRefreshing}
@@ -192,7 +201,7 @@ function RefreshButton({
             ? 'text-dc-warning bg-dc-warning-bg dc:border border-dc-warning dc:font-semibold'
             : 'text-dc-accent bg-dc-accent-bg dc:border border-dc-accent hover:bg-dc-accent-bg'
       }`}
-      title={isRefreshing ? 'Refreshing...' : showCacheBustIndicator ? 'Click to refresh and bypass cache' : 'Refresh data (Shift+click to bypass cache)'}
+      title={refreshTitle}
     >
       <RefreshIcon className={`dc:w-3 dc:h-3 ${isRefreshing ? 'dc:animate-spin' : ''}`} />
       <span className="dc:hidden dc:sm:inline">{isRefreshing ? t('results.toolbar.refreshing') : t('results.toolbar.refresh')}</span>

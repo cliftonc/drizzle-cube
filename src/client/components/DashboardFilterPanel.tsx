@@ -84,7 +84,8 @@ const DashboardFilterPanel: React.FC<DashboardFilterPanelProps> = ({
           title: d.title,
           type: d.type,
           description: '',
-          shortTitle: d.shortTitle
+          shortTitle: d.shortTitle,
+          meta: d.meta
         })),
         segments: cube.segments?.map(s => ({
           name: s.name,

@@ -47,7 +47,8 @@ function convertToMetaResponse(cubeMeta: CubeMeta | null): MetaResponse | null {
         title: d.title || d.name,
         type: d.type,
         description: '',
-        shortTitle: d.shortTitle || d.title || d.name
+        shortTitle: d.shortTitle || d.title || d.name,
+        meta: d.meta
       })),
       segments: cube.segments?.map(s => ({
         name: s.name,

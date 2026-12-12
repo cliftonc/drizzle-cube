@@ -6,12 +6,34 @@
  */
 
 import type {
+  Cube,
   PhysicalQueryPlan,
+  QueryResult,
   SemanticQuery,
   MeasureAnnotation,
   DimensionAnnotation,
   TimeDimensionAnnotation
 } from '../types/index.js'
+import { getDimensionCategoryMeta } from '../dimension-category-meta.js'
+
+/** Attach display metadata from the current cube definitions, including on cache hits. */
+export function withDimensionCategoryAnnotations(
+  result: QueryResult,
+  cubes: ReadonlyMap<string, Cube>
+): QueryResult {
+  let dimensions: QueryResult['annotation']['dimensions'] | undefined
+  for (const [member, annotation] of Object.entries(result.annotation.dimensions)) {
+    if (annotation.type !== 'string') continue
+    const [cubeName, fieldName] = member.split('.')
+    const meta = getDimensionCategoryMeta(cubes.get(cubeName)?.dimensions[fieldName])
+    if (!meta) continue
+
+    dimensions ??= { ...result.annotation.dimensions }
+    dimensions[member] = { ...annotation, meta }
+  }
+
+  return dimensions ? { ...result, annotation: { ...result.annotation, dimensions } } : result
+}
 
 /**
  * Generate annotations for UI metadata - unified approach.
