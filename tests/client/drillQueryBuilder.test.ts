@@ -352,6 +352,27 @@ describe('drillQueryBuilder', () => {
     const meta = createTestMeta()
 
     describe('time drill down', () => {
+      it.each([
+        ['2026-03-30', '2026-03-30', '2026-04-05'],
+        ['2026-03-31', '2026-03-31', '2026-04-06'],
+        ['2026-03-02 00:00:00', '2026-03-02', '2026-03-08'],
+        ['2026-03-29T17:00:00-07:00', '2026-03-30', '2026-04-05'],
+        ['0099-12-28', '0099-12-28', '0100-01-03'],
+        ['unavailable', 'unavailable', 'unavailable']
+      ])('opens the seven-day bucket starting at %s', (label, start, end) => {
+        const query: CubeQuery = {
+          measures: ['Sales.revenue'],
+          timeDimensions: [{ dimension: 'Sales.orderDate', granularity: 'week' }]
+        }
+        const option: DrillOption = {
+          id: 'time-down-day', label: 'Drill to Day', type: 'drillDown',
+          icon: 'time', targetGranularity: 'day', scope: 'portlet'
+        }
+        const result = buildDrillQuery(option, createClickEvent('Sales.revenue', label), query, meta)
+
+        expect(result.query.timeDimensions?.[0].dateRange).toEqual([start, end])
+      })
+
       it('should change granularity and add date range filter', () => {
         const query: CubeQuery = {
           measures: ['Sales.revenue'],

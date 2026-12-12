@@ -47,11 +47,11 @@ describe('Details drilling into a time bucket (SQLite execution)', () => {
       ['May start', '2026-05-01T00:00:00Z', 'reviewed', 1],
       ['Unreviewed', '2026-04-15T15:30:00Z', 'pending', 1],
       ['Other organisation', '2026-04-15T15:30:00Z', 'reviewed', 2],
-      ['Before week', '2026-03-30T23:59:59Z', 'reviewed', 3],
-      ['Week start', '2026-03-31T00:00:00Z', 'reviewed', 3],
+      ['Before week', '2026-03-29T23:59:59Z', 'reviewed', 3],
+      ['Week start', '2026-03-30T00:00:00Z', 'reviewed', 3],
       ['Midweek', '2026-04-02T12:00:00Z', 'reviewed', 3],
-      ['Week end', '2026-04-06T23:59:59Z', 'reviewed', 3],
-      ['Next week', '2026-04-07T00:00:00Z', 'reviewed', 3]
+      ['Week end', '2026-04-05T23:59:59Z', 'reviewed', 3],
+      ['Next week', '2026-04-06T00:00:00Z', 'reviewed', 3]
     ]
     db.insert(documents).values(records.map(([name, uploadedAt, status, organisationId]) => ({
       name, uploadedAt: new Date(uploadedAt).getTime() / 1000, status, organisationId
@@ -76,6 +76,24 @@ describe('Details drilling into a time bucket (SQLite execution)', () => {
 
   afterAll(() => client.close())
 
+  it('keeps Monday through Sunday together when filling a weekly date range', async () => {
+    const response = await handleLoad(semanticLayer, { organisationId: 3 }, {
+      query: {
+        measures: ['Documents.count'],
+        timeDimensions: [{
+          dimension: 'Documents.uploadedAt',
+          granularity: 'week',
+          dateRange: ['2026-03-30', '2026-04-05'],
+          fillMissingDates: true
+        }]
+      }
+    })
+
+    expect(response.data).toHaveLength(1)
+    expect(formatTimeValue(response.data[0]['Documents.uploadedAt'], 'week')).toBe('2026-03-30')
+    expect(response.data[0]['Documents.count']).toBe(3)
+  })
+
   it('should return the contributors of the weekly bucket reported by SQLite', async () => {
     const weeklySecurityContext = { organisationId: 3 }
     const query: CubeQuery = {
@@ -86,7 +104,7 @@ describe('Details drilling into a time bucket (SQLite execution)', () => {
       query: JSON.parse(JSON.stringify(cleanQueryForServer(query)))
     })
     const bucket = weeklyResponse.data.find(row =>
-      formatTimeValue(row['Documents.uploadedAt'], 'week') === '2026-03-31'
+      formatTimeValue(row['Documents.uploadedAt'], 'week') === '2026-03-30'
     )
     expect(bucket).toBeDefined()
     expect(bucket?.['Documents.count']).toBe(3)
