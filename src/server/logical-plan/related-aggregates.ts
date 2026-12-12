@@ -238,16 +238,18 @@ function requiredEqualities(condition: SQL, enclosed = false): [Column, Column][
   if (text(first).startsWith('(') && enclosedPredicate(chunks)) return []
 }
 
+function joinFixesRecord(table: Table, on: SQL, engine?: OptimiserEngineType) {
+  const equalities = requiredEqualities(on)?.filter(([left, right]) => exactEquality(left, right, engine)) ?? []
+  return groupsRecord(table, key => equalities.some(([left, right]) =>
+    sameColumn(left, key) && !sameTable(right.table, table) ||
+    sameColumn(right, key) && !sameTable(left.table, table)
+  ), engine)
+}
+
 /** Each internal join can contribute at most one row per input record. */
 function joinsKeepBaseGrain(joins: NonNullable<ReturnType<Cube['sql']>['joins']>, engine?: OptimiserEngineType) {
-  return joins.every(({ table, on, type }) => {
-    if (!is(table, Table) || type === 'right' || type === 'full') return false
-    const equalities = requiredEqualities(on)?.filter(([left, right]) => exactEquality(left, right, engine)) ?? []
-    return groupsRecord(table, key => equalities.some(([left, right]) =>
-      sameColumn(left, key) && !sameTable(right.table, table) ||
-      sameColumn(right, key) && !sameTable(left.table, table)
-    ), engine)
-  })
+  return joins.every(({ table, on, type }) =>
+    is(table, Table) && type !== 'right' && type !== 'full' && joinFixesRecord(table, on, engine))
 }
 
 /** The legacy scan must preserve both the parent subtotal and regular measure inputs. */
@@ -411,6 +413,16 @@ function planSubtotalRollup(
     customPredicate || !sourceCubeName || !left || !right || !sameTable(left.table, parents.get(sourceCubeName)) ||
     !belongsToRows(right) || !matches(left, right))) return
 
+  // Ranking a subtotal cannot undo duplicates inside it. When the measure
+  // counts assignments on the joined side, prove uniqueness in reverse.
+  const base = rows.from
+  const keepsBase = !rows.joins?.length || joinsKeepBaseGrain(rows.joins, engine)
+  const measuredOnce = (column: Column) => {
+    if (sameTable(column.table, base)) return keepsBase
+    const [join] = rows.joins ?? []
+    return rows.joins?.length === 1 && sameTable(column.table, join.table) &&
+      join.type !== 'right' && join.type !== 'full' && joinFixesRecord(base, join.on, engine)
+  }
   const supported = plan.measures.every(({ cube, name, localName }) => {
     const measure = cube.cube.measures[localName]
     if (!measure || measure.rollingWindow) return false
@@ -422,8 +434,8 @@ function planSubtotalRollup(
     if (measure.type === 'countDistinct') return Boolean(distinctSubtotalKey(measure, cte))
     if (measure.type !== 'count' && measure.type !== 'sum') return false
     // Arbitrary SQL can include DISTINCT. Its per-key results are not additive.
-    if (is(measure.sql, Column)) return belongsToRows(measure.sql)
-    if (measure.type !== 'count' || measure.filters?.length || !is(measure.sql, SQL)) return false
+    if (is(measure.sql, Column)) return measuredOnce(measure.sql)
+    if (!keepsBase || measure.type !== 'count' || measure.filters?.length || !is(measure.sql, SQL)) return false
     const [star] = measure.sql.queryChunks
     return measure.sql.queryChunks.length === 1 && is(star, StringChunk) && star.value.join('').trim() === '*'
   })
