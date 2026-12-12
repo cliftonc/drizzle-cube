@@ -45,19 +45,30 @@ const CHART_TOOL_TYPES: string[] = MCP_APP_CHART_TYPES.filter(
 )
 
 /**
- * Inject the MCP App locale config into an MCP App HTML document. Pure: the
+ * Inject the MCP App config into an MCP App HTML document. Pure: the
  * HTML is passed in, so callers decide how (and whether) to load the blob.
  * Returns `html` unchanged when it is empty (not yet built) or no config is given.
+ *
+ * The locale, theme and color palette go into a config script. The host
+ * stylesheet goes into a `<style>` element after it, the last element of the
+ * head, so its rules come after the bundled styles.
  */
 export function injectMcpAppConfig(html: string, config?: McpAppConfig): string {
   if (!html || !config) return html
-  // Escape `</` → `<\/` so the JSON cannot break out of the script block
+  // Escape every `<` → `\u003c` so a string cannot close the script block or open a comment in it
   const safeJson = JSON.stringify({
     defaultLocale: config.defaultLocale,
     detectBrowserLocale: config.detectBrowserLocale,
-  }).replace(/<\//g, '<\\/')
+    theme: config.theme,
+    colorPalette: config.colorPalette,
+  }).replace(/</g, '\\u003c')
   const script = `<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = ${safeJson}</script>`
-  return html.replace('</head>', `${script}</head>`)
+  // Escape a closing style tag so the stylesheet cannot end its own element
+  const style = config.stylesheet
+    ? `<style data-dc-mcp-app-stylesheet>${config.stylesheet.replace(/<\/(style)/gi, '<\\/$1')}</style>`
+    : ''
+  // A function replacement keeps `$` patterns in the host CSS as they are
+  return html.replace('</head>', () => `${script}${style}</head>`)
 }
 
 /**

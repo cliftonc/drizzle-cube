@@ -23,6 +23,155 @@ body {
   min-height: 100vh;
 }
 
+/*
+ * Chart page parts. A host restyles them with the MCP App `stylesheet`
+ * option, which the server adds after these rules.
+ */
+.dc-mcp-app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.dc-mcp-app-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dc-text, #1e293b);
+}
+
+.dc-mcp-app-chart {
+  margin-top: 8px;
+}
+
+.dc-mcp-app-footer {
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--dc-text-muted, #94a3b8);
+}
+
+.dc-mcp-app-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  color: var(--dc-text-secondary, #64748b);
+}
+
+.dc-mcp-app-waiting {
+  color: var(--dc-text-muted, #94a3b8);
+}
+
+.dc-mcp-app-error {
+  padding: 16px;
+  color: var(--dc-error, #ef4444);
+}
+
+.dc-mcp-app-spinner {
+  margin-right: 8px;
+  animation: dc-mcp-app-spin 1s linear infinite;
+}
+
+@keyframes dc-mcp-app-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Chart type switcher */
+.dc-mcp-chart-switcher {
+  position: relative;
+}
+
+.dc-mcp-chart-switcher-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 6px;
+  border: 1px solid var(--dc-border, #e2e8f0);
+  background: var(--dc-surface, #fff);
+  color: var(--dc-text, #1e293b);
+  cursor: pointer;
+}
+
+.dc-mcp-chart-switcher-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--dc-text-secondary, #64748b);
+}
+
+.dc-mcp-chart-switcher-caret {
+  margin-left: 2px;
+  color: var(--dc-text-muted, #94a3b8);
+  transition: transform 0.15s;
+}
+
+.dc-mcp-chart-switcher-trigger[aria-expanded="true"] .dc-mcp-chart-switcher-caret {
+  transform: rotate(180deg);
+}
+
+.dc-mcp-chart-switcher-menu {
+  position: absolute;
+  right: 0;
+  z-index: 10;
+  margin-top: 4px;
+  min-width: 260px;
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--dc-surface, #fff);
+  border: 1px solid var(--dc-border, #e2e8f0);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  padding: 6px;
+}
+
+.dc-mcp-chart-switcher-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+
+.dc-mcp-chart-switcher-option {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 400;
+  border-radius: 4px;
+  border: 1px solid var(--dc-border, #e2e8f0);
+  background: var(--dc-surface, #fff);
+  color: var(--dc-text, #1e293b);
+  cursor: pointer;
+  text-align: left;
+}
+
+.dc-mcp-chart-switcher-option[data-selected="true"] {
+  font-weight: 600;
+  border-color: var(--dc-primary, #3b82f6);
+  background: var(--dc-surface-secondary, #f9fafb);
+  color: var(--dc-primary, #3b82f6);
+}
+
+.dc-mcp-chart-switcher-option:disabled {
+  color: var(--dc-text-muted, #94a3b8);
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.dc-mcp-chart-switcher-option-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.dc-mcp-chart-switcher-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Simple table styles for DataTable */
 .dc-mcp-table {
   width: 100%;

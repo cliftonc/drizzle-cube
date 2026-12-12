@@ -1276,6 +1276,58 @@ describe('MCP Transport Layer', () => {
       expect(scriptIdx).toBeLessThan(headCloseIdx)
     })
   })
+
+  describe('injectMcpAppConfig theme options', () => {
+    const html = '<!DOCTYPE html><html><head><style>.bundle{}</style></head><body></body></html>'
+    const colorPalette = { colors: ['#1677ff', '#fa8c16'], gradient: ['#e6f4ff', '#0958d9'] }
+
+    it('injects the theme and the color palette into the config script', () => {
+      expect(injectMcpAppConfig(html, { theme: 'light', colorPalette })).toBe(
+        '<!DOCTYPE html><html><head><style>.bundle{}</style>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"theme":"light","colorPalette":{"colors":["#1677ff","#fa8c16"],"gradient":["#e6f4ff","#0958d9"]}}</script>' +
+        '</head><body></body></html>'
+      )
+    })
+
+    it('injects the host stylesheet after the bundle styles and keeps it out of the config script', () => {
+      expect(injectMcpAppConfig(html, { stylesheet: '.dc-mcp-app-title { font-size: 16px; }' })).toBe(
+        '<!DOCTYPE html><html><head><style>.bundle{}</style>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {}</script>' +
+        '<style data-dc-mcp-app-stylesheet>.dc-mcp-app-title { font-size: 16px; }</style>' +
+        '</head><body></body></html>'
+      )
+    })
+
+    it('keeps the dollar signs of the host stylesheet as they are', () => {
+      expect(injectMcpAppConfig(html, { stylesheet: '.a::after { content: "$$ $& $` $\'" }' })).toBe(
+        '<!DOCTYPE html><html><head><style>.bundle{}</style>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {}</script>' +
+        '<style data-dc-mcp-app-stylesheet>.a::after { content: "$$ $& $` $\'" }</style>' +
+        '</head><body></body></html>'
+      )
+    })
+
+    it('escapes a closing style tag in the host stylesheet', () => {
+      expect(injectMcpAppConfig(html, { stylesheet: 'a{}</STYLE><script>alert(1)</script>' })).toBe(
+        '<!DOCTYPE html><html><head><style>.bundle{}</style>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {}</script>' +
+        '<style data-dc-mcp-app-stylesheet>a{}<\\/STYLE><script>alert(1)</script></style>' +
+        '</head><body></body></html>'
+      )
+    })
+
+    it('escapes every < in the config script so a palette color cannot open a comment', () => {
+      const colorPalette = { colors: ['<!--<script>'], gradient: ['#e6f4ff', '#0958d9'] }
+      const result = injectMcpAppConfig(html, { colorPalette, stylesheet: '.a{}' })
+      const configJson = result.split('__DRIZZLE_CUBE_MCP_APP_CONFIG__ = ')[1].split('</script>')[0]
+
+      expect(result).toBe(
+        '<!DOCTYPE html><html><head><style>.bundle{}</style>' +
+        '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"colorPalette":{"colors":["\\u003c!--\\u003cscript>"],"gradient":["#e6f4ff","#0958d9"]}}</script>' +
+        '<style data-dc-mcp-app-stylesheet>.a{}</style>' +
+        '</head><body></body></html>'
+      )
+      expect(JSON.parse(configJson)).toEqual({ colorPalette })
+    })
+  })
 })
-
-

@@ -18,6 +18,7 @@ function createChartMock(testId: string) {
         data-testid={testId}
         data-chart-config={JSON.stringify(props.chartConfig ?? null)}
         data-display-config={JSON.stringify(props.displayConfig ?? null)}
+        data-color-palette={JSON.stringify(props.colorPalette ?? null)}
       />
     )
   }
@@ -50,6 +51,7 @@ vi.mock('../../../src/mcp-app/McpChartSwitcher', () => ({
 vi.mock('../../../src/mcp-app/theme-bridge', () => ({
   applyHostContext: vi.fn(),
   applyFallbackTheme: vi.fn(),
+  applyFixedTheme: vi.fn(),
 }))
 
 vi.mock('../../../src/client/components/charts/BarChart', () => ({ default: createChartMock('bar-chart') }))
@@ -90,6 +92,7 @@ vi.mock('../../../src/client/components/charts/HeatMapChart', () => ({ default: 
 vi.mock('../../../src/client/components/charts/MarkdownChart', () => ({ default: createChartMock('markdown-chart') }))
 
 import { McpApp } from '../../../src/mcp-app/mcp-app'
+import { applyFallbackTheme, applyFixedTheme, applyHostContext } from '../../../src/mcp-app/theme-bridge'
 
 function readChartConfig(testId: string) {
   const element = screen.getByTestId(testId)
@@ -434,3 +437,117 @@ describe('McpApp chart switching', () => {
   })
 })
 
+describe('McpApp host theme options', () => {
+  const hostContext = { theme: 'dark', styles: { variables: { '--color-text-primary': '#fff' } } }
+  const barResult = {
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        data: [{ 'Docs.month': '2026-01', 'Docs.count': 3 }, { 'Docs.month': '2026-02', 'Docs.count': 1 }],
+        query: { measures: ['Docs.count'], dimensions: ['Docs.month'] },
+      })
+    }]
+  }
+
+  async function renderBarChart() {
+    const view = render(<McpApp />)
+    await act(async () => {
+      mockApp.ontoolinput?.({ arguments: { chart: { type: 'bar', title: 'Documents per month' } } })
+      mockApp.ontoolresult?.(barResult)
+    })
+    await screen.findByTestId('bar-chart')
+    return view
+  }
+
+  beforeEach(() => {
+    mockApp.ontoolinput = undefined
+    mockApp.ontoolresult = undefined
+    mockApp.onhostcontextchanged = undefined
+    vi.mocked(applyHostContext).mockClear()
+    vi.mocked(applyFallbackTheme).mockClear()
+    vi.mocked(applyFixedTheme).mockClear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    delete (window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__
+  })
+
+  it('applies the fallback theme and the host colors when the host sets no theme', async () => {
+    render(<McpApp />)
+    act(() => mockApp.onhostcontextchanged?.(hostContext))
+
+    expect(applyFallbackTheme).toHaveBeenCalledTimes(1)
+    expect(applyFixedTheme).not.toHaveBeenCalled()
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: true })
+  })
+
+  it('applies the fixed theme and ignores the host colors when the host sets the light theme', async () => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'light' }
+    render(<McpApp />)
+    act(() => mockApp.onhostcontextchanged?.(hostContext))
+
+    expect(applyFixedTheme).toHaveBeenCalledExactlyOnceWith('light')
+    expect(applyFallbackTheme).not.toHaveBeenCalled()
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
+  })
+
+  it('applies the fixed theme and ignores the host colors when the host sets the dark theme', async () => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'dark' }
+    render(<McpApp />)
+    act(() => mockApp.onhostcontextchanged?.(hostContext))
+
+    expect(applyFixedTheme).toHaveBeenCalledExactlyOnceWith('dark')
+    expect(applyFallbackTheme).not.toHaveBeenCalled()
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
+  })
+
+  it('applies the fallback theme and the host colors when the host sets an unknown theme', async () => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'auto' }
+    render(<McpApp />)
+    act(() => mockApp.onhostcontextchanged?.(hostContext))
+
+    expect(applyFallbackTheme).toHaveBeenCalledTimes(1)
+    expect(applyFixedTheme).not.toHaveBeenCalled()
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: true })
+  })
+
+  it('passes the host color palette to the chart', async () => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {
+      colorPalette: { colors: ['#1677ff', '#fa8c16'], gradient: ['#e6f4ff', '#0958d9'] }
+    }
+    await renderBarChart()
+
+    expect(JSON.parse(screen.getByTestId('bar-chart').getAttribute('data-color-palette') || 'null')).toEqual({
+      name: 'host',
+      label: 'Host',
+      colors: ['#1677ff', '#fa8c16'],
+      gradient: ['#e6f4ff', '#0958d9'],
+    })
+  })
+
+  it('passes no color palette to the chart when the host sets none', async () => {
+    await renderBarChart()
+
+    expect(screen.getByTestId('bar-chart').getAttribute('data-color-palette')).toBe('null')
+  })
+
+  it('renders the chart page parts with the dc-mcp-app class names', async () => {
+    const { container } = await renderBarChart()
+
+    expect(
+      Array.from(container.querySelectorAll('[class^="dc-mcp-app"]')).map(element => [
+        element.className,
+        element.className === 'dc-mcp-app' || element.className === 'dc-mcp-app-header' || element.className === 'dc-mcp-app-chart'
+          ? null
+          : element.textContent,
+      ])
+    ).toEqual([
+      ['dc-mcp-app', null],
+      ['dc-mcp-app-header', null],
+      ['dc-mcp-app-title', 'Documents per month'],
+      ['dc-mcp-app-chart', null],
+      ['dc-mcp-app-footer', '2 rows | 1 measure | 1 dimension'],
+    ])
+  })
+})
