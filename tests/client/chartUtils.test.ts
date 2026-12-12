@@ -181,6 +181,23 @@ describe('chartUtils', () => {
       expect(formatTimeValue('2024-03-15 14:30:00+00', 'minute')).toBe('2024-03-15 14:30')
     })
 
+    it.each([
+      ['2024-03-15 01:00:00+02:00', '2024-03-14 23:00'],
+      ['2024-03-15 01:00:00+02', '2024-03-14 23:00'],
+      ['2024-03-15T01:00:00+0200', '2024-03-14 23:00'],
+      ['2024-03-15T01:00:00+02:00', '2024-03-14 23:00'],
+      ['2024-03-14 20:00:00-05:00', '2024-03-15 01:00'],
+      ['2024-03-14T20:00:00.123456-05:00', '2024-03-15 01:00'],
+      ['2024-03-15 01:00:00+00:00', '2024-03-15 01:00'],
+      ['2024-03-15 01:00:00+05:30', '2024-03-14 19:30'],
+    ])('should move %s with an offset to UTC', (value, expected) => {
+      expect(formatTimeValue(value, 'minute')).toBe(expected)
+    })
+
+    it('should return a timestamp with an unknown zone as-is', () => {
+      expect(formatTimeValue('2024-03-15 01:00:00 UTC', 'minute')).toBe('2024-03-15 01:00:00 UTC')
+    })
+
     it('should return non-timestamp values as-is', () => {
       expect(formatTimeValue('hello')).toBe('hello')
       expect(formatTimeValue(123)).toBe('123')

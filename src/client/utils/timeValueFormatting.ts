@@ -17,27 +17,35 @@ export interface TimestampParts {
 }
 
 /**
- * Parse a timestamp string (ISO or PostgreSQL format) into UTC parts.
+ * A timestamp as the server sends it: ISO (`2025-04-01T00:00:00.000Z`) or
+ * PostgreSQL (`2023-02-01 00:00:00+00`). The zone is optional and can be `Z`
+ * or an offset written `+02`, `+0200` or `+02:00`.
+ */
+const TIMESTAMP_PATTERN = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}(?::?\d{2})?)?$/
+
+/**
+ * Write a timestamp zone as ISO does. A timestamp without a zone is in UTC.
+ */
+function isoZone(zone: string | undefined): string {
+  if (zone === undefined || zone === 'Z') return 'Z'
+  const offset = zone.replace(':', '')
+  return `${offset.slice(0, 3)}:${offset.slice(3) || '00'}`
+}
+
+/**
+ * Parse a timestamp string (ISO or PostgreSQL format) into UTC parts. An
+ * offset moves the time to UTC, so `2023-02-01 01:00:00+02:00` is
+ * `2023-01-31 23:00` UTC.
  * Returns null if the string isn't a recognizable timestamp or is invalid.
  */
 export function parseTimestampParts(str: string): TimestampParts | null {
-  // Handles formats like: "2025-04-01T00:00:00.000" or "2023-02-01 00:00:00+00"
-  if (!str.match(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/)) {
+  const match = TIMESTAMP_PATTERN.exec(str)
+  if (!match) {
     return null
   }
 
-  // Convert PostgreSQL format to ISO format if needed
-  let isoStr = str
-  if (str.includes(' ')) {
-    // Convert "2023-02-01 00:00:00+00" to "2023-02-01T00:00:00Z"
-    isoStr = str.replace(' ', 'T').replace('+00', 'Z').replace(/\+\d{2}:\d{2}$/, 'Z')
-  }
-  // Ensure the timestamp ends with 'Z' if not present
-  if (!isoStr.endsWith('Z') && !isoStr.includes('+')) {
-    isoStr = isoStr + 'Z'
-  }
-
-  const date = new Date(isoStr)
+  const [, day, time, zone] = match
+  const date = new Date(`${day}T${time}${isoZone(zone)}`)
 
   // Ensure we're working with valid date
   if (isNaN(date.getTime())) {

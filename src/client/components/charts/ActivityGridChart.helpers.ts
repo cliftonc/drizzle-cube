@@ -2,6 +2,7 @@
  * Co-located data/config helpers for ActivityGridChart (no D3 side effects).
  */
 import { formatTimeValue } from '../../utils/chartUtils.js'
+import { parseTimestampParts } from '../../utils/timeValueFormatting.js'
 import type { CubeQuery } from '../../types.js'
 
 export interface GridCell {
@@ -142,9 +143,14 @@ export function getQueryGranularity(
   return 'day'
 }
 
-/** Parse a raw cell date value (string variants or number) to a Date. */
+/**
+ * Parse a raw cell date value (string variants or number) to a Date. A
+ * timestamp parses as formatTimeValue does, so the cell and its label agree.
+ */
 function parseCellDate(dateValue: unknown): Date {
   if (typeof dateValue === 'string') {
+    const parts = parseTimestampParts(dateValue)
+    if (parts) return parts.date
     let isoStr = dateValue
     if (dateValue.includes(' ')) {
       isoStr = dateValue.replace(' ', 'T').replace('+00', 'Z').replace(/\+\d{2}:\d{2}$/, 'Z')
