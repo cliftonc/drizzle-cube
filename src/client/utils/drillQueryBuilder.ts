@@ -16,6 +16,14 @@ import type {
   DrillResult,
   ChartDataPointClickEvent
 } from '../types/drill.js'
+import { getDimensionCategories } from './dimensionCategories.js'
+
+function drillFilterValue(value: unknown, member: string, metadata: CubeMeta): string | number {
+  if (typeof value === 'number' && Number.isFinite(value) && getDimensionCategories(metadata, member)?.unmappedValueDisplay) {
+    return value
+  }
+  return String(value)
+}
 
 /**
  * Generate a simple unique ID (no external dependency)
@@ -426,7 +434,7 @@ function buildDrillDownQuery(
       const newFilter: Filter = {
         member: currentDim,
         operator: 'equals',
-        values: [String(xValue)]
+        values: [drillFilterValue(xValue, currentDim, metadata)]
       }
       filters.push(newFilter)
       newQuery.filters = [...(query.filters || []), newFilter]
@@ -612,7 +620,7 @@ function buildDetailsQuery(
           },
           { member: xAxisDimension, operator: 'beforeDate', values: [bucketRange[1]] }
         ]
-      : [{ member: xAxisDimension, operator: 'equals', values: [String(xValue)] }]
+      : [{ member: xAxisDimension, operator: 'equals', values: [drillFilterValue(xValue, xAxisDimension, metadata)] }]
     newQuery.filters = [...(newQuery.filters || []), ...xFilters]
   }
 

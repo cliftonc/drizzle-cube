@@ -13,6 +13,7 @@ interface BarSeriesProps {
   stackId: string | undefined
   chartData: Record<string, any>[]
   enhancedChartData: Record<string, any>[]
+  categories?: readonly { value: unknown; color?: string }[]
   colorPalette?: ColorPalette
   hoveredLegend: string | null
   usePositiveNegativeColoring: boolean
@@ -30,10 +31,7 @@ function hoverOpacity(hoveredLegend: string | null, seriesKey: string): number {
 /**
  * Single `<Bar>` for a series key.
  *
- * Encapsulates the per-bar colouring modes (positive/negative, colour-by-category)
- * and the drill click handler that were previously inlined in BarChart's render.
- * Returned as a fragment-bearing component so it can be used directly inside the
- * Recharts `<ComposedChart>` children list. Behaviour is identical to the original.
+ * Renders per-bar colors and keeps category drill clicks tied to stored values.
  */
 export function BarSeries({
   seriesKey,
@@ -43,6 +41,7 @@ export function BarSeries({
   stackId,
   chartData,
   enhancedChartData,
+  categories,
   colorPalette,
   hoveredLegend,
   usePositiveNegativeColoring,
@@ -54,13 +53,17 @@ export function BarSeries({
     ? POSITIVE_COLOR
     : (colorPalette?.colors && colorPalette.colors[index % colorPalette.colors.length]) ||
       CHART_COLORS[index % CHART_COLORS.length]
+  const colors = colorPalette?.colors || CHART_COLORS
+  const perBarFill = usePositiveNegativeColoring || useColorByCategory || categories?.some(category => category.color)
 
   const handleClick = (barData: any, dataIndex: number, event: React.MouseEvent) => {
     if (onDataPointClick && drillEnabled && barData) {
+      const category = categories?.[dataIndex]
+      if (category && (category.value == null || category.value === '')) return
       onDataPointClick({
         dataPoint: enhancedChartData[dataIndex] || barData,
         clickedField: originalField || seriesKey,
-        xValue: barData.name,
+        xValue: category ? category.value : barData.name,
         position: { x: event.clientX, y: event.clientY },
         nativeEvent: event
       })
@@ -80,29 +83,20 @@ export function BarSeries({
       cursor={drillEnabled ? 'pointer' : undefined}
       onClick={handleClick}
     >
-      {usePositiveNegativeColoring &&
-        chartData.map((entry, entryIndex) => {
-          const value = entry[seriesKey]
-          const fillColor = typeof value === 'number' && value < 0 ? NEGATIVE_COLOR : POSITIVE_COLOR
-          return (
-            <Cell
-              key={`cell-${entryIndex}`}
-              fill={fillColor}
-              fillOpacity={hoverOpacity(hoveredLegend, seriesKey)}
-            />
-          )
-        })}
-      {useColorByCategory &&
-        chartData.map((_entry, entryIndex) => {
-          const colors = colorPalette?.colors || CHART_COLORS
-          return (
-            <Cell
-              key={`cat-${entryIndex}`}
-              fill={colors[entryIndex % colors.length]}
-              fillOpacity={hoverOpacity(hoveredLegend, seriesKey)}
-            />
-          )
-        })}
+      {perBarFill && chartData.map((entry, entryIndex) => {
+        const value = entry[seriesKey]
+        const automaticFill = useColorByCategory ? colors[entryIndex % colors.length] : baseFill
+        const fill = usePositiveNegativeColoring && typeof value === 'number' && value < 0
+          ? NEGATIVE_COLOR
+          : automaticFill
+        return (
+          <Cell
+            key={`cell-${entryIndex}`}
+            fill={categories?.[entryIndex]?.color ?? fill}
+            fillOpacity={hoverOpacity(hoveredLegend, seriesKey)}
+          />
+        )
+      })}
     </Bar>
   )
 }

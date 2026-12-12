@@ -7,7 +7,7 @@
 
 import type { ColumnFormatConfig, ColumnFormatKind } from '../types.js'
 import { formatAxisValue, formatTimeValue } from './chartUtils.js'
-import { getCategory, type CategoryEntries } from './dimensionCategories.js'
+import { getCategory, type CategoryPresentation } from './dimensionCategories.js'
 
 /** Fallback when an author has not sized a column. */
 export const DEFAULT_COLUMN_WIDTH = 160
@@ -133,7 +133,7 @@ export function renderCellValue(
   value: unknown,
   format: ColumnFormatConfig | undefined,
   paletteColors?: readonly string[],
-  categories?: CategoryEntries
+  categories?: CategoryPresentation
 ): RenderedCell {
   if (format?.kind === 'badge') return renderBadge(value, format, paletteColors, categories)
   if (isEmpty(value)) return EMPTY
@@ -173,7 +173,7 @@ function renderBadge(
   value: unknown,
   format: ColumnFormatConfig | undefined,
   paletteColors?: readonly string[],
-  categories?: CategoryEntries
+  categories?: CategoryPresentation
 ): RenderedCell {
   const category = getCategory(categories, value, paletteColors)
   if (isEmpty(value) && !category) return EMPTY
@@ -181,7 +181,7 @@ function renderBadge(
   const entries = format?.badgeColors
   const colorIndex = Array.isArray(entries)
     ? entries.find(entry =>
-      entry?.value === text &&
+      (entry?.value === text || (categories?.unmappedValueDisplay !== undefined && entry?.value === String(value))) &&
       typeof entry.colorIndex === 'number' &&
       (paletteColors === undefined || paletteColors[entry.colorIndex])
     )?.colorIndex

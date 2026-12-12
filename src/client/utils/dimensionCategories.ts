@@ -1,66 +1,104 @@
 import type { CubeMetaCube } from '../types.js'
 import { isDiscardedFilterValue } from '../../shared/filter-values.js'
 
-export type CategoryEntries = Readonly<Record<string, unknown>>
+export interface CategoryPresentation {
+  categories?: Readonly<Record<string, unknown>>
+  unmappedValueDisplay?: unknown
+}
+
+type CategoryId = string | number | bigint
+
+function hasCategoryPresentation(meta: unknown): meta is CategoryPresentation {
+  return isRecord(meta) && (
+    isRecord(meta.categories) || (meta.categories === undefined && isRecord(meta.unmappedValueDisplay))
+  )
+}
 
 export function getDimensionCategories(
   meta: { cubes: Array<Pick<CubeMetaCube, 'name' | 'dimensions'>> } | null | undefined,
   member: string,
   dimensionAnnotations?: unknown
-): CategoryEntries | undefined {
+): CategoryPresentation | undefined {
   const cube = meta?.cubes.find(cube => member.startsWith(`${cube.name}.`))
   const dimension = cube?.dimensions.find(dimension => dimension.name === member && dimension.type === 'string')
-  if (isRecord(dimension?.meta?.categories)) return dimension.meta.categories
+  if (hasCategoryPresentation(dimension?.meta)) return dimension.meta
 
   if (!isRecord(dimensionAnnotations) || !Object.hasOwn(dimensionAnnotations, member)) return
   const annotation = dimensionAnnotations[member]
-  if (!isRecord(annotation) || annotation.type !== 'string' || !isRecord(annotation.meta)) return
-  if (isRecord(annotation.meta.categories)) return annotation.meta.categories
+  if (isRecord(annotation) && annotation.type === 'string' && hasCategoryPresentation(annotation.meta)) {
+    return annotation.meta
+  }
 }
 
-/** Distinguish filter values that share a label while selections keep their stored IDs. */
-export function createCategoryLabeler(categories: CategoryEntries | undefined, values: readonly unknown[]) {
-  if (!categories) return String
+/** Distinguish values with shared labels without changing their stored IDs. */
+export function createCategoryLabeler(presentation: CategoryPresentation | undefined, values: readonly unknown[]) {
+  if (!presentation) return String
 
-  const labelsById = new Map<string, string>()
+  const valuesById = new Map<string, Set<CategoryId> | undefined>()
+  for (const id of Object.keys(presentation.categories ?? {})) valuesById.set(id, undefined)
+  for (const value of values) {
+    if (!isCategoryId(value)) continue
+    const id = String(value)
+    const group = valuesById.get(id) ?? new Set<CategoryId>()
+    group.add(presentation.unmappedValueDisplay ? value : id)
+    valuesById.set(id, group)
+  }
+
+  const options = new Map<CategoryId, { label: string; includesId: boolean }>()
   const labelCounts = new Map<string, number>()
-  for (const value of [...Object.keys(categories), ...values]) {
-    const id = getCategoryKey(value)
-    if (id === undefined || isDiscardedFilterValue(id) || labelsById.has(id)) continue
-    const label = normalizeCategoryLabel(getCategory(categories, id)?.label ?? id)
-    labelsById.set(id, label)
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
+  for (const [id, group] of valuesById) {
+    if (isDiscardedFilterValue(id)) continue
+    const category = findCategoryEntry(presentation, id)
+    const label = getCategoryLabel(category?.entry)
+    const hasTypedCollision = group !== undefined && group.size > 1
+    for (const value of group ?? [id]) {
+      if (category?.usesDefault || hasTypedCollision) {
+        let displayId = id
+        if (hasTypedCollision && typeof value === 'string') displayId = JSON.stringify(value)
+        if (hasTypedCollision && typeof value === 'bigint') displayId = `${value}n`
+        const text = label === undefined ? displayId : `${normalizeCategoryLabel(label)} (${displayId})`
+        options.set(value, { label: text, includesId: true })
+      } else {
+        const display = normalizeCategoryLabel(label ?? id)
+        options.set(value, { label: display, includesId: false })
+        labelCounts.set(display, (labelCounts.get(display) ?? 0) + 1)
+      }
+    }
   }
 
   // Reserve the original labels so a disambiguated option cannot shadow another option.
-  const usedLabels = new Set(labelCounts.keys())
-  for (const [id, label] of labelsById) {
-    if (labelCounts.get(label) === 1) continue
-    const baseLabel = normalizeCategoryLabel(`${label} (${id})`)
+  for (const [value, option] of options) {
+    const { label, includesId } = option
+    if (!includesId && labelCounts.get(label) === 1) continue
+    const baseLabel = includesId ? label : normalizeCategoryLabel(`${label} (${value})`)
     let optionLabel = baseLabel
-    for (let suffix = 2; usedLabels.has(optionLabel); suffix++) {
+    for (let suffix = 2; labelCounts.has(normalizeCategoryLabel(optionLabel)); suffix++) {
       optionLabel = `${baseLabel} [${suffix}]`
     }
-    labelsById.set(id, optionLabel)
-    usedLabels.add(optionLabel)
+    option.label = optionLabel
+    labelCounts.set(normalizeCategoryLabel(optionLabel), 1)
   }
 
   return (value: unknown) => {
-    const id = getCategoryKey(value)
-    return id === undefined ? String(value) : labelsById.get(id) ?? getCategory(categories, id)?.label ?? id
+    if (!isCategoryId(value)) return String(value)
+    const id = String(value)
+    return options.get(value)?.label ?? options.get(id)?.label ??
+      getCategoryLabel(findCategoryEntry(presentation, id)?.entry) ?? id
   }
 }
 
 export function getCategory(
-  categories: CategoryEntries | undefined,
+  presentation: CategoryPresentation | undefined,
   value: unknown,
-  paletteColors?: readonly string[]
+  paletteColors?: readonly string[],
+  formatUnmappedLabel?: (value: CategoryId) => string
 ) {
-  const id = getCategoryKey(value)
-  if (!categories || id === undefined || !Object.hasOwn(categories, id)) return
+  if (!presentation || !isCategoryId(value)) return
+  const id = String(value)
+  const category = findCategoryEntry(presentation, id)
+  if (!category) return
 
-  const entry = categories[id]
-  if (!isRecord(entry)) return
+  const { entry, usesDefault } = category
   let color = entry.color
   if (isRecord(color)) {
     const { paletteIndex, fallback } = color
@@ -70,14 +108,26 @@ export function getCategory(
     color = isHexColor(swatch) ? swatch : fallback
   }
 
+  const label = getCategoryLabel(entry)
   return {
-    label: typeof entry.label === 'string' ? entry.label : undefined,
+    label: usesDefault ? formatUnmappedLabel?.(value) ?? label ?? id : label,
     color: isHexColor(color) ? color : undefined
   }
 }
 
-function getCategoryKey(value: unknown): string | undefined {
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') return String(value)
+function findCategoryEntry({ categories, unmappedValueDisplay }: CategoryPresentation, id: string) {
+  const mapped = categories !== undefined && Object.hasOwn(categories, id)
+  if (!mapped && id === '') return
+  const entry = mapped ? categories[id] : unmappedValueDisplay
+  if (isRecord(entry)) return { entry, usesDefault: !mapped }
+}
+
+export function getCategoryLabel(entry: unknown): string | undefined {
+  if (isRecord(entry) && typeof entry.label === 'string') return entry.label
+}
+
+function isCategoryId(value: unknown): value is CategoryId {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint'
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

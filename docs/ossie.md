@@ -57,7 +57,7 @@ const { model, warnings } = exportOssieModel(allCubes, { name: 'sales', engine: 
 | tenant filter `eq(table.col, ctx.securityContext.key)` | `nonportable_extensions[DRIZZLE_CUBE].security = { column, contextProperty, datatype }`. Import uses it to regenerate the filter. |
 | dimension | field. A single column becomes `sql: column`. A computed expression goes in `sql` and is also kept as an engine-dialect copy (`POSTGRES`, `MYSQL`, ...). |
 | dimension datatype | `datatype`, read from the Drizzle column class (integer → `Integer`, numeric → `Decimal`, timestamptz → `DateTimeTz`, ...). |
-| string dimension `categories` | The field's `DRIZZLE_CUBE` extension stores category labels and colors keyed by stored value. Import restores `Dimension.categories`. |
+| string dimension `categories` and `unmappedValueDisplay` | The field's `DRIZZLE_CUBE` extension stores both under their cube property names. An exact `categories` entry with a valid label or color takes precedence in full. Other nonempty values use `unmappedValueDisplay` when configured. |
 | `type: 'time'` | `dimension.is_time: true` |
 | `primaryKey: true` | `primary_key` (composite keys included) |
 | `title`, `description`, `synonyms` | `display_name`, `description`, `ai_context.synonyms` |

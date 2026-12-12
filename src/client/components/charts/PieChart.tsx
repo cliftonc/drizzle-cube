@@ -7,7 +7,7 @@ import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStat
 import { resolveChartAxisFields } from './chartAxisResolution.js'
 import { CHART_COLORS } from '../../utils/chartConstants.js'
 import { transformChartDataWithSeries, formatTimeValue, getFieldGranularity, formatAxisValue } from '../../utils/chartUtils.js'
-import { getDimensionCategories, getCategory, isHexColor, type CategoryEntries } from '../../utils/dimensionCategories.js'
+import { createCategoryLabeler, getDimensionCategories, getCategory, isHexColor, type CategoryPresentation } from '../../utils/dimensionCategories.js'
 import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
 import type { ChartProps, CubeQuery } from '../../types.js'
@@ -34,7 +34,7 @@ function buildPieData(
   queryObject: CubeQuery | undefined,
   getFieldLabel: (field: string) => string,
   { categories, paletteColors, unknownLabel }: {
-    categories?: CategoryEntries
+    categories?: CategoryPresentation
     paletteColors: readonly string[]
     unknownLabel: string
   }
@@ -65,6 +65,9 @@ function buildPieData(
   } else {
     // Standard measure-based pie chart
     const granularity = getFieldGranularity(queryObject, xField)
+    const formatUnmappedLabel = categories?.unmappedValueDisplay
+      ? createCategoryLabeler(categories, data.map(row => row[xField]))
+      : undefined
     pieData = data.map(item => {
       const rawValue: unknown = item[xField]
       const categoryValue = categories && (
@@ -79,7 +82,7 @@ function buildPieData(
       } else if (categoryValue === undefined && (label === 'true' || label === 'false')) {
         label = label === 'true' ? 'Active' : 'Inactive'
       }
-      const category = getCategory(categories, rawValue, paletteColors)
+      const category = getCategory(categories, rawValue, paletteColors, formatUnmappedLabel)
       let legendKey = label
       if (typeof rawValue === 'string' || rawValue === null) {
         legendKey = JSON.stringify(rawValue)

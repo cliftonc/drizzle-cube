@@ -565,6 +565,8 @@ export type FilterOperator =
   | 'regex' | 'notRegex'
 
 export interface SimpleFilter {
+  /** Compare the text of a stored ID when looking up category display labels. */
+  compareAs?: 'categoryKey'
   member: string
   operator: FilterOperator
   values: any[]
