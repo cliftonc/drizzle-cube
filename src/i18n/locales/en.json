@@ -1750,6 +1750,8 @@
   "chart.option.showPercentages.description": "Show each segment's share as a percentage beneath the bar",
   "chart.option.sortSegments.label": "Sort segments",
   "chart.option.sortSegments.description": "Order segments largest first rather than keeping the query order",
+  "chart.option.sortSeries.label": "Largest series first",
+  "chart.option.sortSeries.description": "Order series by their total, largest first, in the legend and the palette, rather than keeping the query order",
   "chart.option.proportionBarLabels.description": "Show the category name above each segment's share",
   "chart.option.proportionBarDecimals.description": "Number of decimal places shown on each percentage",
   "chart.runtime.noDataHint.proportionBar": "No data points to break down",

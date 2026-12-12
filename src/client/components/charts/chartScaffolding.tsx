@@ -354,26 +354,30 @@ export function makeCartesianTooltipFormatter({
 }
 
 /**
- * Render the hover-aware bottom legend shared by the Cartesian charts.
- * Returns null when the legend is hidden. `iconType` / `paddingTop` differ
- * per chart (rect+10 for area, rect+25 for bar, line+25 for line).
+ * Render the hover-aware bottom legend shared by the Cartesian charts and the
+ * radar chart. Returns null when the legend is hidden. `iconType` / `paddingTop`
+ * differ per chart (rect+10 for area and radar, rect+25 for bar, line+25 for line).
  */
 export function renderHoverLegend({
   show,
   iconType,
   paddingTop,
   onHover,
-  onLeave
+  onLeave,
+  keepSeriesOrder = false
 }: {
   show: boolean
   iconType: 'rect' | 'line' | 'circle'
   paddingTop: number
   onHover: (dataKey: string) => void
   onLeave: () => void
+  /** List items in series order rather than recharts' default A–Z order */
+  keepSeriesOrder?: boolean
 }) {
   if (!show) return null
   return (
     <Legend
+      {...(keepSeriesOrder ? { itemSorter: null } : {})}
       wrapperStyle={{ fontSize: '12px', paddingTop: `${paddingTop}px` }}
       iconType={iconType}
       iconSize={8}

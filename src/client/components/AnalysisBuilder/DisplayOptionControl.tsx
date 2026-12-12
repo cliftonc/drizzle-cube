@@ -21,6 +21,7 @@ import type {
 import type { DisplayOptionConfig } from '../../charts/chartConfigs.js'
 import { AxisFormatControls } from '../charts/AxisFormatControls.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import StringArrayInput from './StringArrayInput.js'
 import { parseThresholds } from '../charts/gaugeChartHelpers.js'
 import ColumnFormatsEditor from './ColumnFormatsEditor.js'
@@ -485,10 +486,14 @@ export default function DisplayOptionControl({
   onDisplayConfigChange,
 }: DisplayOptionControlProps) {
   const { t } = useTranslation()
+  const sortSeries = useSortSeries(displayConfig)
   const setValue: SetValue = (value) =>
     onDisplayConfigChange({ ...displayConfig, [option.key]: value })
+  // An unset sortSeries shows the host default (features.sortSeries); only a
+  // click saves a value into the chart config.
+  const shownConfig = option.key === 'sortSeries' ? { ...displayConfig, sortSeries } : displayConfig
 
   const Renderer = OPTION_RENDERERS[option.type]
   if (!Renderer) return null
-  return <Renderer option={option} displayConfig={displayConfig} colorPalette={colorPalette} chartConfig={chartConfig} setValue={setValue} t={t} />
+  return <Renderer option={option} displayConfig={shownConfig} colorPalette={colorPalette} chartConfig={chartConfig} setValue={setValue} t={t} />
 }

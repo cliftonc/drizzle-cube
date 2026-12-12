@@ -6,6 +6,7 @@ import ChartTooltip from './ChartTooltip.js'
 import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStates.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import {
   buildTreemapData,
   buildTreemapLegend,
@@ -29,6 +30,7 @@ const TreeMapChart = React.memo(function TreeMapChart({
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
+  const sortSeries = useSortSeries(displayConfig)
 
   try {
     const safeDisplayConfig = {
@@ -42,7 +44,7 @@ const TreeMapChart = React.memo(function TreeMapChart({
     }
 
     // Build treemap rows (config or auto-detect) — null means no usable size field
-    const built = buildTreemapData(data, chartConfig, queryObject, colorPalette)
+    const built = buildTreemapData(data, chartConfig, queryObject, colorPalette, sortSeries)
     if (!built) {
       return <ChartConfigError height={height} hint={t('chart.runtime.configErrorHint.treemapNumeric')} />
     }
