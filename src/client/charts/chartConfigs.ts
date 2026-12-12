@@ -1,4 +1,5 @@
-import type { ChartAxisConfig, ChartDisplayConfig, ChartType } from '../types.js'
+import type { ComponentType, ReactNode } from 'react'
+import type { ChartAxisConfig, ChartDisplayConfig, ChartType, CubeMeta, CubeQuery } from '../types.js'
 import type { AxisBuilderContext } from '../shared/chartConfigBuilders.js'
 
 /**
@@ -121,6 +122,32 @@ export interface DisplayOptionConfig {
     chartConfig?: ChartAxisConfig
     displayConfig: ChartDisplayConfig
   }) => string[]
+
+  /**
+   * A component that renders in place of the standard control of this
+   * option. It can wrap the standard control, for example to show it only
+   * for one choice of a select, and it can change several display options in
+   * one update. Omit it to render the standard control.
+   */
+  editor?: ComponentType<DisplayOptionEditorProps>
+}
+
+/**
+ * What the `editor` of a display option receives.
+ */
+export interface DisplayOptionEditorProps {
+  /** The chart's axis config, when the panel has one. */
+  chartConfig?: ChartAxisConfig
+  /** The current display config of the chart. */
+  displayConfig: ChartDisplayConfig
+  /** Saves a new display config. */
+  onDisplayConfigChange: (config: ChartDisplayConfig) => void
+  /**
+   * Renders the standard control of the option. The control sends the
+   * display config with its new value to `onChange`, in place of
+   * `onDisplayConfigChange`.
+   */
+  renderInput: (onChange: (config: ChartDisplayConfig) => void) => ReactNode
 }
 
 /**
@@ -166,16 +193,26 @@ export interface ChartAvailabilityContext {
    */
   timeDimensionCount: number
   /**
-   * The chart type of the card. Set only for the chart picker, so a chart can
-   * refuse a switch from a chart whose config it cannot take over. The same
-   * chart reaches `buildChartConfig` as `previousChartType`.
+   * The chart type of the card, so a chart can refuse a switch from a chart
+   * whose config it cannot take over. The same chart reaches
+   * `buildChartConfig` as `previousChartType`. The analysis builder sets it in
+   * every check: the chart picker and the auto-switch. When it is the chart's
+   * own type, the check asks whether the card can keep the chart, and
+   * unavailable lets the auto-switch move the card to another chart. The
+   * auto-switch waits for the metadata before it checks a custom chart.
    */
   chartType?: ChartType
-  /**
-   * The chart config of the card. Set only for the chart picker, with
-   * `chartType`.
-   */
+  /** The chart config of the card. Set with `chartType`. */
   chartConfig?: ChartAxisConfig
+  /** The display config of the card. Set with `chartType`. */
+  displayConfig?: ChartDisplayConfig
+  /**
+   * True while the cube metadata loads, false once it has loaded. Set with
+   * `chartType`, and `undefined` only when a caller checks availability
+   * without the card. A chart that needs the metadata to take over the card
+   * can return unavailable while this is true.
+   */
+  metadataPending?: boolean
 }
 
 /**
@@ -301,6 +338,50 @@ export interface ChartTypeConfig {
    * unassigned.
    */
   addedFieldsDropZone?: string
+
+  /**
+   * Runs when the analysis builder switches the card to this chart type from
+   * another chart type, for example when the user picks it in the chart
+   * picker. It returns the display config for the first preview and the
+   * save. Return `undefined` to cancel the switch, for example while the cube
+   * metadata loads: the card keeps its chart, and the user can pick the chart
+   * again. Loading a saved card does not run it. Omit it to keep the display
+   * config as it is.
+   */
+  onChartTypeSelected?: (context: ChartTypeSelectedContext) => ChartDisplayConfig | undefined
+
+  /**
+   * Runs when the analysis builder switches the card from this chart type to
+   * another chart type, before the `onChartTypeSelected` of the next chart.
+   * It returns the display config that the next chart receives, for example
+   * to keep a setting that this chart applied without a saved value. Omit it
+   * to keep the display config as it is.
+   */
+  onChartTypeDeselected?: (displayConfig: ChartDisplayConfig, nextChartType: ChartType) => ChartDisplayConfig
+}
+
+/**
+ * What a chart's `onChartTypeSelected` receives.
+ */
+export interface ChartTypeSelectedContext {
+  /** The chart type the card leaves. */
+  previousChartType: ChartType
+  /**
+   * The chart config of the new chart type: the axes from the auto-switch or
+   * the AI response, or else the result of `buildChartConfig`.
+   */
+  chartConfig: ChartAxisConfig
+  /**
+   * The display config of the card, after the `onChartTypeDeselected` of the
+   * chart type the card leaves.
+   */
+  displayConfig: ChartDisplayConfig
+  /** The query of the card. */
+  query: CubeQuery
+  /** The cube metadata, or `null` when it has not loaded. */
+  metadata: CubeMeta | null
+  /** True while the cube metadata loads. */
+  metadataPending: boolean
 }
 
 /**

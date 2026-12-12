@@ -286,7 +286,12 @@ export interface UseAnalysisBuilderResult {
     setRetentionPeriods: (periods: number) => void
     setRetentionType: (type: import('../types/retention.js').RetentionType) => void
     setRetentionDisplayConfig: (config: ChartDisplayConfig) => void
-    setChartType: (type: ChartType) => void
+    /**
+     * Switches the chart type and returns false when the next chart's
+     * `onChartTypeSelected` cancels the switch. Pass the axes of the new chart
+     * when you have them; otherwise they are built for the new chart type.
+     */
+    setChartType: (type: ChartType, chartConfig?: ChartAxisConfig) => boolean
     setChartConfig: (config: ChartAxisConfig) => void
     setDisplayConfig: (config: ChartDisplayConfig) => void
     setLocalPaletteName: (name: string) => void

@@ -5,7 +5,8 @@
  * color, paletteColor, axisFormat, stringArray, buttonGroup, thresholdBands) for the
  * AnalysisDisplayConfigPanel. Each option type has its own small presentational
  * component so the dispatcher stays flat. Behaviour is identical to the previous
- * inline rendering.
+ * inline rendering. An option with an `editor` renders the editor in place of
+ * the standard control, and the editor can render the standard control.
  */
 
 import type { ReactElement } from 'react'
@@ -485,10 +486,26 @@ export default function DisplayOptionControl({
   onDisplayConfigChange,
 }: DisplayOptionControlProps) {
   const { t } = useTranslation()
-  const setValue: SetValue = (value) =>
-    onDisplayConfigChange({ ...displayConfig, [option.key]: value })
-
   const Renderer = OPTION_RENDERERS[option.type]
-  if (!Renderer) return null
-  return <Renderer option={option} displayConfig={displayConfig} colorPalette={colorPalette} chartConfig={chartConfig} setValue={setValue} t={t} />
+
+  // The standard control of the option. It sends the display config with its
+  // new value to `onChange`, so an editor can handle the change itself.
+  const renderInput = (onChange: (config: ChartDisplayConfig) => void) => {
+    if (!Renderer) return null
+    const setValue: SetValue = (value) => onChange({ ...displayConfig, [option.key]: value })
+    return <Renderer option={option} displayConfig={displayConfig} colorPalette={colorPalette} chartConfig={chartConfig} setValue={setValue} t={t} />
+  }
+
+  const Editor = option.editor
+  if (Editor) {
+    return (
+      <Editor
+        chartConfig={chartConfig}
+        displayConfig={displayConfig}
+        onDisplayConfigChange={onDisplayConfigChange}
+        renderInput={renderInput}
+      />
+    )
+  }
+  return renderInput(onDisplayConfigChange)
 }
