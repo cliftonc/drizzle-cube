@@ -31,6 +31,8 @@ import { FilterCacheManager } from './filter-cache.js'
 import { DrizzleSqlBuilder } from './physical-plan/drizzle-sql-builder.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { listExistenceJoins } from './logical-plan/existence-joins.js'
+import { mixedAggregateFallbackDiagnostic } from './logical-plan/related-aggregates.js'
+import { refusal } from './validation-diagnostic.js'
 import { CTEBuilder } from './builders/cte-builder.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { buildAnnotations, withDimensionCategoryAnnotations } from './execution/annotation-builder.js'
@@ -109,7 +111,7 @@ export class QueryExecutor {
     this.funnelQueryBuilder = new FunnelQueryBuilder(this.databaseAdapter)
     this.flowQueryBuilder = new FlowQueryBuilder(this.databaseAdapter)
     this.retentionQueryBuilder = new RetentionQueryBuilder(this.databaseAdapter)
-    this.logicalPlanBuilder = new LogicalPlanBuilder(queryPlanner)
+    this.logicalPlanBuilder = new LogicalPlanBuilder(queryPlanner, this.databaseAdapter.getEngineType())
     this.planOptimiser = planOptimiser ?? new IdentityOptimiser()
     this.rlsSetup = rlsSetup
     this.modeRouter = new ModeRouter({
@@ -671,10 +673,15 @@ export class QueryExecutor {
     const optimised = this.planOptimiser.optimise(planning.plan, {
       engineType: this.getOptimiserEngineType()
     }) as QueryNode
+    const optimisedPlan = optimised === planning.plan ? optimised : this.logicalPlanBuilder.rebindAggregateSource(
+      planning.plan, optimised, this.drizzlePlanBuilder.toSemanticQuery(optimised), cubes, context
+    )
+    const mixedAggregateFallback = mixedAggregateFallbackDiagnostic(optimisedPlan, cubes, context, this.databaseAdapter.getEngineType())
+    if (mixedAggregateFallback) throw refusal(mixedAggregateFallback)
     return {
       logicalPlan: planning.plan,
       analysis: planning.analysis,
-      optimisedPlan: optimised
+      optimisedPlan
     }
   }
 

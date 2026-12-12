@@ -266,9 +266,9 @@ describe(`Keys Deduplication (${dbType})`, () => {
   })
 
   // -----------------------------------------------------------------------
-  // E. Fallback detection for unsupported types
+  // E. Distinct counts on the row-level join
   // -----------------------------------------------------------------------
-  it('falls back to ctePreAggregateFallback for countDistinct multiplied measures', async () => {
+  it('counts distinct departments per team without pre-aggregating them', async () => {
     const query = {
       measures: ['Departments.count'],
       dimensions: ['Teams.name'],
@@ -276,9 +276,19 @@ describe(`Keys Deduplication (${dbType})`, () => {
     }
 
     const analysis = semanticLayer.analyzeQuery(query, testSecurityContexts.org1)
-    // countDistinct is deduplicationSafe, so it should be 'simple' strategy
-    // (it passes through without needing keys dedup or CTE fallback)
     expect(analysis.querySummary.measureStrategy).not.toBe('keysDeduplication')
+    expect(analysis.querySummary.cteCount).toBe(0)
+    const { data } = await semanticLayer.execute(query, testSecurityContexts.org1)
+    expect(Object.fromEntries(data.map((row: Record<string, unknown>) =>
+      [row['Teams.name'], row['Departments.count']]
+    ))).toEqual({
+      'Frontend Team': 2,
+      'Backend Team': 2,
+      'DevOps Team': 2,
+      'Data Team': 1,
+      'Mobile Team': 2,
+      'Security Team': 1
+    })
   })
 
   // -----------------------------------------------------------------------

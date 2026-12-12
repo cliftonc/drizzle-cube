@@ -1,8 +1,12 @@
 import {
   and,
   eq,
+  is,
+  max,
   sql,
-  SQL
+  SQL,
+  Table,
+  type Column
 } from 'drizzle-orm'
 
 import type {
@@ -12,6 +16,8 @@ import type {
   SemanticQuery
 } from '../../types/index.js'
 import { resolveSqlExpression, resolveCubeBase, resolveJunctionSecurity } from '../../cube-utils.js'
+import { recordAverageArgument } from '../../logical-plan/related-aggregates.js'
+import { isRecordKey } from '../../logical-plan/table-primary-key.js'
 import { applyJoinByType, getCubesFromPlan } from './shared.js'
 import { buildJoinedCubeSecurityWhere, cubeJoinRelation, filteredRelation } from './joins-processor.js'
 import type { PhysicalBuildDependencies } from './shared.js'
@@ -41,7 +47,7 @@ export function buildKeysDeduplicationQuery(
   deps: PhysicalBuildDependencies
 ): any | null {
   const dedup = queryPlan.keysDeduplication
-  if (!dedup?.multipliedCubeName || !query.measures?.length) {
+  if (!dedup?.multipliedCubeName || dedup.joinBack || !query.measures?.length) {
     return null
   }
 
@@ -92,16 +98,17 @@ export function buildKeysDeduplicationQuery(
     selectionState.keyGroupBy
   )
 
-  const aggCte = buildAggCte(
+  const aggregate = buildAggCte(
     query,
     context,
     deps,
     multipliedCube,
     pkDimensions,
     selectionState.multipliedMeasures,
+    regularMeasureNames.length > 0,
     aggAlias
   )
-  if (!aggCte) {
+  if (!aggregate) {
     return null
   }
 
@@ -115,7 +122,7 @@ export function buildKeysDeduplicationQuery(
       keysAlias,
       aggAlias,
       keysCte,
-      aggCte,
+      ...aggregate,
       pkDimensions,
       pkAliases: selectionState.pkAliases,
       multipliedMeasures: selectionState.multipliedMeasures,
@@ -138,7 +145,6 @@ function buildKeysCteSelections(
   regularMeasureNames: string[]
 ): KeysCteSelectionState | null {
   const keysSelections: Record<string, any> = {}
-  const keyGroupBy: SQL[] = []
 
   if (query.dimensions) {
     for (const dimensionName of query.dimensions) {
@@ -151,7 +157,6 @@ function buildKeysCteSelections(
       const expr = resolveSqlExpression(dimension.sql, context) as SQL
 
       keysSelections[dimensionName] = sql`${expr}`.as(dimensionName)
-      keyGroupBy.push(expr)
     }
   }
 
@@ -170,7 +175,6 @@ function buildKeysCteSelections(
       )
 
       keysSelections[timeDimension.dimension] = sql`${expr}`.as(timeDimension.dimension)
-      keyGroupBy.push(expr)
     }
   }
 
@@ -184,9 +188,11 @@ function buildKeysCteSelections(
     const pkAlias = `__pk__${pkDimension}`
 
     keysSelections[pkAlias] = sql`${expr}`.as(pkAlias)
-    keyGroupBy.push(expr)
     pkAliases.push(pkAlias)
   }
+
+  // Reuse the projected expressions, including their original bind parameters.
+  const keyGroupBy = Object.keys(keysSelections).map((_, index) => sql.raw(String(index + 1)))
 
   // Split measures into multiplied (agg CTE) and regular (keys CTE)
   const regularMeasureSet = new Set(regularMeasureNames)
@@ -335,9 +341,8 @@ function collectJunctionSecurity(
 }
 
 /**
- * Build the pk_agg CTE: pre-aggregate the multiplied cube's measures per
- * primary key, decomposing avg measures into sum + count for correct
- * re-aggregation in the outer query. Returns null when a measure is unresolved.
+ * Build the pk_agg CTE: keep a native AVG input when a key identifies one
+ * row, or aggregate the measure per key. Returns null for unresolved measures.
  */
 function buildAggCte(
   query: SemanticQuery,
@@ -346,16 +351,28 @@ function buildAggCte(
   multipliedCube: Cube,
   pkDimensions: string[],
   multipliedMeasures: string[],
+  mixedOwners: boolean,
   aggAlias: string
-): any | null {
+): { aggCte: any; recordAverages: Set<string> } | null {
   const multipliedBase = resolveCubeBase(multipliedCube, context)
+  const { from, joins } = multipliedBase
+  const recordAverages = new Map<string, Column>()
+  if (mixedOwners && is(from, Table) && !joins?.length && isRecordKey(from, pkDimensions.map(name => multipliedCube.dimensions[name]?.sql),
+    deps.databaseAdapter.getEngineType())) {
+    for (const member of multipliedMeasures) {
+      const [, localName] = member.split('.')
+      const value = recordAverageArgument(multipliedCube.measures[localName], from)
+      if (value) recordAverages.set(localName, value)
+    }
+  }
 
   const aggState = buildAggSelections(
     context,
     deps,
     multipliedCube,
     pkDimensions,
-    multipliedMeasures
+    multipliedMeasures,
+    recordAverages
   )
   if (!aggState) {
     return null
@@ -384,12 +401,12 @@ function buildAggCte(
     aggQuery = aggQuery.groupBy(...aggState.aggGroupBy)
   }
 
-  return context.db.$with(aggAlias).as(aggQuery)
+  return { aggCte: context.db.$with(aggAlias).as(aggQuery), recordAverages: new Set(recordAverages.keys()) }
 }
 
 /**
- * Build the pk_agg CTE selections + GROUP BY: primary-key columns, non-avg
- * measure aggregations, and sum/count decompositions for avg measures.
+ * Build the pk_agg CTE selections and GROUP BY: keys, measure aggregations,
+ * and either a record value or a sum/count pair for each AVG.
  * Returns null when a PK dimension or measure cannot be resolved.
  */
 function buildAggSelections(
@@ -397,7 +414,8 @@ function buildAggSelections(
   deps: PhysicalBuildDependencies,
   multipliedCube: Cube,
   pkDimensions: string[],
-  multipliedMeasures: string[]
+  multipliedMeasures: string[],
+  recordAverages: ReadonlyMap<string, Column>
 ): { aggSelections: Record<string, any>; aggGroupBy: SQL[] } | null {
   const aggSelections: Record<string, any> = {}
   const aggGroupBy: SQL[] = []
@@ -453,6 +471,14 @@ function buildAggSelections(
     const measure = multipliedCube.measures?.[localName]
     if (!measure?.sql) return null
 
+    const recordValue = recordAverages.get(localName)
+    if (recordValue) {
+      // The key identifies one input row. Preserve its value and let native
+      // AVG choose the accumulator and handle NULL in the outer query.
+      aggSelections[localName] = max(recordValue).as(localName)
+      continue
+    }
+
     const baseExpr = resolveSqlExpression(measure.sql, context)
     const sumAlias = `__avg_sum__${localName}`
     const countAlias = `__avg_count__${localName}`
@@ -476,6 +502,7 @@ interface KeysOuterParams {
   aggAlias: string
   keysCte: any
   aggCte: any
+  recordAverages: ReadonlySet<string>
   pkDimensions: string[]
   pkAliases: string[]
   multipliedMeasures: string[]
@@ -495,7 +522,7 @@ function buildKeysOuterQuery(
   multipliedCube: Cube,
   params: KeysOuterParams
 ): any {
-  const { keysAlias, aggAlias, keysCte, aggCte, pkDimensions, pkAliases, multipliedMeasures, regularMeasureNames } = params
+  const { keysAlias, aggAlias, keysCte, aggCte, recordAverages, pkDimensions, pkAliases, multipliedMeasures, regularMeasureNames } = params
 
   const outerSelections: Record<string, any> = {}
   for (const dimensionName of query.dimensions ?? []) {
@@ -510,9 +537,9 @@ function buildKeysOuterQuery(
   for (const measureName of multipliedMeasures) {
     const [, localName] = measureName.split('.')
     const measure = multipliedCube.measures?.[localName]
-    outerSelections[measureName] = buildKeysOuterAggregation(
-      measure?.type ?? 'sum', aggAlias, localName, measureName
-    )
+    outerSelections[measureName] = recordAverages.has(localName)
+      ? deps.databaseAdapter.buildAvg(sql`${sql.identifier(aggAlias)}.${sql.identifier(localName)}`).as(measureName)
+      : buildKeysOuterAggregation(measure?.type ?? 'sum', aggAlias, localName, measureName)
   }
 
   // Regular measures: re-aggregate from keys CTE with type-specific logic
@@ -652,7 +679,10 @@ function buildKeysOuterAggregation(
       const countCol = sql`${sql.identifier(aggAlias)}.${sql.identifier(`__avg_count__${localName}`)}`
       return sql`sum(${sumCol}) / nullif(sum(${countCol}), 0)`.as(measureName)
     }
-    case 'sum':
+    case 'sum': {
+      const col = sql`${sql.identifier(aggAlias)}.${sql.identifier(localName)}`
+      return sql`sum(${col})`.as(measureName)
+    }
     case 'count':
     case 'number':
     default: {

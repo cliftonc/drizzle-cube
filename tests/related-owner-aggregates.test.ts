@@ -1,0 +1,624 @@
+import Database from 'better-sqlite3'
+import { eq, gt, gte, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js'
+import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, real, uuid } from 'drizzle-orm/pg-core'
+import postgres from 'postgres'
+import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { SemanticLayerCompiler } from '../src/server/compiler'
+import { defineCube } from '../src/server/cube-utils'
+import { QueryExecutor } from '../src/server/executor'
+import type { DrizzleDatabase, SemanticQuery } from '../src/server/types'
+import { testSecurityContexts } from './helpers/enhanced-test-data'
+import { getTestCubes } from './helpers/test-cubes'
+import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
+import { TestExecutor } from './helpers/test-utilities'
+
+describe('aggregates from related record owners', () => {
+  let executor: TestExecutor
+  let comparatorExecutor: TestExecutor
+  let close: (() => void) | undefined
+  const filters = [{ member: 'Productivity.linesOfCode', operator: 'gt' as const, values: [0] }]
+  const level = 'Productivity.happinessLevel'
+  const salary = 'Employees.totalSalary'
+
+  beforeAll(async () => {
+    const { executor: database, close: cleanup } = await createTestDatabaseExecutor()
+    close = cleanup
+    const cubes = await getTestCubes()
+    const employees = cubes.get('Employees')!
+    const { employees: table, departments: departmentsTable, productivity, timeEntries } = await getTestSchema()
+    cubes.set('Employees', {
+      ...employees,
+      measures: {
+        ...employees.measures,
+        avgActiveSalary: { name: 'avgActiveSalary', type: 'avg', sql: table.salary, filters: [() => eq(table.active, true)] },
+        sumEmployeeIds: { name: 'sumEmployeeIds', type: 'sum', sql: table.id },
+        doubleSalary: { name: 'doubleSalary', type: 'calculated', calculatedSql: '{totalSalary} * 2' },
+        salaryRange: { name: 'salaryRange', type: 'calculated', calculatedSql: '{maxSalary} - {minSalary}' }
+      }
+    })
+    const departments = cubes.get('Departments')!
+    cubes.set('Departments', {
+      ...departments,
+      measures: {
+        ...departments.measures,
+        countWithBudget: { name: 'countWithBudget', type: 'count', sql: departmentsTable.budget },
+        countAll: { name: 'countAll', type: 'count', sql: sql`*` },
+        positiveBudget: {
+          name: 'positiveBudget', type: 'sum', sql: departmentsTable.budget,
+          filters: [() => gt(departmentsTable.budget, 0)]
+        }
+      }
+    })
+    const workdays = cubes.get('Productivity')!
+    cubes.set('Productivity', {
+      ...workdays,
+      dimensions: {
+        ...workdays.dimensions,
+        correlatedLabel: {
+          name: 'correlatedLabel', type: 'string', correlatesOn: productivity.id,
+          sql: sql`(select 'workday' where ${productivity.id} > 0)`
+        }
+      },
+      measures: {
+        ...workdays.measures,
+        distinctHappinessScores: {
+          name: 'distinctHappinessScores', type: 'number',
+          sql: sql`count(distinct ${productivity.happinessIndex})`
+        }
+      }
+    })
+    const entries = cubes.get('TimeEntries')!
+    cubes.set('TimeEntries', {
+      ...entries,
+      dimensions: {
+        ...entries.dimensions,
+        hoursBand: {
+          name: 'hoursBand', type: 'string',
+          sql: sql`case when ${timeEntries.hours} >= 4 then 'Long' else 'Short' end`
+        }
+      }
+    })
+    executor = new TestExecutor(new QueryExecutor(database), cubes, testSecurityContexts.org1)
+    const registeredWorkdays = cubes.get('Productivity')!
+    const customJoinCubes = new Map(cubes).set('Productivity', {
+      ...registeredWorkdays,
+      joins: {
+        Employees: {
+          ...registeredWorkdays.joins!.Employees,
+          on: [{ source: productivity.employeeId, target: table.id, as: gte }]
+        }
+      }
+    })
+    comparatorExecutor = new TestExecutor(new QueryExecutor(database), customJoinCubes, testSecurityContexts.org1)
+  })
+
+  afterAll(() => close?.())
+
+  async function salariesByLevel(rowFilters?: SemanticQuery['filters']) {
+    const { data: employees } = await executor.executeQuery({ dimensions: ['Employees.id'], measures: [salary] })
+    const { data: members } = await executor.executeQuery({ dimensions: [level, 'Productivity.employeeId'], filters: rowFilters })
+
+    const salaries = new Map(employees.map(row => [Number(row['Employees.id']), row[salary]]))
+    const totals = new Map<string, number | null>()
+    for (const row of members) {
+      const group = String(row[level])
+      const value = salaries.get(Number(row['Productivity.employeeId']))
+      if (value === null && !totals.has(group)) totals.set(group, null)
+      if (value != null) totals.set(group, (totals.get(group) ?? 0) + Number(value))
+    }
+    return totals
+  }
+
+  it('counts each salary once per computed happiness level alongside the productivity average', async () => {
+    const average = 'Productivity.avgLinesOfCode'
+    const totals = await salariesByLevel()
+    const { data: averages } = await executor.executeQuery({ dimensions: [level], measures: [average] })
+    const { data } = await executor.executeQuery({ measures: [average, salary], dimensions: [level] })
+    expect(totals.size).toBeGreaterThan(1)
+    expect(new Map(data.map(row => [String(row[level]), row[salary]]))).toEqual(totals)
+    expect(data).toHaveLength(averages.length)
+    for (const row of averages) {
+      expect(Number(data.find(group => group[level] === row[level])?.[average])).toBeCloseTo(Number(row[average]))
+    }
+  })
+
+  it.each([undefined, filters])('keeps the keys plan by computed happiness level (row filter: %j)', async rowFilters => {
+    const count = 'Productivity.recordCount'
+    const groupQuery = { dimensions: [level], filters: rowFilters, order: { [level]: 'asc' } } satisfies SemanticQuery
+    const totals = await salariesByLevel(rowFilters)
+    const { data: counts } = await executor.executeQuery({ ...groupQuery, measures: [count] })
+    expect(counts.length).toBeGreaterThan(1)
+    expect(counts).toHaveLength(totals.size)
+
+    const { data } = await executor.executeQuery({ ...groupQuery, measures: [count, salary] })
+    expect(data).toEqual(counts.map(row => ({ ...row, [salary]: totals.get(String(row[level])) })))
+  })
+
+  it.each([
+    { dimensions: ['Productivity.isWorkDay'] },
+    { dimensions: [level], timeDimensions: [{ dimension: 'Productivity.date', granularity: 'year' as const }] }
+  ])('preserves the computed group for regular sums and parent budgets (%j)', async grouping => {
+    const lines = 'Productivity.totalLinesOfCode'
+    const budget = 'Departments.totalBudget'
+    const department = 'Employees.departmentId'
+    const groupQuery = { ...grouping, filters: [{ member: department, operator: 'set' as const, values: [] }] }
+    const { data: departments } = await executor.executeQuery({ dimensions: ['Departments.id'], measures: [budget] })
+    const budgets = new Map(departments.map(row => [row['Departments.id'], Number(row[budget])]))
+    const { data: members } = await executor.executeQuery({ ...groupQuery, dimensions: [...grouping.dimensions, department] })
+    const { data: lineTotals } = await executor.executeQuery({ ...groupQuery, measures: [lines] })
+    const { data } = await executor.executeQuery({ ...groupQuery, measures: [lines, budget] })
+    const groupMembers = [...grouping.dimensions, ...(grouping.timeDimensions ?? []).map(({ dimension }) => dimension)]
+    const groupKey = (row: Record<string, unknown>) => JSON.stringify(groupMembers.map(member => row[member]))
+    expect(data.length).toBeGreaterThan(1)
+    expect(new Map(data.map(row => [groupKey(row), Number(row[lines])]))).toEqual(
+      new Map(lineTotals.map(row => [groupKey(row), Number(row[lines])]))
+    )
+    for (const row of data) {
+      const keys = new Set(members.filter(member => groupKey(member) === groupKey(row)).map(member => member[department]))
+      expect(Number(row[budget])).toBe([...keys].reduce<number>((sum, key) => sum + (budgets.get(key) ?? 0), 0))
+    }
+  })
+
+  it('preserves native empty SUM and AVG results on the grouped keys route', async () => {
+    const count = 'Productivity.recordCount'
+    const average = 'Employees.avgSalary'
+    const { data } = await executor.executeQuery({
+      measures: [count, salary, average], dimensions: [level],
+      filters: [{ member: 'Employees.name', operator: 'equals', values: ['Employee With NULL Salary'] }]
+    })
+    expect(data.length).toBeGreaterThan(0)
+    for (const row of data) {
+      expect(Number(row[count])).toBeGreaterThan(0)
+      expect(row[salary]).toBeNull()
+      expect(row[average]).toBe(0)
+    }
+  })
+
+  it('keeps a correlated dimension out of the legacy keys route', async () => {
+    await expect(executor.executeQuery({
+      measures: ['Productivity.recordCount', salary], dimensions: ['Productivity.correlatedLabel']
+    })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [salary] }]
+    })
+  })
+
+  it('refuses the keys route when a custom join can repeat each child for several parents', async () => {
+    await expect(comparatorExecutor.executeQuery({
+      measures: ['Productivity.recordCount', salary], dimensions: [level]
+    })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [salary] }]
+    })
+  })
+
+  it('refuses a computed group when HAVING introduces a third measure owner', async () => {
+    await expect(executor.executeQuery({
+      measures: ['TimeEntries.avgHours', salary],
+      dimensions: ['TimeEntries.hoursBand'],
+      filters: [{ member: 'Departments.totalBudget', operator: 'gt', values: [0] }]
+    })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [salary, 'Departments.totalBudget'] }]
+    })
+  })
+
+  it.each([
+    { measures: ['Productivity.distinctHappinessScores', salary], parent: salary },
+    { measures: ['Productivity.recordCount', 'Employees.avgActiveSalary'], parent: 'Employees.avgActiveSalary' }
+  ])('refuses unsupported keys aggregation for $measures', async ({ measures, parent }) => {
+    await expect(executor.executeQuery({
+      measures, dimensions: [level]
+    })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [parent] }]
+    })
+  })
+
+  async function qualifyingRecords() {
+    const qualifying = await executor.executeQuery({
+      dimensions: ['Productivity.employeeId'],
+      filters
+    })
+    const employeeIds = new Set(qualifying.data.map(row => Number(row['Productivity.employeeId'])))
+    const employeeRows = await executor.executeQuery({
+      dimensions: ['Employees.id', 'Employees.departmentId'],
+      measures: ['Employees.totalSalary']
+    })
+    const budgets = await executor.executeQuery({
+      dimensions: ['Departments.id'],
+      measures: ['Departments.totalBudget']
+    })
+    const budgetsById = new Map(budgets.data.map(row => [Number(row['Departments.id']), Number(row['Departments.totalBudget'])]))
+    const employees = employeeRows.data.filter(row =>
+      employeeIds.has(Number(row['Employees.id'])) && budgetsById.has(Number(row['Employees.departmentId']))
+    )
+    const departments = new Set(employees.map(row => Number(row['Employees.departmentId'])))
+    expect(employees.length).toBeGreaterThan(departments.size)
+    return { employees, departments, budgetsById }
+  }
+
+  it('sums multiple columns per employee while counting the shared department budget once', async () => {
+    const { employees, departments, budgetsById } = await qualifyingRecords()
+
+    const { data } = await executor.executeQuery({
+      measures: ['Employees.totalSalary', 'Departments.totalBudget', 'Employees.sumEmployeeIds'],
+      filters
+    })
+
+    expect(data).toHaveLength(1)
+    const row = data[0]
+    expect([
+      Number(row['Employees.totalSalary']),
+      Number(row['Departments.totalBudget']),
+      Number(row['Employees.sumEmployeeIds'])
+    ]).toEqual([
+      employees.reduce((total, row) => total + Number(row['Employees.totalSalary']), 0),
+      [...departments].reduce((total, id) => total + (budgetsById.get(id) ?? 0), 0),
+      employees.reduce((total, row) => total + Number(row['Employees.id']), 0)
+    ])
+  })
+
+  it.each([
+    ['Departments.avgBudget', (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length],
+    ['Departments.minBudget', (values: number[]) => Math.min(...values)],
+    ['Departments.maxBudget', (values: number[]) => Math.max(...values)],
+    ['Departments.count', (values: number[]) => values.length],
+    ['Departments.countWithBudget', (values: number[]) => values.length]
+  ])('sums each employee once alongside %s', async (measure, expectedBudget) => {
+    const { employees, departments, budgetsById } = await qualifyingRecords()
+    const values = [...departments].map(id => budgetsById.get(id)!)
+    const { data } = await executor.executeQuery({
+      measures: ['Employees.totalSalary', measure],
+      filters
+    })
+
+    expect(data).toHaveLength(1)
+    expect(Number(data[0]['Employees.totalSalary'])).toBe(employees.reduce((total, row) => total + Number(row['Employees.totalSalary']), 0))
+    expect(Number(data[0][measure])).toBeCloseTo(expectedBudget(values))
+  })
+
+  it.each([
+    {
+      measures: ['Employees.totalSalary', 'Departments.totalBudget'],
+      filters: [...filters, { member: 'Employees.totalSalary', operator: 'gt', values: [1000000] }]
+    },
+    {
+      measures: ['Productivity.avgLinesOfCode', 'Employees.totalSalary'],
+      dimensions: ['Productivity.happinessLevel'],
+      filters: [{ member: 'Employees.totalSalary', operator: 'gt', values: [1000000] }]
+    },
+    {
+      measures: ['Productivity.recordCount', salary],
+      dimensions: [level],
+      filters: [{ member: 'Productivity.avgLinesOfCode', operator: 'gt', values: [5] }]
+    },
+    {
+      measures: ['Productivity.avgLinesOfCode'],
+      dimensions: ['Productivity.happinessLevel'],
+      filters: [{ member: 'Employees.totalSalary', operator: 'gt', values: [1000000] }]
+    },
+    {
+      measures: ['Employees.totalSalary', 'Departments.totalBudget'],
+      filters,
+      timeDimensions: [{ dimension: 'Productivity.date', granularity: 'year' }]
+    },
+    {
+      measures: ['Employees.totalSalary', 'Departments.totalBudget'],
+      dimensions: ['Employees.departmentId'],
+      filters: [...filters, { member: 'Employees.totalSalary', operator: 'gt', values: [1000000] }]
+    },
+    {
+      measures: ['Employees.totalSalary'],
+      dimensions: ['Employees.departmentId', 'Employees.name', 'Productivity.linesOfCode'],
+      filters: [...filters, { member: 'Departments.totalBudget', operator: 'gt', values: [10000000] }]
+    },
+    {
+      measures: ['Employees.doubleSalary'],
+      dimensions: ['Employees.departmentId', 'Employees.name', 'Productivity.linesOfCode'],
+      filters: [...filters, { member: 'Departments.totalBudget', operator: 'gt', values: [10000000] }]
+    },
+    { measures: ['Employees.doubleSalary', 'Departments.totalBudget'], filters },
+    {
+      measures: ['Employees.minSalary', 'Departments.totalBudget'],
+      filters: [...filters, { member: 'Employees.doubleSalary', operator: 'gt', values: [2000000] }]
+    },
+    { measures: ['Employees.totalSalary', 'Departments.countAll'], filters },
+    { measures: ['Employees.totalSalary', 'Departments.positiveBudget'], filters }
+  ] satisfies SemanticQuery[])('refuses the mixed fallback for %j', async query => {
+    await expect(executor.executeQuery(query)).rejects.toThrow(/cannot preserve aggregate totals.*joined rows/i)
+  })
+
+  it('keeps the parent subtotal when the computed group also identifies one employee', async () => {
+    const query = {
+      measures: ['Productivity.avgLinesOfCode', 'Employees.totalSalary'],
+      dimensions: ['Productivity.happinessLevel', 'Productivity.employeeId']
+    }
+    const { data } = await executor.executeQuery(query)
+    const filtered = await executor.executeQuery({
+      ...query, filters: [{ member: 'Productivity.avgLinesOfCode', operator: 'gt', values: [0] }]
+    })
+    const expected = data.filter(row => Number(row['Productivity.avgLinesOfCode']) > 0)
+    expect(expected.length).toBeGreaterThan(0)
+    expect(filtered.data).toHaveLength(expected.length)
+    expect(filtered.data).toEqual(expect.arrayContaining(expected))
+  })
+
+  it.each([true, false])('keeps a parent average in HAVING when grouped by its FK (selected: %s)', async selected => {
+    const dimensions = ['Productivity.happinessLevel', 'Productivity.employeeId']
+    const child = 'Productivity.avgLinesOfCode'
+    const parent = 'Employees.avgSalary'
+    const measures = selected ? [child, parent] : [child]
+    const { data } = await executor.executeQuery({ dimensions, measures: [child, parent] })
+    const expected = data.filter(row => Number(row[parent]) > 100000).map(row =>
+      Object.fromEntries([...dimensions, ...measures].map(key => [key, row[key]])))
+    expect(expected.length).toBeGreaterThan(0)
+    expect(expected.length).toBeLessThan(data.length)
+    const result = await executor.executeQuery({
+      dimensions, measures, filters: [{ member: parent, operator: 'gt', values: [100000] }]
+    })
+    expect(result.data).toHaveLength(expected.length)
+    expect(result.data).toEqual(expect.arrayContaining(expected))
+  })
+
+  it('keeps calculated measures and HAVING that use duplicate-insensitive inputs', async () => {
+    const { employees, budgetsById } = await qualifyingRecords()
+    const { data } = await executor.executeQuery({
+      measures: ['Employees.salaryRange', 'Employees.countDistinctDepartments', 'Departments.totalBudget'],
+      dimensions: ['Employees.departmentId'],
+      filters: [...filters, { member: 'Employees.maxSalary', operator: 'gt', values: [0] }]
+    })
+    const salariesByDepartment = new Map<number, number[]>()
+    for (const row of employees) {
+      const id = Number(row['Employees.departmentId'])
+      const salaries = salariesByDepartment.get(id) ?? []
+      salaries.push(Number(row['Employees.totalSalary']))
+      salariesByDepartment.set(id, salaries)
+    }
+    const matchingDepartments = [...salariesByDepartment].filter(([, salaries]) => Math.max(...salaries) > 0)
+    expect(data).toHaveLength(matchingDepartments.length)
+    for (const row of data) {
+      const id = Number(row['Employees.departmentId'])
+      const salaries = salariesByDepartment.get(id)!
+      expect(Number(row['Employees.salaryRange'])).toBe(Math.max(...salaries) - Math.min(...salaries))
+      expect(Number(row['Employees.countDistinctDepartments'])).toBe(1)
+      expect(Number(row['Departments.totalBudget'])).toBe(budgetsById.get(id))
+    }
+  })
+
+  it('keeps a mixed parent aggregate when the complete witness key defines the group', async () => {
+    const query: SemanticQuery = {
+      measures: ['Employees.totalSalary', 'Departments.totalBudget'],
+      dimensions: ['Employees.departmentId', 'Employees.name', 'Productivity.id'],
+      filters,
+      order: { 'Productivity.id': 'asc' },
+      limit: 1
+    }
+    const expected = await executor.executeQuery(query)
+    const result = await executor.executeQuery({
+      ...query,
+      filters: [...filters, { member: 'Employees.totalSalary', operator: 'gte', values: [0] }]
+    })
+    expect(expected.data).toHaveLength(1)
+    expect(result.data).toEqual(expected.data)
+  })
+})
+
+it.skipIf(getTestDatabaseType() !== 'postgres')('uses native AVG for REAL values on the grouped keys route', async () => {
+  const owners = pgTable('avg_owners', { id: pgInteger().primaryKey(), amount: real() })
+  const events = pgTable('avg_events', { id: pgInteger().primaryKey(), ownerId: pgInteger('owner_id') })
+  const ownerCube = defineCube('Owners', {
+    sql: () => ({ from: owners, where: sql`true` }),
+    dimensions: { id: { name: 'id', type: 'number', sql: owners.id, primaryKey: true } },
+    measures: { average: { name: 'average', type: 'avg', sql: owners.amount } }
+  })
+  const eventCube = defineCube('Events', {
+    sql: () => ({ from: events, where: sql`true` }),
+    dimensions: { bucket: { name: 'bucket', type: 'string', sql: sql`case when ${events.id} > ${0} then 'All' end` } },
+    measures: { count: { name: 'count', type: 'count', sql: events.id } },
+    joins: { Owners: { targetCube: ownerCube, relationship: 'belongsTo', on: [{ source: events.ownerId, target: owners.id }] } }
+  })
+  const client = postgres(process.env.TEST_DATABASE_URL ?? 'postgresql://test:test@localhost:54333/drizzle_cube_test', { max: 1 })
+  try {
+    await client.unsafe(`
+      CREATE TEMP TABLE avg_owners (id integer PRIMARY KEY, amount real);
+      CREATE TEMP TABLE avg_events (id integer PRIMARY KEY, owner_id integer);
+      INSERT INTO avg_owners VALUES (1, 16777216), (2, 1);
+      INSERT INTO avg_events VALUES (1, 1), (2, 1), (3, 2);
+    `).simple()
+    const layer = new SemanticLayerCompiler({ drizzle: postgresDrizzle(client), engineType: 'postgres' })
+    layer.registerCube(ownerCube)
+    layer.registerCube(eventCube)
+    const { data } = await layer.execute({ measures: ['Events.count', 'Owners.average'], dimensions: ['Events.bucket'] }, {})
+    expect(data).toEqual([{ 'Events.bucket': 'All', 'Events.count': 3, 'Owners.average': 8388608.5 }])
+  } finally {
+    await client.end()
+  }
+})
+
+it('uses both parts of each related owner key in each group', async () => {
+  const branches = sqliteTable('branches', {
+    region: integer().notNull(),
+    branch: text().notNull(),
+    budget: integer()
+  }, table => [primaryKey({ columns: [table.region, table.branch] })])
+  const staff = sqliteTable('staff', {
+    region: integer().notNull(),
+    staffId: integer('staff_id').notNull(),
+    branch: text().notNull(),
+    salary: integer()
+  }, table => [primaryKey({ columns: [table.region, table.staffId] })])
+  const tasks = sqliteTable('tasks', {
+    region: integer().notNull(),
+    staffId: integer('staff_id').notNull(),
+    category: text().notNull()
+  })
+  const database = new Database(':memory:')
+  try {
+    database.exec(`
+      CREATE TABLE branches (region INTEGER NOT NULL, branch TEXT NOT NULL, budget INTEGER, PRIMARY KEY (region, branch));
+      CREATE TABLE staff (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, branch TEXT COLLATE NOCASE NOT NULL, salary INTEGER, PRIMARY KEY (region, staff_id));
+      CREATE TABLE tasks (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, category TEXT NOT NULL);
+      INSERT INTO branches VALUES (1, 'a', 100), (2, 'a', 100), (3, 'A', 200), (3, 'a', NULL), (4, 'a', NULL);
+      INSERT INTO staff VALUES (1, 1, 'a', 10), (1, 2, 'a', 20), (2, 1, 'a', 30), (3, 1, 'a', 40), (4, 1, 'a', 50);
+      INSERT INTO tasks VALUES (1, 1, 'A'), (1, 1, 'A'), (1, 2, 'A'), (2, 1, 'A'), (2, 1, 'B'), (3, 1, 'A'), (3, 1, 'C'), (4, 1, 'D');
+    `)
+    const branchesCube = defineCube('Branches', {
+      sql: () => ({ from: branches, where: sql`true` }),
+      dimensions: {
+        region: { name: 'region', type: 'number', sql: branches.region, primaryKey: true },
+        branch: { name: 'branch', type: 'string', sql: branches.branch, primaryKey: true }
+      },
+      measures: {
+        budget: { name: 'budget', type: 'sum', sql: branches.budget },
+        countWithBudget: { name: 'countWithBudget', type: 'count', sql: branches.budget }
+      }
+    })
+    const tasksCube = defineCube('Tasks', {
+      sql: () => ({ from: tasks, where: sql`true` }),
+      dimensions: {
+        category: { name: 'category', type: 'string', sql: tasks.category },
+        bucket: { name: 'bucket', type: 'string', sql: () => sql`case when ${tasks.category} = ${'A'} then ${'first'} end` }
+      },
+      measures: {}
+    })
+    const staffCube = defineCube('Staff', {
+      sql: () => ({ from: staff, where: sql`true` }),
+      dimensions: {
+        region: { name: 'region', type: 'number', sql: staff.region, primaryKey: true },
+        id: { name: 'id', type: 'number', sql: staff.staffId, primaryKey: true }
+      },
+      measures: { salary: { name: 'salary', type: 'sum', sql: staff.salary } },
+      joins: {
+        Branches: {
+          targetCube: branchesCube,
+          relationship: 'belongsTo',
+          sqlJoinType: 'inner',
+          on: [
+            { source: staff.region, target: branches.region },
+            { source: staff.branch, target: branches.branch }
+          ]
+        },
+        Tasks: {
+          targetCube: tasksCube,
+          relationship: 'hasMany',
+          sqlJoinType: 'inner',
+          on: [
+            { source: staff.region, target: tasks.region },
+            { source: staff.staffId, target: tasks.staffId }
+          ]
+        }
+      }
+    })
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+    for (const cube of [staffCube, branchesCube, tasksCube]) layer.registerCube(cube)
+    const { data } = await layer.execute({
+      measures: ['Staff.salary', 'Branches.budget', 'Branches.countWithBudget'],
+      dimensions: ['Tasks.category'],
+      order: { 'Tasks.category': 'asc' }
+    }, { organisationId: 1 })
+    expect(data).toEqual([
+      { 'Tasks.category': 'A', 'Staff.salary': 100, 'Branches.budget': 400, 'Branches.countWithBudget': 3 },
+      { 'Tasks.category': 'B', 'Staff.salary': 30, 'Branches.budget': 100, 'Branches.countWithBudget': 1 },
+      { 'Tasks.category': 'C', 'Staff.salary': 40, 'Branches.budget': 200, 'Branches.countWithBudget': 1 },
+      { 'Tasks.category': 'D', 'Staff.salary': 50, 'Branches.budget': null, 'Branches.countWithBudget': 0 }
+    ])
+    const bucketQuery: SemanticQuery = {
+      measures: ['Staff.salary', 'Branches.budget'],
+      dimensions: ['Tasks.bucket'],
+      order: { 'Tasks.bucket': 'asc' }
+    }
+    const { params } = await layer.dryRun(bucketQuery, { organisationId: 1 })
+    expect(params).toEqual(['A', 'first'])
+    const buckets = await layer.execute(bucketQuery, { organisationId: 1 })
+    expect(buckets.data).toEqual([
+      { 'Tasks.bucket': null, 'Staff.salary': 120, 'Branches.budget': 300 },
+      { 'Tasks.bucket': 'first', 'Staff.salary': 100, 'Branches.budget': 400 }
+    ])
+    await expect(layer.execute({
+      ...bucketQuery, filters: [{ member: 'Staff.salary', operator: 'gt', values: [0] }]
+    }, { organisationId: 1 })).rejects.toThrow(/cannot preserve aggregate totals/i)
+  } finally {
+    database.close()
+  }
+})
+
+describe('PostgreSQL UUID owner keys', () => {
+  const branches = pgTable('pg_branches', {
+    region: pgInteger(),
+    id: uuid(),
+    budget: pgInteger()
+  }, table => [pgPrimaryKey({ columns: [table.region, table.id] })])
+  const staff = pgTable('pg_staff', {
+    id: uuid().primaryKey(),
+    region: pgInteger(),
+    branch: uuid(),
+    salary: pgInteger()
+  })
+  const tasks = pgTable('pg_tasks', { staffId: uuid('staff_id'), category: pgInteger() })
+  const branchesCube = defineCube('Branches', {
+    sql: () => ({ from: branches, where: sql`true` }),
+    dimensions: {
+      region: { name: 'region', type: 'number', sql: branches.region, primaryKey: true },
+      id: { name: 'id', type: 'string', sql: branches.id, primaryKey: true }
+    },
+    measures: { budget: { name: 'budget', type: 'sum', sql: branches.budget } }
+  })
+  const tasksCube = defineCube('Tasks', {
+    sql: () => ({ from: tasks, where: sql`true` }),
+    dimensions: { category: { name: 'category', type: 'number', sql: tasks.category } },
+    measures: {}
+  })
+  const staffCube = defineCube('Staff', {
+    sql: () => ({ from: staff, where: sql`true` }),
+    dimensions: { id: { name: 'id', type: 'string', sql: staff.id, primaryKey: true } },
+    measures: {
+      salary: { name: 'salary', type: 'sum', sql: staff.salary },
+      count: { name: 'count', type: 'countDistinct', sql: staff.id }
+    },
+    joins: {
+      Branches: {
+        targetCube: branchesCube, relationship: 'belongsTo', sqlJoinType: 'inner',
+        on: [{ source: staff.region, target: branches.region }, { source: staff.branch, target: branches.id }]
+      },
+      Tasks: {
+        targetCube: tasksCube, relationship: 'hasMany', sqlJoinType: 'inner',
+        on: [{ source: staff.id, target: tasks.staffId }]
+      }
+    }
+  })
+  function compiler(db: DrizzleDatabase) {
+    const layer = new SemanticLayerCompiler({ drizzle: db, engineType: 'postgres' })
+    for (const cube of [staffCube, branchesCube, tasksCube]) layer.registerCube(cube)
+    return layer
+  }
+  const dimensions = ['Tasks.category']
+  const related = { measures: ['Staff.salary', 'Branches.budget'], dimensions }
+  it('uses both columns of an implicitly non-null composite parent key', async () => {
+    const { sql: statement } = await compiler(postgresDrizzle.mock()).dryRun(related, {})
+    expect(statement.replace(/\s+/g, ' ')).toMatch(/partition by [^)]*"pg_branches"\."region", "pg_branches"\."id"/i)
+  })
+
+  it.skipIf(getTestDatabaseType() !== 'postgres')('counts each UUID owner once despite repeated witnesses and equal values', async () => {
+    const client = postgres(process.env.TEST_DATABASE_URL ?? 'postgresql://test:test@localhost:54333/drizzle_cube_test', { max: 1 })
+    try {
+      await client.unsafe(`
+        CREATE TEMP TABLE pg_branches (region integer, id uuid, budget integer, PRIMARY KEY (region,id));
+        CREATE TEMP TABLE pg_staff (id uuid PRIMARY KEY, region integer, branch uuid, salary integer);
+        CREATE TEMP TABLE pg_tasks (staff_id uuid, category integer);
+      `).simple()
+      const db = postgresDrizzle(client)
+      const first = '00000000-0000-0000-0000-000000000001'
+      const second = '00000000-0000-0000-0000-000000000002'
+      await db.insert(branches).values({ region: 1, id: first, budget: 7 })
+      await db.insert(staff).values([first, second].map(id => ({ id, branch: first, region: 1, salary: 1000 })))
+      await db.insert(tasks).values([first, first, second].map(staffId => ({ staffId, category: 1 })))
+      const layer = compiler(db)
+      expect((await layer.execute({ measures: ['Staff.salary', 'Staff.count'], dimensions }, {})).data)
+        .toEqual([{ 'Tasks.category': 1, 'Staff.salary': 2000, 'Staff.count': 2 }])
+      expect((await layer.execute(related, {})).data)
+        .toEqual([{ 'Tasks.category': 1, 'Staff.salary': 2000, 'Branches.budget': 7 }])
+    } finally {
+      await client.end()
+    }
+  })
+})

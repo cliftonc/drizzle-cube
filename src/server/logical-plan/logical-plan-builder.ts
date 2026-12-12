@@ -16,6 +16,7 @@
 import type { Cube, QueryContext, PhysicalQueryPlan, QueryWarning, Measure, ExistenceJoin } from '../types/index.js'
 import type { QueryAnalysis, PreAggregationAnalysis, PrimaryCubeAnalysis, JoinPathAnalysis } from '../types/analysis.js'
 import type { SemanticQuery } from '../types/query.js'
+import type { OptimiserEngineType } from './optimiser.js'
 import type { LogicalPlanner } from './logical-planner.js'
 import { hasPostAggregationWindows } from '../measure-classification.js'
 import { t } from '../../i18n/runtime.js'
@@ -42,9 +43,11 @@ import type {
   PlannedJoin
 } from './types.js'
 import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-merge.js'
-import { refusal } from '../validation-diagnostic.js'
+import { refusal, type ValidationDiagnostic } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
-import { measuredCubes } from './planner-utils.js'
+import { deduplicationRowSource, measuredCubes } from './planner-utils.js'
+import { buildOwnerAggregateSource, customJoinAggregateDiagnostic } from './aggregate-source.js'
+import { incompleteLegacyRecordKey } from './record-key-deduplication.js'
 
 /** The joins that lead from the primary cube to a cube in a join plan, in order. */
 function routeTo(joins: PlannedJoin[], cubeName: string): PlannedJoin[] {
@@ -65,6 +68,10 @@ export interface LogicalPlanWithAnalysis {
   analysis: QueryAnalysis
 }
 
+interface CandidatePlan extends LogicalPlanWithAnalysis {
+  diagnostic?: ValidationDiagnostic
+}
+
 type MeasureStrategy = 'simple' | 'keysDeduplication' | 'ctePreAggregateFallback' | 'multiFactMerge'
 
 interface MeasureClassification {
@@ -77,10 +84,37 @@ interface SourceBuildResult {
   source: LogicalNode
   strategy: MeasureStrategy
   classification: MeasureClassification
+  preAggregationCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>
+  diagnostic?: ValidationDiagnostic
 }
 
 export class LogicalPlanBuilder {
-  constructor(private readonly queryPlanner: LogicalPlanner) {}
+  constructor(
+    private readonly queryPlanner: LogicalPlanner,
+    private readonly engine?: OptimiserEngineType
+  ) {}
+
+  /** Recheck the owner keys against the optimiser's selected measures and joined rows. */
+  rebindAggregateSource(original: QueryNode, optimised: QueryNode, query: SemanticQuery, cubes: Map<string, Cube>, ctx: QueryContext): QueryNode {
+    if (original.source === optimised.source && original.existenceJoins === optimised.existenceJoins &&
+      original.measures === optimised.measures &&
+      original.dimensions === optimised.dimensions && original.timeDimensions === optimised.timeDimensions &&
+      original.filters === optimised.filters && original.ungrouped === optimised.ungrouped) return optimised
+
+    const source = optimised.source
+    const carriesRecordGrain = (source.type === 'keysDeduplication' && source.joinBack) ||
+      (source.type === 'simpleSource' && source.relatedAggregates)
+    if (source !== original.source && !carriesRecordGrain) return optimised
+    const rows = source.type === 'keysDeduplication' && source.joinBack ? deduplicationRowSource(source) : source
+    if (rows.type !== 'simpleSource' || (!rows.joins.length && !carriesRecordGrain)) return optimised
+    const primary = rows.primaryCube.cube
+    const ctes = this.queryPlanner.buildPreAggregationCTEs(cubes, primary, rows.joins, query, ctx) ?? []
+    const hasExistenceJoins = Boolean(optimised.existenceJoins?.length)
+    const rebound = this.buildSourceFromPhases(primary, rows.joins, ctes, cubes, query, ctx,
+      !hasExistenceJoins || ctes.length === 0, hasExistenceJoins)
+    if (rebound.diagnostic) throw refusal(rebound.diagnostic)
+    return { ...optimised, source: rebound.source }
+  }
 
   /**
    * Build a logical plan from a semantic query.
@@ -108,18 +142,20 @@ export class LogicalPlanBuilder {
     }
 
     const split = splitExistenceFilters(cubes, query, ctx)
-    if (!split) {
-      return this.planRowLevel(cubes, query, ctx)
-    }
     // A measured cube's own route to a filter-only cube applies only where that cube becomes an
     // existence check; otherwise the plan uses the routes it would use without that preference.
-    const measured = Array.from(measuredCubes(query))
-    const routeTargets = new Set(Array.from(split.filtersByCube.keys()).filter(target => measured.some(name =>
-      Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
-    )))
-    return (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets) : null) ??
-      this.planWithExistenceJoins(cubes, query, ctx, split, new Set()) ??
-      this.planRowLevel(cubes, query, ctx)
+    let candidate: CandidatePlan | null = null
+    if (split) {
+      const measured = Array.from(measuredCubes(query))
+      const routeTargets = new Set(Array.from(split.filtersByCube.keys()).filter(target => measured.some(name =>
+        Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
+      )))
+      candidate = (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets) : null) ??
+        this.planWithExistenceJoins(cubes, query, ctx, split, new Set())
+    }
+    const { plan, analysis, diagnostic } = candidate ?? this.planRowLevel(cubes, query, ctx)
+    if (diagnostic) throw refusal(diagnostic)
+    return { plan, analysis }
   }
 
   /**
@@ -135,7 +171,7 @@ export class LogicalPlanBuilder {
     cubes: Map<string, Cube>,
     query: SemanticQuery,
     ctx: QueryContext
-  ): LogicalPlanWithAnalysis {
+  ): CandidatePlan {
     const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(query))
     if (cubeNames.length === 0) {
       throw new Error(t('server.errors.noCubesInQuery'))
@@ -180,7 +216,7 @@ export class LogicalPlanBuilder {
     ctx: QueryContext,
     split: ExistenceSplit,
     existenceCubes: Set<string>
-  ): LogicalPlanWithAnalysis | null {
+  ): CandidatePlan | null {
     const usedCubes = Array.from(this.queryPlanner.analyzeCubeUsage(split.query))
     if (usedCubes.length === 0) {
       return null
@@ -255,7 +291,10 @@ export class LogicalPlanBuilder {
       existenceJoins
     })
     const { cteCount, measureStrategy } = planned.analysis.querySummary
-    return cteCount === 0 && (measureStrategy === 'simple' || measureStrategy === 'ctePreAggregateFallback') ? planned : null
+    const source = planned.plan.source
+    const testsExistenceOnRows = measureStrategy === 'simple' || measureStrategy === 'ctePreAggregateFallback' ||
+      (source.type === 'keysDeduplication' && source.joinBack)
+    return !planned.diagnostic && cteCount === 0 && testsExistenceOnRows ? planned : null
   }
 
   private assemblePlan(
@@ -270,24 +309,25 @@ export class LogicalPlanBuilder {
       joinCubes: JoinRef[]
       existenceJoins?: ExistenceJoin[]
     }
-  ): LogicalPlanWithAnalysis {
+  ): CandidatePlan {
     const { cubeNames, primaryCubeSelection, primaryCube, joinPaths, joinCubes, existenceJoins } = phases
-    const preAggregationCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']> =
+    const plannedCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']> =
       cubeNames.length > 1
         ? (this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, joinCubes, query, ctx) ?? [])
         : []
 
-    const warnings = this.queryPlanner.buildWarnings(query, preAggregationCTEs)
-
     const sourceBuild = this.buildSourceFromPhases(
       primaryCube,
       joinCubes,
-      preAggregationCTEs,
+      plannedCTEs,
       cubes,
       query,
-      ctx
+      ctx,
+      !existenceJoins?.length || plannedCTEs.length === 0,
+      Boolean(existenceJoins?.length)
     )
-    const source = sourceBuild.source
+    const { source, preAggregationCTEs } = sourceBuild
+    const warnings = this.queryPlanner.buildWarnings(query, preAggregationCTEs)
 
     const plan: QueryNode = {
       ...this.buildQueryNode(source, query, cubes, warnings),
@@ -397,7 +437,7 @@ export class LogicalPlanBuilder {
       }
     }
 
-    return { plan, analysis }
+    return { plan, analysis, diagnostic: sourceBuild.diagnostic }
   }
 
   // ---------------------------------------------------------------------------
@@ -410,7 +450,9 @@ export class LogicalPlanBuilder {
     preAggregationCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>,
     cubes: Map<string, Cube>,
     query: SemanticQuery,
-    ctx: QueryContext
+    ctx: QueryContext,
+    allowRecordDeduplication: boolean,
+    hasExistenceJoins = false
   ): SourceBuildResult {
     const multiFactSource = this.tryBuildMultiFactMergeSource(query, cubes, ctx)
     if (multiFactSource) {
@@ -423,7 +465,8 @@ export class LogicalPlanBuilder {
       return {
         source: multiFactSource,
         strategy: 'multiFactMerge',
-        classification
+        classification,
+        preAggregationCTEs
       }
     }
 
@@ -443,19 +486,26 @@ export class LogicalPlanBuilder {
     )
     const strategy = this.selectMeasureStrategy(classification, query, cubes)
 
-    if (strategy === 'keysDeduplication') {
-      return {
-        source: this.buildKeysDeduplicationSource(simpleSource, classification),
-        strategy,
-        classification
+    if (allowRecordDeduplication) {
+      const aggregate = buildOwnerAggregateSource(simpleSource, {
+        primaryCube, joins: joinCubes, preAggregations: preAggregationCTEs, cubes, query, context: ctx, engine: this.engine
+      }, strategy === 'keysDeduplication', hasExistenceJoins)
+      if (aggregate) {
+        if ('diagnostic' in aggregate) return { source: simpleSource, strategy, classification, preAggregationCTEs, ...aggregate }
+        return { classification, ...aggregate }
       }
     }
 
-    return {
-      source: simpleSource,
-      strategy,
-      classification
+    if (strategy === 'keysDeduplication') {
+      const diagnostic = incompleteLegacyRecordKey(classification.multiplied[0].cube.cube, ctx, this.engine, query.measures ?? [])
+      const source = diagnostic ? simpleSource : this.buildKeysDeduplicationSource(simpleSource, classification)
+      return { source, strategy, classification, preAggregationCTEs, diagnostic }
     }
+
+    const diagnostic = !query.ungrouped && strategy === 'ctePreAggregateFallback'
+      ? customJoinAggregateDiagnostic(simpleSource, classification.multiplied)
+      : undefined
+    return { source: simpleSource, strategy, classification, preAggregationCTEs, diagnostic }
   }
 
   private buildSimpleSourceFromPhases(
@@ -593,7 +643,8 @@ export class LogicalPlanBuilder {
       preAggregationCTEs,
       cubes,
       query,
-      ctx
+      ctx,
+      false
     )
 
     return this.buildQueryNode(sourceBuild.source, query, cubes, warnings)

@@ -632,6 +632,18 @@ export interface ExistenceJoin {
   joins: ExistenceJoin[]
 }
 
+interface RelatedAggregateOwner {
+  keys: readonly AnyColumn[]
+  measures: Array<{ member: string; measure: Measure; value: AnyColumn }>
+}
+
+/** Aggregates along an inner join from the child record to one parent record. */
+export interface RelatedAggregates {
+  child: RelatedAggregateOwner
+  parent: RelatedAggregateOwner
+  groups: Array<{ member: string; column: AnyColumn } | { member: string; expression: Dimension['sql'] }>
+}
+
 /**
  * Runtime physical-plan context used by query execution builders.
  * This is the only runtime plan context consumed by SQL builders.
@@ -645,6 +657,7 @@ export interface PhysicalQueryPlan {
   joinCubes: JoinCubePlanEntry[]
   /** Pre-aggregation CTEs for hasMany relationships to prevent fan-out */
   preAggregationCTEs?: PreAggregationCTEInfo[]
+  relatedAggregates?: RelatedAggregates
   /**
    * Optional keys-based deduplication metadata.
    * When present, physical builders may choose a keys+aggregate execution path.
@@ -652,6 +665,8 @@ export interface PhysicalQueryPlan {
   keysDeduplication?: {
     multipliedCubeName: string
     primaryKeyDimensions: string[]
+    /** Aggregate the owner records directly by joining back on their key. */
+    joinBack?: true
     /** Measure names NOT from the multiplied cube (pre-aggregated in keys CTE) */
     regularMeasures?: string[]
   }
