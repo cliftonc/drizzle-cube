@@ -868,7 +868,11 @@ describe('mixed measures through repeated lookups', () => {
       }))
       layer.registerCube(defineCube('Parties', {
         sql: () => ({ from: parties, where: sql`true` }),
-        dimensions: { category: { name: 'category', type: 'number', sql: sql`${parties.id} % ${10}` } },
+        dimensions: {
+          id: { name: 'id', type: 'number', sql: parties.id },
+          code: { name: 'code', type: 'number', sql: parties.code },
+          category: { name: 'category', type: 'number', sql: sql`${parties.id} % ${10}` }
+        },
         measures: {},
         joins: path === 'extra' ? { branch: { targetCube: 'Branches', relationship: 'belongsTo',
           on: [{ source: parties.branch, target: branches.id }] } } : {
@@ -891,10 +895,15 @@ describe('mixed measures through repeated lookups', () => {
           joins: path === 'lookup' || path === 'duplicate'
             ? [{ type: 'left', table: helpers, on: eq(docs.id, path === 'lookup' ? helpers.id : helpers.doc) }] : []
         }),
-        dimensions: { Owner: { name: 'Owner', type: 'number', sql: docs.owner } },
+        dimensions: {
+          Owner: { name: 'Owner', type: 'number', sql: docs.owner },
+          value: { name: 'value', type: 'number', sql: docs.amount }
+        },
         measures: {
           owner: { name: 'owner', type: 'count', sql: docs.id },
           codes: { name: 'codes', type: 'countDistinct', sql: docs.code },
+          ids: { name: 'ids', type: 'countDistinct', sql: docs.id },
+          average: { name: 'average', type: 'avg', sql: docs.amount },
           amount: { name: 'amount', type: 'sum', sql: docs.amount },
           all: { name: 'all', type: 'count', sql: sql`*` },
           net: { name: 'net', type: 'sum', sql: sql`distinct ${docs.amount}` },
@@ -944,6 +953,24 @@ describe('mixed measures through repeated lookups', () => {
 
   it('retains one-to-one document lookups', () => check('lookup', async layer => {
     expect((await layer.execute({ measures }, {})).data).toEqual([row(3, 3, 10)])
+  }))
+
+  it('reads a non-additive subtotal only at its complete parent key', () => check('direct', async layer => {
+    const totals = ['Visits.count', 'Documents.average', 'Documents.ids', 'Documents.net']
+    for (const dimensions of [['Parties.category'], ['Parties.id', 'Documents.value']]) {
+      await expect(layer.execute({ measures: totals, dimensions }, {})).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain' }]
+      })
+    }
+    expect((await layer.execute({ ...by('Parties.id'), measures: totals }, {})).data).toEqual([
+      { 'Parties.id': 10, 'Visits.count': 2, 'Documents.average': 2.5, 'Documents.ids': 2, 'Documents.net': 5 },
+      { 'Parties.id': 20, 'Visits.count': 1, 'Documents.average': 5, 'Documents.ids': 1, 'Documents.net': 5 }
+    ])
+  }))
+
+  it('does not assume a case-insensitive lookup fixes one binary subtotal', () => check('code', async layer => {
+    await expect(layer.execute({ measures: ['Visits.count', 'Documents.average'], dimensions: ['Parties.code'] }, {}))
+      .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
   }))
 
   it('accepts count(*) and refuses non-additive SQL arguments', () => check('direct', async layer => {

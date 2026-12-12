@@ -384,11 +384,11 @@ function splitsSubtotal(filter: Filter, owner: string): boolean {
  */
 function planSubtotalRollup(
   plan: QueryNode, source: SimpleSource, cte: CTEPreAggregate, context: QueryContext, engine?: OptimiserEngineType
-): CTEPreAggregate['subtotalRollup'] {
+): CTEPreAggregate['subtotalRollup'] | 'fixed' {
   if (source.ctes.length !== 1 || cte.intermediateJoins?.length || cte.downstreamJoinKeys?.length ||
       plan.filters.some(filter => splitsSubtotal(filter, cte.cube.name))) return
-  const projected = [...plan.dimensions, ...plan.timeDimensions, ...plan.measures]
-    .filter(member => member.cube.name === cte.cube.name)
+  const groups = [...plan.dimensions, ...plan.timeDimensions]
+  const projected = [...groups, ...plan.measures].filter(member => member.cube.name === cte.cube.name)
   if (new Set(projected.map(dim => dim.localName.toLowerCase())).size !== projected.length) return
   const rows = resolveCubeBase(cte.cube.cube, context)
   if (!is(rows.from, Table)) return
@@ -423,6 +423,17 @@ function planSubtotalRollup(
     return rows.joins?.length === 1 && sameTable(column.table, join.table) &&
       join.type !== 'right' && join.type !== 'full' && joinFixesRecord(base, join.on, engine)
   }
+
+  // SQLite INTEGER affinity permits text outside an INTEGER PRIMARY KEY.
+  // A NOCASE lookup can then match several binary-distinct subtotal keys.
+  const left = cte.joinKeys[0].sourceColumnObj
+  const needsPrimaryKey = engine === 'sqlite' && !(left && cte.joinKeys.length === 1 && isRecordKey(left.table, [left], engine))
+  // Without a further child grouping, a complete source key selects one
+  // subtotal. The ordinary MAX path can read even non-additive values.
+  const fixed = !needsPrimaryKey && !groups.some(dim => dim.cube.name === cte.cube.name) &&
+    cte.joinKeys.every(({ sourceColumnObj, sourceCubeName }) => sourceColumnObj &&
+      plan.dimensions.some(({ cube, localName }) =>
+        cube.name === sourceCubeName && sameColumn(cube.cube.dimensions[localName]?.sql, sourceColumnObj)))
   const supported = plan.measures.every(({ cube, name, localName }) => {
     const measure = cube.cube.measures[localName]
     if (!measure || measure.rollingWindow) return false
@@ -431,20 +442,20 @@ function planSubtotalRollup(
     }
     if (!cte.measures.includes(name)) return false
     if (measure.type === 'min' || measure.type === 'max') return true
-    if (measure.type === 'countDistinct') return Boolean(distinctSubtotalKey(measure, cte))
+    if (measure.type === 'countDistinct') return fixed || Boolean(distinctSubtotalKey(measure, cte))
+    if (measure.type === 'avg') return fixed && is(measure.sql, Column) && measuredOnce(measure.sql)
     if (measure.type !== 'count' && measure.type !== 'sum') return false
     // Arbitrary SQL can include DISTINCT. Its per-key results are not additive.
     if (is(measure.sql, Column)) return measuredOnce(measure.sql)
+    if (fixed && !rows.joins?.length && is(measure.sql, SQL)) return true
     if (!keepsBase || measure.type !== 'count' || measure.filters?.length || !is(measure.sql, SQL)) return false
     const [star] = measure.sql.queryChunks
     return measure.sql.queryChunks.length === 1 && is(star, StringChunk) && star.value.join('').trim() === '*'
   })
   if (!supported) return
+  if (fixed) return 'fixed'
 
-  // SQLite INTEGER affinity permits text outside an INTEGER PRIMARY KEY.
-  // A NOCASE lookup can then match several binary-distinct subtotal keys.
-  const left = cte.joinKeys[0].sourceColumnObj
-  if (engine === 'sqlite' && !(left && cte.joinKeys.length === 1 && isRecordKey(left.table, [left], engine))) {
+  if (needsPrimaryKey) {
     const base = resolveCubeBase(source.primaryCube.cube, context)
     if (!is(base.from, Table) || base.joins?.length) return
     const keys = getNonNullablePrimaryKey(base.from, engine)
@@ -617,6 +628,7 @@ export function resolveAggregateFallback(
       members: affected
     })
   }
+  if (rollup === 'fixed') return { ...plan, fixedParentSubtotals: [repeated.cube.name] }
   if (rollup) {
     return { ...plan, source: { ...source, ctes: [{ ...repeated, subtotalRollup: rollup }] } }
   }
