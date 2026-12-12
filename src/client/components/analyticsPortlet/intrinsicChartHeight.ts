@@ -1,4 +1,4 @@
-import type { ChartDisplayConfig, ChartType } from '../../types.js'
+import type { ChartType } from '../../types.js'
 
 /**
  * Chart types that size themselves to their content rather than filling the
@@ -7,30 +7,19 @@ import type { ChartDisplayConfig, ChartType } from '../../types.js'
 const INTRINSIC_HEIGHT_CHART_TYPES: ChartType[] = ['markdown', 'proportionBar']
 
 /**
- * Chart types on which `layout: 'compact'` is meaningful.
- *
- * The pairing matters: `setChartType` carries the whole `displayConfig` across
- * a change of chart type, so a portlet that was a compact KPI still holds
- * `layout: 'compact'` after becoming a bar or line chart. Reading the option
- * without checking the type would strip those charts of their floor and
- * collapse them in exactly the short rows this exemption exists to fix.
+ * KPI chart types. They set their own min height for the default layout, and
+ * show the compact layout in a box that is shorter than that. The portlet floor
+ * would hide that short box from them, so they are exempt in every layout.
  */
-const COMPACT_LAYOUT_CHART_TYPES: ChartType[] = ['kpiNumber', 'kpiDelta']
+const KPI_CHART_TYPES: ChartType[] = ['kpiNumber', 'kpiDelta']
 
 /**
  * Should this chart be exempt from the portlet's minimum height?
  *
  * The floor overflows a card shorter than 200px, and content centred inside the
  * oversized box then renders near the bottom and clips — so charts that are
- * short by design opt out of it.
+ * short by design, or that fit a short box on their own, opt out of it.
  */
-export function hasIntrinsicChartHeight(
-  chartType: ChartType,
-  displayConfig?: ChartDisplayConfig
-): boolean {
-  if (INTRINSIC_HEIGHT_CHART_TYPES.includes(chartType)) return true
-  return (
-    COMPACT_LAYOUT_CHART_TYPES.includes(chartType) &&
-    displayConfig?.layout === 'compact'
-  )
+export function hasIntrinsicChartHeight(chartType: ChartType): boolean {
+  return INTRINSIC_HEIGHT_CHART_TYPES.includes(chartType) || KPI_CHART_TYPES.includes(chartType)
 }

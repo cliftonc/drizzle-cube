@@ -17,7 +17,7 @@ import {
   resolveDisplayLabel
 } from './KpiNumber.helpers.js'
 import { useKpiDimensions } from './useKpiDimensions.js'
-import { KpiCenteredState, kpiHeightStyle } from './KpiStates.js'
+import { KpiCenteredState, kpiHeightStyle, showsCompactKpiLayout } from './KpiStates.js'
 import KpiCompactLayout from './KpiCompactLayout.js'
 import type { ChartProps } from '../../types.js'
 
@@ -110,10 +110,8 @@ const KpiNumber = React.memo(function KpiNumber({
     [variance, displayConfig.positiveColorIndex, displayConfig.negativeColorIndex, colorPalette?.colors]
   )
 
-  const isCompact = displayConfig.layout === 'compact'
-
   // Calculate font size and text width based on container dimensions
-  const { containerRef, valueRef, fontSize, textWidth } = useKpiDimensions({
+  const { containerRef, valueRef, fontSize, textWidth, availableHeight } = useKpiDimensions({
     widthDivisor: 5,
     heightDivisor: 4, // More conservative to leave room for label
     minFontSize: 24,
@@ -123,6 +121,7 @@ const KpiNumber = React.memo(function KpiNumber({
       Math.max(measuredWidth, Math.min(containerWidth * 0.6, 300)),
     deps: [data, chartConfig]
   })
+  const isCompact = showsCompactKpiLayout(displayConfig.layout, availableHeight, height)
 
   // Early returns AFTER all hooks
   if (!data || data.length === 0) {
@@ -160,7 +159,8 @@ const KpiNumber = React.memo(function KpiNumber({
     : null
 
   // Compact layout: fixed type scale, no container-derived sizing and no
-  // histogram, so a row of KPIs reads as a tidy metric strip.
+  // histogram, so a row of KPIs reads as a tidy metric strip. A box that is
+  // too short for the default layout also gets it.
   if (isCompact) {
     return (
       <KpiCompactLayout

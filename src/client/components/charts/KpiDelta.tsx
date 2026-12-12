@@ -6,7 +6,7 @@ import { useCubeFieldLabel } from "../../hooks/useCubeFieldLabel.js";
 import { filterIncompletePeriod } from "../../utils/periodUtils.js";
 import { formatKpiNumber, resolveDisplayLabel } from "./KpiNumber.helpers.js";
 import { useKpiDimensions } from "./useKpiDimensions.js";
-import { KpiCenteredState, kpiHeightStyle } from "./KpiStates.js";
+import { KpiCenteredState, kpiHeightStyle, showsCompactKpiLayout } from "./KpiStates.js";
 import KpiCompactLayout from "./KpiCompactLayout.js";
 import {
   toFieldList,
@@ -156,7 +156,7 @@ const KpiDelta = React.memo(function KpiDelta({
   const getFieldLabel = useCubeFieldLabel();
 
   // Calculate font size and text width based on container dimensions
-  const { containerRef, valueRef, fontSize, textWidth } = useKpiDimensions({
+  const { containerRef, valueRef, fontSize, textWidth, availableHeight } = useKpiDimensions({
     widthDivisor: 4,
     heightDivisor: 4,
     minFontSize: 28,
@@ -172,6 +172,7 @@ const KpiDelta = React.memo(function KpiDelta({
     },
     deps: [data, chartConfig],
   });
+  const isCompact = showsCompactKpiLayout(displayConfig.layout, availableHeight, height);
 
   if (!data || data.length === 0) {
     return (
@@ -277,8 +278,9 @@ const KpiDelta = React.memo(function KpiDelta({
   ) : null;
 
   // Compact layout: fixed type scale, delta beside the value rather than below
-  // it, and no histogram — so several KPIs line up as a metric strip.
-  if (displayConfig.layout === 'compact') {
+  // it, and no histogram — so several KPIs line up as a metric strip. A box
+  // that is too short for the default layout also gets it.
+  if (isCompact) {
     return (
       <KpiCompactLayout
         containerRef={containerRef}

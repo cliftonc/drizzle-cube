@@ -289,7 +289,7 @@ export interface ChartDisplayConfig {
   formatValue?: (value: number | null | undefined) => string // Custom value formatter function (takes precedence over prefix/suffix/decimals)
   valueColor?: string // Color for the KPI value (legacy)
   valueColorIndex?: number // Index of color from dashboard palette for KPI value
-  layout?: 'auto' | 'compact' // 'auto' scales the value to the portlet box; 'compact' uses a fixed type scale
+  layout?: 'auto' | 'compact' // 'auto' scales the value to the portlet box, and uses 'compact' when a card with height '100%' has a box less than 200px high; 'compact' uses a fixed type scale
   
   // KPI Delta specific display options
   positiveColorIndex?: number // Index of color from dashboard palette for positive changes

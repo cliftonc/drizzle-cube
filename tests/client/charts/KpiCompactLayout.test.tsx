@@ -7,7 +7,7 @@
  * deliberately matches the default KPI layout so the two read as a set.
  */
 
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import KpiNumber from '../../../src/client/components/charts/KpiNumber'
 import KpiDelta from '../../../src/client/components/charts/KpiDelta'
@@ -22,6 +22,14 @@ vi.mock('../../../src/client/hooks/useCubeFieldLabel', () => ({
 }))
 
 const valueConfig = { yAxis: ['Metrics.engineers'] }
+
+/** A parent box with a fixed content height. jsdom gives no layout. */
+function boxOfHeight(height: number): HTMLDivElement {
+  const box = document.createElement('div')
+  Object.defineProperty(box, 'clientHeight', { configurable: true, value: height })
+  document.body.appendChild(box)
+  return box
+}
 
 const series = [
   { 'Metrics.engineers': 160 },
@@ -92,6 +100,46 @@ describe('KPI compact layout', () => {
       // 0x0 in jsdom, so it clamps to the hook's minimum rather than 30px.
       expect(screen.getByText('604').style.fontSize).not.toBe('30px')
     })
+
+    it('uses the compact layout when the box is shorter than the default layout needs', async () => {
+      render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{ layout: 'auto' }}
+        />,
+        { container: boxOfHeight(100) }
+      )
+      await waitFor(() => expect(screen.getByText('604').style.fontSize).toBe('30px'))
+    })
+
+    it('keeps the auto layout when the box is as tall as the default layout needs', async () => {
+      render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{}}
+        />,
+        { container: boxOfHeight(200) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.getByText('604').style.fontSize).not.toBe('30px')
+    })
+
+    it('keeps the auto layout at a pixel height in a box that has no set height', async () => {
+      const { container } = render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{ layout: 'auto' }}
+          height={150}
+        />,
+        { container: boxOfHeight(150) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(container.firstElementChild).toHaveStyle({ height: '150px' })
+      expect(screen.getByText('604').style.fontSize).not.toBe('30px')
+    })
   })
 
   describe('KpiDelta', () => {
@@ -127,6 +175,33 @@ describe('KPI compact layout', () => {
         />
       )
       expect(screen.queryByText('160 → 140')).not.toBeInTheDocument()
+    })
+
+    it('uses the compact layout when the box is shorter than the default layout needs', async () => {
+      render(
+        <KpiDelta
+          data={series}
+          chartConfig={valueConfig}
+          displayConfig={{ decimals: 0 }}
+        />,
+        { container: boxOfHeight(160) }
+      )
+      await waitFor(() => expect(screen.getByText('140').style.fontSize).toBe('30px'))
+    })
+
+    it('keeps the auto layout at a pixel height in a box that has no set height', async () => {
+      const { container } = render(
+        <KpiDelta
+          data={series}
+          chartConfig={valueConfig}
+          displayConfig={{ decimals: 0 }}
+          height={150}
+        />,
+        { container: boxOfHeight(150) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(container.firstElementChild).toHaveStyle({ height: '150px' })
+      expect(screen.getByText('140').style.fontSize).not.toBe('30px')
     })
   })
 })

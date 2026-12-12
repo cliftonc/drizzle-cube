@@ -1723,7 +1723,7 @@
   "mcp.footer.dimensions": "{count} dimension",
   "mcp.footer.dimensionsPlural": "{count} dimensions",
   "chart.option.kpiLayout.label": "Layout",
-  "chart.option.kpiLayout.description": "Compact uses a fixed type size so several KPIs line up as a metric strip; auto scales the value to fill the portlet",
+  "chart.option.kpiLayout.description": "Compact uses a fixed type size so several KPIs line up as a metric strip; auto scales the value to fill the portlet and switches to compact when the portlet is less than 200px high",
   "chart.option.kpiLayout.auto": "Auto",
   "chart.option.kpiLayout.compact": "Compact",
   "chart.option.showBaseline.label": "Show baseline",

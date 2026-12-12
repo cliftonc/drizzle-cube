@@ -1723,7 +1723,7 @@
   "mcp.footer.dimensions": "{count} dimensie",
   "mcp.footer.dimensionsPlural": "{count} dimensies",
   "chart.option.kpiLayout.label": "Lay-out",
-  "chart.option.kpiLayout.description": "Compact gebruikt een vaste tekstgrootte zodat meerdere KPI's uitlijnen als een metriekstrook; auto schaalt de waarde naar de portlet",
+  "chart.option.kpiLayout.description": "Compact gebruikt een vaste tekstgrootte zodat meerdere KPI's uitlijnen als een metriekstrook; auto schaalt de waarde naar de portlet en schakelt naar compact als de portlet minder dan 200px hoog is",
   "chart.option.kpiLayout.auto": "Automatisch",
   "chart.option.kpiLayout.compact": "Compact",
   "chart.option.showBaseline.label": "Basislijn tonen",
