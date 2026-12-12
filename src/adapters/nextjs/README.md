@@ -376,6 +376,59 @@ const dryRunHandler = createDryRunHandler({
 export { dryRunHandler as GET, dryRunHandler as POST }
 ```
 
+#### `createEventsHandler(options)`
+
+Creates a route handler that receives drizzle-cube's browser usage events, such
+as dashboard views, and hands them to the sinks in the `usageEvents` option
+(`/events` endpoint). drizzle-cube's client sends events only after `/meta`
+reports a `usageEvents` field, which lists the event names and schema versions
+the handler accepts:
+
+```json
+{ "cubes": [...], "usageEvents": { "events": { "dashboard.view": [1], "dashboard.filter_change": [1], "portlet.export": [1] } } }
+```
+
+```typescript
+// lib/cube-semantic-layer.ts — one compiler, so /meta and /events share its sinks
+export const semanticLayer = new SemanticLayerCompiler({
+  drizzle: db,
+  schema,
+  usageEvents: {
+    sinks: [{ name: 'analytics', handle: (events) => analytics.captureBatch(events) }],
+    // Leave userId out when there is none: sinks count each user.id as a person
+    identify: (ctx) => ({ userId: ctx.userId == null ? undefined : String(ctx.userId), tenantId: String(ctx.organisationId) }),
+    // Optional: your rate limit. drizzle-cube keeps no limiter of its own.
+    allowRequest: ({ securityContext }) => securityContext.userId != null && limiter.allow(String(securityContext.userId))
+  }
+})
+
+// app/api/cubejs/v1/events/route.ts
+const eventsHandler = createEventsHandler({ semanticLayer, drizzle: db, schema, extractSecurityContext })
+export { eventsHandler as POST }
+```
+
+The body is `{ "events": [...] }` as `application/json`, at most 50 events and 64 KiB. Responses:
+
+- `202 { "accepted": n }`: the batch is valid. Next.js sends the response when the handler returns, so `identify` and the synchronous part of each sink run first. Keep them quick: work a sink waits on, such as a network call, doesn't hold the response, and each sink call has a timeout.
+- `400`: the body has no `events` array, or an event is not in the catalog or breaks its schema. The whole batch is dropped.
+- `413`: the batch is over 64 KiB or 50 events.
+- `415`: the request is not `application/json`, such as a cross-site form or `sendBeacon` request.
+- `429`: `allowRequest` returned something other than `true`.
+- `404`: no sink is registered, and `/meta` has no `usageEvents` field. `createCubeHandlers` then leaves out its `events` handler.
+
+User and tenant IDs come from `identify(securityContext)`, never from the
+request body: a `user.id` the browser sends is dropped. Client context, such as
+an analytics session ID, reaches sinks as `untrustedClientContext`.
+
+You can pass `usageEvents` to the handler options instead of the compiler, but
+each standalone handler factory builds its own compiler, so build the compiler
+yourself when you want to call `semanticLayer.usageEvents.drain()` before
+shutdown. When you pass `semanticLayer`, the handler's own `usageEvents` option
+is ignored with a warning.
+
+See [docs/usage-events.md](../../../docs/usage-events.md) for the events, what
+counts as a dashboard view, and the client setup.
+
 #### `createCubeHandlers(options)`
 
 Convenience function that creates all four handlers at once.
@@ -395,6 +448,9 @@ export { load as GET, load as POST }  // In load/route.ts
 export { meta as GET }                // In meta/route.ts
 ```
 
+The result also has `events` when the compiler has a usage-event sink, from
+`usageEvents` here or on the `semanticLayer` you pass.
+
 ### Configuration Options
 
 #### `NextAdapterOptions`
@@ -410,6 +466,9 @@ interface NextAdapterOptions<TSchema> {
   extractSecurityContext: (request: NextRequest, context?: RouteContext) => SecurityContext | Promise<SecurityContext>
   cors?: NextCorsOptions                         // CORS configuration
   runtime?: 'edge' | 'nodejs'                   // Runtime environment
+  usageEvents?: UsageEventsOptions               // Usage-event sinks, identify and allowRequest; see
+                                                  // createEventsHandler. Ignored, with a warning, when
+                                                  // `semanticLayer` is provided
 }
 ```
 

@@ -228,6 +228,7 @@ await server.listen({ port: 3000 })
 | `cors` | `FastifyCorsOptions` | ❌ | - | CORS configuration |
 | `basePath` | `string` | ❌ | `/cubejs-api/v1` | API base path |
 | `bodyLimit` | `number` | ❌ | `10485760` | JSON body parser limit (10MB) |
+| `usageEvents` | `UsageEventsOptions` | ❌ | - | Sinks for drizzle-cube's usage events, `identify` for the person and tenant behind a request, and an optional `allowRequest` rate limit. See [`POST /cubejs-api/v1/events`](#post-cubejs-apiv1events). Ignored, with a warning, when `semanticLayer` is provided |
 
 ### Security Context Function
 
@@ -409,6 +410,51 @@ Validate queries and analyze complexity.
 
 ### `GET /cubejs-api/v1/dry-run?query={encoded_query}`
 Validate queries via GET request.
+
+### `POST /cubejs-api/v1/events`
+Receives drizzle-cube's browser usage events, such as dashboard views, and
+hands them to the sinks in the `usageEvents` option. drizzle-cube's client
+sends events only after `/meta` reports a `usageEvents` field, which lists
+the event names and schema versions this endpoint accepts:
+
+```json
+{ "cubes": [...], "usageEvents": { "events": { "dashboard.view": [1], "dashboard.filter_change": [1], "portlet.export": [1] } } }
+```
+
+```typescript
+fastify.register(cubePlugin, {
+  cubes: [salesCube],
+  drizzle: db,
+  extractSecurityContext,
+  usageEvents: {
+    sinks: [{ name: 'analytics', handle: (events) => analytics.captureBatch(events) }],
+    // Leave userId out when there is none: sinks count each user.id as a person
+    identify: (ctx) => ({ userId: ctx.userId == null ? undefined : String(ctx.userId), tenantId: String(ctx.organisationId) }),
+    // Optional: your rate limit. drizzle-cube keeps no limiter of its own.
+    allowRequest: ({ securityContext }) => securityContext.userId != null && limiter.allow(String(securityContext.userId))
+  }
+})
+```
+
+The body is `{ "events": [...] }` as `application/json`, at most 50 events and 64 KiB. Responses:
+
+- `202 { "accepted": n }`: the batch is valid. Sinks receive it after the response, each under a timeout, so a slow or failing sink never delays the request.
+- `400`: the body has no `events` array, or an event is not in the catalog or breaks its schema. The whole batch is dropped.
+- `413`: the batch is over 64 KiB or 50 events.
+- `415`: the request is not `application/json`, such as a cross-site form or `sendBeacon` request.
+- `429`: `allowRequest` returned something other than `true`.
+- Without a sink, the adapter registers no event route, so a route of your own at that path keeps working, and `/meta` has no `usageEvents` field.
+
+User and tenant IDs come from `identify(securityContext)`, never from the
+request body: a `user.id` the browser sends is dropped. Client context, such as
+an analytics session ID, reaches sinks as `untrustedClientContext`.
+
+If you pass `semanticLayer`, give `usageEvents` to that `SemanticLayerCompiler`
+instead; the adapter's own option is then ignored with a warning. Owning the
+compiler also lets you call `semanticLayer.usageEvents.drain()` before shutdown.
+
+See [docs/usage-events.md](../../../docs/usage-events.md) for the events, what
+counts as a dashboard view, and the client setup.
 
 ## Schema Validation
 

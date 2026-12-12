@@ -6,17 +6,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 import { isPortletCopyAvailable, copyPortletToClipboard } from '../../utils/thumbnail.js'
-import { isExportAvailable, exportPortletToXlsx, portletXlsxFilename } from '../../utils/exportXlsx.js'
+import { isExportAvailable, downloadPortletXlsx, portletXlsxFilename } from '../../utils/exportXlsx.js'
 import type { PortletDebugDataEntry } from '../../stores/dashboardStore.js'
-import type { ChartExportHandler } from '../../types.js'
+import type { ChartExportHandler, ChartProps } from '../../types.js'
 
 export function usePortletCardActions(params: {
   portletTitle: string
   debugData?: PortletDebugDataEntry
   /** The export that the chart registered. It runs in place of the built-in export. */
   chartExport?: ChartExportHandler | null
+  /**
+   * Called when the viewer starts a built-in export. It returns what receives
+   * the export once its file is downloaded. A chart export reports itself
+   * through the chart's `onExported`.
+   */
+  startExport?: () => NonNullable<ChartProps['onExported']>
 }) {
-  const { portletTitle, debugData, chartExport } = params
+  const { portletTitle, debugData, chartExport, startExport } = params
   const { features } = useCubeFeatures()
 
   // State and ref for copy-to-clipboard functionality
@@ -87,13 +93,15 @@ export function usePortletCardActions(params: {
       return
     }
     if (!debugData) return
+    const reportExport = startExport?.()
     setExportInProgress(true)
     try {
-      await exportPortletToXlsx(portletTitle || 'export', debugData)
+      const rowCount = await downloadPortletXlsx(portletTitle || 'export', debugData)
+      if (rowCount !== null) reportExport?.({ format: 'xlsx', rowCount })
     } finally {
       setExportInProgress(false)
     }
-  }, [chartExport, debugData, exportInProgress, portletTitle])
+  }, [chartExport, debugData, exportInProgress, startExport, portletTitle])
 
   // Handler for copy-to-clipboard
   const handleCopyToClipboard = useCallback(async (event: React.MouseEvent | React.TouchEvent) => {

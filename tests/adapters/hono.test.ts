@@ -10,6 +10,15 @@ import {
 } from '../helpers/test-database'
 import { testSecurityContexts } from '../helpers/enhanced-test-data'
 import { createTestCubesForCurrentDatabase } from '../helpers/test-cubes'
+import {
+  batchClaimingUser,
+  oversizedBatch,
+  recordedUserIds,
+  recordingUsageEvents,
+  tooManyEventsBatch,
+  unknownEventBatch,
+  viewEvent
+} from '../helpers/usage-events'
 
 describe('Hono Adapter', () => {
   let app: Hono
@@ -680,6 +689,103 @@ describe('Hono Adapter', () => {
       expect(res.status).toBe(200)
       const data = await res.json() as any
       expect(data.result.tools).toBeDefined()
+    })
+  })
+
+  describe('usage events', () => {
+    const postEvents = (target: Hono, path: string, body: unknown) =>
+      target.request(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+
+    it('routes POST /events under the base path and delivers with identity from the security context', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const eventsApp = createCubeRoutes(createRoutesOptions({ usageEvents: options, basePath: '/api/analytics' }))
+
+      const meta = await eventsApp.request('/api/analytics/meta')
+      expect(meta.status).toBe(200)
+      const metaBody = await meta.json() as { usageEvents: { events: Record<string, number[]> } }
+      expect(metaBody.usageEvents.events).toHaveProperty('dashboard.view', [1])
+
+      const response = await postEvents(eventsApp, '/api/analytics/events', batchClaimingUser('someone-else'))
+      expect(response.status).toBe(202)
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      await vi.waitFor(() => expect(recordedUserIds(batches)).toEqual(['1']))
+    })
+
+    it.each([
+      ['an unknown event name', 400, unknownEventBatch],
+      ['a body over the byte bound', 413, oversizedBatch],
+      ['more events than the count bound', 413, tooManyEventsBatch]
+    ])('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
+      const { options, batches } = recordingUsageEvents()
+      const eventsApp = createCubeRoutes(createRoutesOptions({ usageEvents: options }))
+
+      const response = await postEvents(eventsApp, '/cubejs-api/v1/events', body)
+      expect(response.status).toBe(status)
+      expect(batches).toEqual([])
+    })
+
+    it('refuses a cross-site text/plain batch with 415 and dispatches nothing', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const eventsApp = createCubeRoutes(createRoutesOptions({ usageEvents: options }))
+
+      const response = await eventsApp.request('/cubejs-api/v1/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8', Origin: 'https://evil.example', Cookie: 'session=victim' },
+        body: JSON.stringify({ events: [viewEvent()] })
+      })
+
+      expect(response.status).toBe(415)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(batches).toEqual([])
+    })
+
+    it("leaves a host's own POST at the events path to the host when no sink is registered", async () => {
+      const host = new Hono()
+      host.route('/', createCubeRoutes(createRoutesOptions()))
+      host.post('/cubejs-api/v1/events', (c) => c.json({ host: true }))
+
+      const response = await postEvents(host, '/cubejs-api/v1/events', { events: [] })
+
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ host: true })
+    })
+
+    it('answers 404 and leaves /meta without usageEvents when no sink is registered', async () => {
+      const response = await postEvents(app, '/cubejs-api/v1/events', { events: [viewEvent()] })
+      expect(response.status).toBe(404)
+      const meta = await app.request('/cubejs-api/v1/meta')
+      expect(await meta.json()).not.toHaveProperty('usageEvents')
+    })
+
+    it("uses an injected compiler's registry and warns once about its own usageEvents option", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const injected = recordingUsageEvents()
+        const ignored = recordingUsageEvents()
+        const semanticLayer = new SemanticLayerCompiler({
+          drizzle: drizzleDb,
+          schema: currentSchema,
+          engineType: getTestDatabaseType() as 'postgres' | 'mysql' | 'sqlite',
+          usageEvents: injected.options
+        })
+        semanticLayer.registerCube(dynamicEmployeesCube)
+        const eventsApp = createCubeRoutes(createRoutesOptions({ semanticLayer, usageEvents: ignored.options }))
+
+        const response = await postEvents(eventsApp, '/cubejs-api/v1/events', { events: [viewEvent()] })
+        expect(response.status).toBe(202)
+        await semanticLayer.usageEvents.drain()
+
+        expect(injected.batches).toHaveLength(1)
+        expect(ignored.batches).toEqual([])
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(String(warn.mock.calls[0][0])).toContain('usageEvents')
+      } finally {
+        warn.mockRestore()
+      }
     })
   })
 

@@ -247,6 +247,24 @@ describe('usePortletQueryResults refresh path', () => {
     ]))
   })
 
+  it('reports a funnel waiting for a manual refresh after its query changes as having no current result', async () => {
+    const { wrapper } = createHookWrapper({ features: { manualRefresh: true } })
+    const { result, rerender } = renderHook(
+      (props: { query: ServerFunnelQuery }) => usePortletQueryResults(baseParams({ serverFunnelQuery: props.query, isFunnelMode: true })),
+      { wrapper, initialProps: { query: funnelQuery } }
+    )
+    await waitFor(() => expect(seen).toHaveLength(1))
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.isPlaceholderData).toBe(false)
+
+    rerender({ query: { funnel: { ...funnelQuery.funnel, steps: [{ name: 'Signup' }, { name: 'Checkout' }] } } })
+    await expectNoFetch(result)
+
+    expect(seen).toHaveLength(1)
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.isPlaceholderData).toBe(true)
+  })
+
   describe('computed-at', () => {
     it('is the cache time when the server answers from cache', async () => {
       const { result } = renderPortlet({ activeQuery: singleQuery }, { enableBatching: true })

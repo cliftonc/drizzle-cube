@@ -7,9 +7,8 @@
  * req/res to a port and route to these handlers; they hold no request-handling
  * logic of their own.
  *
- * The REST `/load` flow lives here directly; the other REST endpoints
- * (`meta`/`sql`/`dry-run`/`batch`/`explain`) and MCP POST are composed in from
- * `rest-handlers.ts` and `mcp-handler.ts`.
+ * The REST `/load` flow lives here directly; the other REST endpoints and MCP
+ * POST are composed in from `rest-handlers.ts` and `mcp-handler.ts`.
  *
  * NOTE: This REST `/load` is a DIFFERENT load orchestration from `handleLoad` in
  * `src/server/query-handlers.ts`. That one is the MCP/agent-flavored load
@@ -166,6 +165,7 @@ export function createCubeHttpHandler(options: CubeHttpHandlerOptions): CubeHttp
     handleDryRunPost: (port, ctx) => restHandlers.handleDryRunPost(withRestCacheHeaders(port), ctx),
     handleBatchPost: (port, ctx) => restHandlers.handleBatchPost(withRestCacheHeaders(port), ctx),
     handleExplainPost: (port, ctx) => restHandlers.handleExplainPost(withRestCacheHeaders(port), ctx),
+    handleEventsPost: (port, ctx) => restHandlers.handleEventsPost(withRestCacheHeaders(port), ctx),
     handleMcpPost,
     authorizeMcpStream
   }

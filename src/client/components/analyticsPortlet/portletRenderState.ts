@@ -10,6 +10,7 @@ import type { RetentionChartData } from '../../types/retention.js'
 import type { CubeQuery, MultiQueryConfig, ServerFunnelQuery } from '../../types.js'
 import type { ServerFlowQuery } from '../../types/flow.js'
 import type { ServerRetentionQuery } from '../../types/retention.js'
+import type { DashboardDataState } from '../../usage-events/DashboardUsageContext.js'
 
 export type PortletRenderKind =
   | 'config-required'
@@ -102,4 +103,19 @@ export function resolvePortletRenderKind(p: PortletRenderStateParams): PortletRe
   if (!hasValidDataForMode(p)) return p.rendersWithoutData ? 'chart' : 'no-data'
 
   return 'chart'
+}
+
+/**
+ * What the portlet's query state means for a dashboard view: `usable` for a
+ * current result, an empty one included; `failed` for an error; null while
+ * nothing current has loaded. It reads query state, not the view, so data kept
+ * from a previous query (placeholder data) never counts, and neither does a
+ * portlet with no query to run, such as a Markdown card.
+ */
+export function resolvePortletDataState(p: PortletRenderStateParams, isPlaceholderData: boolean): DashboardDataState {
+  if (p.shouldSkipQuery) return null
+  if (!p.eagerLoad && !p.isVisible) return null
+  if (p.error) return 'failed'
+  if (p.isLoading || isPlaceholderData || !hasValidDataForMode(p)) return null
+  return 'usable'
 }

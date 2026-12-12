@@ -10,12 +10,12 @@ const chartExportMock = vi.hoisted(() => ({ handler: null as ChartExportHandler 
 // The built-in XLSX export: whether exceljs is installed, and the export of the debug data
 const xlsxMocks = vi.hoisted(() => ({
   isExportAvailable: vi.fn(),
-  exportPortletToXlsx: vi.fn()
+  downloadPortletXlsx: vi.fn()
 }))
 vi.mock('../../../src/client/utils/exportXlsx', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../src/client/utils/exportXlsx')>()),
   isExportAvailable: xlsxMocks.isExportAvailable,
-  exportPortletToXlsx: xlsxMocks.exportPortletToXlsx
+  downloadPortletXlsx: xlsxMocks.downloadPortletXlsx
 }))
 
 // Freshness the mocked AnalyticsPortlet reports on mount, when set
@@ -1039,7 +1039,7 @@ describe('DashboardPortletCard', () => {
 
     beforeEach(() => {
       xlsxMocks.isExportAvailable.mockReset().mockResolvedValue(true)
-      xlsxMocks.exportPortletToXlsx.mockReset().mockResolvedValue(true)
+      xlsxMocks.downloadPortletXlsx.mockReset().mockResolvedValue(1)
       chartExportMock.handler = vi.fn(async () => {})
     })
 
@@ -1106,7 +1106,7 @@ describe('DashboardPortletCard', () => {
 
       expect(chartExportMock.handler).toHaveBeenCalledTimes(1)
       expect(chartExportMock.handler).toHaveBeenCalledWith({ fileName: 'sales-overview-20261103-AB12.xlsx' })
-      expect(xlsxMocks.exportPortletToXlsx).not.toHaveBeenCalled()
+      expect(xlsxMocks.downloadPortletXlsx).not.toHaveBeenCalled()
     })
 
     it('should call the chart export and not export the debug data when the card has both', async () => {
@@ -1117,7 +1117,7 @@ describe('DashboardPortletCard', () => {
       await user.click(await screen.findByTitle(DOWNLOAD))
 
       expect(chartExportMock.handler).toHaveBeenCalledTimes(1)
-      expect(xlsxMocks.exportPortletToXlsx).not.toHaveBeenCalled()
+      expect(xlsxMocks.downloadPortletXlsx).not.toHaveBeenCalled()
     })
 
     it('should disable Download with the title "Exporting..." until the chart export settles', async () => {

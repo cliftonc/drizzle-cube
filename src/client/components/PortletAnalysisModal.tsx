@@ -18,6 +18,7 @@ import RefreshSettings, {
 } from './portletAnalysisModal/RefreshSettings.js'
 import { useCubeFeatures } from '../providers/CubeFeaturesProvider.js'
 import { DEFAULT_MIN_REFRESH_INTERVAL_SECONDS, isRefreshFeatureEnabled } from '../utils/freshness.js'
+import { DashboardUsageProvider } from '../usage-events/DashboardUsageContext.js'
 
 interface PortletAnalysisModalProps {
   isOpen: boolean
@@ -334,20 +335,22 @@ export default function PortletAnalysisModal({
 
         {/* AnalysisBuilder content */}
         <div className="dc:flex-1 dc:min-h-0">
-          <AnalysisBuilder
-            ref={builderRef}
-            maxHeight="100%"
-            initialQuery={initialQuery}
-            initialChartConfig={initialChartConfig}
-            initialAnalysisType={initialAnalysisType}
-            initialFunnelState={initialFunnelState}
-            initialFlowState={initialFlowState}
-            initialRetentionState={initialRetentionState}
-            initialData={initialData}
-            colorPalette={colorPalette}
-            disableLocalStorage={true}
-            className="dc:h-full"
-          />
+          <DashboardUsageProvider value={null}>
+            <AnalysisBuilder
+              ref={builderRef}
+              maxHeight="100%"
+              initialQuery={initialQuery}
+              initialChartConfig={initialChartConfig}
+              initialAnalysisType={initialAnalysisType}
+              initialFunnelState={initialFunnelState}
+              initialFlowState={initialFlowState}
+              initialRetentionState={initialRetentionState}
+              initialData={initialData}
+              colorPalette={colorPalette}
+              disableLocalStorage={true}
+              className="dc:h-full"
+            />
+          </DashboardUsageProvider>
         </div>
       </div>
     </Modal>

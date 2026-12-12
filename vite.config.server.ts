@@ -7,15 +7,17 @@ export default defineConfig({
   plugins: [
     dts({
       // Emit one .d.ts per source file (NOT a bundled rollup) so declarations
-      // resolve under moduleResolution: nodenext/node16. entryRoot keeps the
-      // output flat at dist/server/* matching package.json#exports. See #877.
-      // outDirs mirrors the same declarations into dist/cjs/server for the
-      // require.types condition (CJS via the dist/cjs/package.json marker). #881.
+      // resolve under moduleResolution: nodenext/node16. See #877. entryRoot
+      // `src` writes src/server to dist/server, matching package.json#exports,
+      // and src/shared to dist/shared, where the server's public types import
+      // the usage-event catalog from. outDirs mirrors the same declarations
+      // into dist/cjs for the require.types condition (CJS via the
+      // dist/cjs/package.json marker). #881.
       insertTypesEntry: true,
-      include: ['src/server/**/*.ts'],
+      include: ['src/server/**/*.ts', 'src/shared/**/*.ts'],
       tsconfigPath: './tsconfig.server.json',
-      entryRoot: 'src/server',
-      outDirs: ['dist/server', 'dist/cjs/server']
+      entryRoot: 'src',
+      outDirs: ['dist', 'dist/cjs']
     }),
     cjsTypesMarker()
   ],

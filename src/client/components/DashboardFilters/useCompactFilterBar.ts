@@ -6,10 +6,16 @@
  * inline implementation.
  */
 
-import { useState, useCallback, useMemo, useRef } from 'react'
-import type { DashboardFilter, SimpleFilter } from '../../types.js'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import type { DashboardFilter, PortletConfig, SimpleFilter } from '../../types.js'
 import { stableStringify } from '../../shared/queryKey.js'
 import { settlePendingChanges, type PendingChanges } from '../../shared/pendingChanges.js'
+import { DAY_MS, dateRangeSpanMs, simpleFilterDateRange } from '../../utils/autoGranularity.js'
+import { mappingIncludesFilter } from '../../utils/filterUtils.js'
+import { useDashboardUsage, type DashboardUsage, type DashboardVisitEventSend } from '../../usage-events/DashboardUsageContext.js'
+import type { UsageEventAttributes } from '../../providers/UsageEventsProvider.js'
+import { USAGE_EVENT_ATTRIBUTE, USAGE_EVENT_LIMITS } from '../../../shared/usage-events/catalog.js'
+import { isUsageEventToken } from '../../../shared/usage-events/validate.js'
 import {
   detectPresetFromDateRange,
   calculateDateRange,
@@ -27,11 +33,72 @@ export function findDateControlFilter(filters: DashboardFilter[]): DashboardFilt
   )
 }
 
+const NO_PORTLETS: readonly PortletConfig[] = []
+
+/**
+ * How long a filter change waits for another change to the same filter before
+ * its `dashboard.filter_change` goes out, so typing a value sends one event.
+ */
+export const FILTER_CHANGE_SETTLE_MS = 1000
+
+/** A filter change whose event waits for the filter to settle. */
+interface PendingFilterChange {
+  filterId: string
+  /** The visit the change happened in. */
+  usage: DashboardUsage
+  /** Sends the event in that visit with the credentials of the viewer's request, even after the bar moves on. */
+  send: DashboardVisitEventSend
+  attributes: UsageEventAttributes
+  timer: ReturnType<typeof setTimeout>
+}
+
+/**
+ * The `dashboard.filter_change` attributes of a requested filter, or null for a
+ * group filter, which the event can't describe. The universal time filter has
+ * no cube member of its own, so its event leaves the member out. They hold the
+ * number of values and the length of a date range in days, never the values or
+ * dates themselves. The reached portlets
+ * are those whose mapping includes the filter, in dashboard order; an ID the
+ * catalog would refuse is left out, and so is any past its list limit, so the
+ * event is never dropped for them.
+ */
+function filterChangeAttributes(changed: DashboardFilter, portlets: readonly PortletConfig[]): UsageEventAttributes | null {
+  if (!('member' in changed.filter)) return null
+  const filter = changed.filter
+  const range = filter.operator === 'inDateRange' ? simpleFilterDateRange(filter) : undefined
+  const values = range === undefined ? (filter.values ?? []) : Array.isArray(range) ? range : [range]
+  const spanMs = range === undefined ? null : dateRangeSpanMs(range)
+  const portletIds = portlets
+    .filter(portlet => mappingIncludesFilter(portlet.dashboardFilterMapping, changed.id))
+    .map(portlet => portlet.id)
+    .filter(isUsageEventToken)
+    .slice(0, USAGE_EVENT_LIMITS.maxListItems)
+  return {
+    ...(!changed.isUniversalTime && { [USAGE_EVENT_ATTRIBUTE.filterMember]: filter.member }),
+    [USAGE_EVENT_ATTRIBUTE.filterOperator]: filter.operator,
+    [USAGE_EVENT_ATTRIBUTE.filterValueCount]: values.length,
+    ...(spanMs !== null && { [USAGE_EVENT_ATTRIBUTE.filterRangeDays]: Math.ceil(spanMs / DAY_MS) }),
+    [USAGE_EVENT_ATTRIBUTE.filterPortletIds]: portletIds
+  }
+}
+
+interface CompactFilterBarOptions {
+  /** Whether the date control may create a universal time filter when the dashboard has none (default true) */
+  allowDateFilterCreation?: boolean
+  /** In edit mode, requests send no usage event (default false) */
+  isEditMode?: boolean
+  /** The dashboard's portlets, whose filter mappings say which ones a filter reaches */
+  portlets?: readonly PortletConfig[]
+}
+
 export function useCompactFilterBar(
   dashboardFilters: DashboardFilter[],
   onDashboardFiltersChange: (filters: DashboardFilter[], changedFilterId: string) => void,
-  allowDateFilterCreation = true
+  { allowDateFilterCreation = true, isEditMode = false, portlets = NO_PORTLETS }: CompactFilterBarOptions = {}
 ) {
+  // The visit of the dashboard this bar is on, or null without a dashboard ID
+  const dashboardUsage = useDashboardUsage()
+
   // Dropdown state
   const [showCustomDropdown, setShowCustomDropdown] = useState(false)
   const [showXTDDropdown, setShowXTDDropdown] = useState(false)
@@ -92,6 +159,29 @@ export function useCompactFilterBar(
   // in order keeps every pick.
   const requested = useRef<(PendingChanges & { filters: DashboardFilter[] }) | null>(null)
 
+  // The latest change whose event is waiting for its filter to settle
+  const pendingChange = useRef<PendingFilterChange | null>(null)
+
+  const sendPendingChange = useCallback(() => {
+    const pending = pendingChange.current
+    if (!pending) return
+    pendingChange.current = null
+    clearTimeout(pending.timer)
+    pending.send('dashboard.filter_change', pending.attributes)
+  }, [])
+
+  // A change still waiting when the bar unmounts goes out at once
+  useEffect(() => sendPendingChange, [sendPendingChange])
+
+  // Holds a change's event until its filter has been unchanged for the settle
+  // time. A change to another filter, or in another visit, sends the held one first.
+  const recordChange = useCallback((filterId: string, usage: DashboardUsage, send: DashboardVisitEventSend, attributes: UsageEventAttributes) => {
+    const pending = pendingChange.current
+    if (pending && (pending.filterId !== filterId || pending.usage !== usage)) sendPendingChange()
+    if (pendingChange.current) clearTimeout(pendingChange.current.timer)
+    pendingChange.current = { filterId, usage, send, attributes, timer: setTimeout(sendPendingChange, FILTER_CHANGE_SETTLE_MS) }
+  }, [sendPendingChange])
+
   // Requests one changed filter, unless the latest request or the accepted values already have it.
   const requestChange = useCallback((change: (filters: DashboardFilter[]) => DashboardFilter | undefined) => {
     const accepted = stableStringify(dashboardFilters)
@@ -105,8 +195,14 @@ export function useCompactFilterBar(
     const key = stableStringify(updatedFilters)
     if (key === stableStringify(base)) return
     requested.current = { source: accepted, pending: [...(pending?.pending ?? []), key], filters: updatedFilters }
+    // Bound before the host hears of the change, so the event keeps the
+    // credentials of the viewer's request even if the host switches them at once
+    const send = isEditMode ? undefined : dashboardUsage?.bind()
     onDashboardFiltersChange(updatedFilters, changed.id)
-  }, [dashboardFilters, onDashboardFiltersChange])
+    if (!send || !dashboardUsage) return
+    const attributes = filterChangeAttributes(changed, portlets)
+    if (attributes) recordChange(changed.id, dashboardUsage, send, attributes)
+  }, [dashboardFilters, onDashboardFiltersChange, isEditMode, dashboardUsage, portlets, recordChange])
 
   // Handle date range change (preset, custom, or XTD)
   const handleDateRangeChange = useCallback((newDateRange: string | string[]) => {

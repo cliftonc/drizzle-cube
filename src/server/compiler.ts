@@ -15,7 +15,8 @@ import type {
   ExplainOptions,
   ExplainResult,
   ExecutionOptions,
-  RLSSetupFn
+  RLSSetupFn,
+  UsageEventsOptions
 } from './types/index.js'
 import { createDatabaseExecutor } from './executors/index.js'
 import { QueryExecutor } from './executor.js'
@@ -33,6 +34,7 @@ import type { QueryValidationResult } from './query-validator.js'
 import type { PlanOptimiser } from './logical-plan/index.js'
 import type { DatabaseCapabilities } from './adapters/base-adapter.js'
 import { t } from '../i18n/runtime.js'
+import { UsageEventRegistry } from './usage-events/registry.js'
 import { warnInvalidDimensionCategories } from './dimension-category-meta.js'
 
 // Re-exported for backward compatibility — the implementation now lives in
@@ -128,6 +130,12 @@ export class SemanticLayerCompiler {
   private rlsSetup?: RLSSetupFn
   private planOptimiser?: PlanOptimiser
   private capabilityOverrides?: Partial<DatabaseCapabilities>
+  /**
+   * Usage-event sinks and identity mapping from the `usageEvents` option.
+   * Handlers dispatch browser events through it; call `drain()` before
+   * shutdown to let dispatches in flight finish.
+   */
+  readonly usageEvents: UsageEventRegistry
 
   // Database ingredients — stored so we can create a fresh executor per request.
   // This avoids sharing mutable state between concurrent requests, which is
@@ -183,6 +191,13 @@ export class SemanticLayerCompiler {
      * it to your own logger or metrics.
      */
     onCubeSetRegistered?: (info: CubeSetRegistrationInfo) => void
+    /**
+     * Sinks that receive drizzle-cube's usage events, such as dashboard views,
+     * and how to identify the person and tenant behind a request. With no
+     * sinks, drizzle-cube emits nothing. Invalid sinks or hooks are skipped
+     * with a warning here, at construction.
+     */
+    usageEvents?: UsageEventsOptions
   }) {
     if (options?.databaseExecutor) {
       // Extract ingredients from pre-built executor
@@ -201,6 +216,7 @@ export class SemanticLayerCompiler {
     this.contextToCubeSetId = options?.contextToCubeSetId
     this.missingCubeSet = options?.missingCubeSet ?? 'base'
     this.onCubeSetRegistered = options?.onCubeSetRegistered
+    this.usageEvents = new UsageEventRegistry(options?.usageEvents)
   }
 
   /**

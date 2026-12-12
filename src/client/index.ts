@@ -264,6 +264,11 @@ export type {
   CubeQuery,
   CubeQueryOptions,
   CubeApiOptions,
+  // Usage-event types
+  UsageEventsClientOptions,
+  UsageEventClientContext,
+  UsageEventPayload,
+  DashboardEntryType,
   CubeValidationIssue,
   CubeValidationReason,
   ChartPagination,

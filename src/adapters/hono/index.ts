@@ -20,7 +20,8 @@ import type {
   DrizzleDatabase,
   Cube,
   CacheConfig,
-  RLSSetupFn
+  RLSSetupFn,
+  UsageEventsOptions
 } from '../../server/index.js'
 import type { AgentConfig } from '../../server/agent/types.js'
 import { SemanticLayerCompiler } from '../../server/compiler.js'
@@ -36,6 +37,7 @@ import {
 } from '../mcp-transport.js'
 import { handleAgentChatRequest } from './agent-handler.js'
 import { ensureClientRequestHeaders } from '../cors-headers.js'
+import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
 import { createCubeHttpHandler, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
 
 /**
@@ -168,6 +170,16 @@ export interface HonoAdapterOptions {
    * to configure RLS (e.g., set JWT claims and switch Postgres roles), then runs the query.
    */
   rlsSetup?: RLSSetupFn
+
+  /**
+   * Sinks for drizzle-cube's usage events, such as dashboard views, and how to
+   * identify the person and tenant behind a request. With a sink registered,
+   * `/meta` lists the supported events and `POST {basePath}/events` accepts
+   * them; with none, that endpoint answers 404 and the browser sends nothing.
+   * Ignored, with a warning, when `semanticLayer` is provided: pass it to that
+   * compiler instead.
+   */
+  usageEvents?: UsageEventsOptions
 }
 
 /**
@@ -206,12 +218,14 @@ export function createCubeRoutes(
   }
 
   // Use provided semantic layer or create a new one
+  warnIfUsageEventsIgnored(options)
   const semanticLayer = options.semanticLayer ?? new SemanticLayerCompiler({
     drizzle,
     schema,
     engineType,
     cache,
-    rlsSetup: options.rlsSetup
+    rlsSetup: options.rlsSetup,
+    usageEvents: options.usageEvents
   })
 
   // Register cubes only when we created the compiler (not caller-managed)
@@ -247,6 +261,10 @@ export function createCubeRoutes(
   app.post(`${basePath}/dry-run`, (c) => httpHandler.handleDryRunPost(createHonoPort(c), baseContext(c)))
   app.get(`${basePath}/dry-run`, (c) => httpHandler.handleDryRunGet(createHonoPort(c), baseContext(c)))
   app.post(`${basePath}/explain`, (c) => httpHandler.handleExplainPost(createHonoPort(c), baseContext(c)))
+  // Registered only with a sink, so a host's own route at this path keeps working.
+  if (semanticLayer.usageEvents.enabled) {
+    app.post(`${basePath}/events`, (c) => httpHandler.handleEventsPost(createHonoPort(c), baseContext(c)))
+  }
 
   // ============================================
   // Agent (Agentic AI Notebook) Endpoint

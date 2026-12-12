@@ -13,8 +13,8 @@ HTTP + MCP adapter layer: maps Cube.js-compatible endpoints onto Express, Fastif
 | express/index.ts | `ExpressAdapterOptions`, `createCubeRouter`, `mountCubeRoutes`, `createCubeApp` | Express router/app factory. Thin: maps req/res to an `McpHttpPort` and routes REST + MCP POST to the core. Only the agent/chat SSE stream and the long-lived GET/DELETE `/mcp` lifecycle remain inline (inherently transport-bound). |
 | fastify/index.ts | `FastifyAdapterOptions`, `cubePlugin`, `registerCubeRoutes`, `createCubeApp` | Fastify plugin + app factory. Thin: maps request/reply to an `McpHttpPort` and routes REST + MCP POST to the core (route-level `bodyLimit`/`schema` preserved). Only the agent/chat SSE stream and the GET/DELETE `/mcp` lifecycle remain inline (transport-bound). |
 | hono/index.ts | `HonoAdapterOptions`, `createCubeRoutes`, `mountCubeRoutes`, `createCubeApp` | Hono routes/app factory. Thin: maps the `Context` to an `McpHttpPort` and routes REST + MCP POST to the core. Agent/chat (`hono/agent-handler.ts`) and the GET/DELETE `/mcp` lifecycle remain inline (transport-bound). |
-| core/index.ts | `HttpPort`, `McpHttpPort`, `createCubeHttpHandler`, `CubeHttpHandler`, `CubeHttpHandlerOptions`, `RestHandlers`, `BaseSecurityContextThunk`, `HeaderReader`, `withLocaleFromHeaders`, `resolveSecurityContext`, `withRestCacheHeaders`, `REST_CACHE_CONTROL` | Framework-agnostic HTTP handler seam — generic `HttpPort<TRes>` (REST) + `McpHttpPort<TRes>` (MCP) ports and the deep `createCubeHttpHandler` core. Covers all REST endpoints (`load`/`meta`/`sql`/`dry-run`/`batch`/`explain`, GET+POST where applicable) **and** MCP POST dispatch. Public so third parties can build adapters for other frameworks. **All four adapters (Express, Fastify, Hono, Next.js) are migrated onto it** — each holds only req/res→port translation + routing. One core, four call sites. |
-| nextjs/index.ts | `NextAdapterOptions`, `createLoadHandler`, `createMetaHandler`, `createSqlHandler`, `createDryRunHandler`, `createBatchHandler`, `createExplainHandler`, `createDiscoverHandler`, `createSuggestHandler`, `createValidateHandler`, `createMcpRpcHandler`, `createAgentChatHandler`, `createCubeHandlers` | Next.js App Router — individual handler creators (not a router). The Cube.js REST endpoints + MCP POST route through the core via a per-request `NextRequest`→port mapping (CORS headers attached by the port); the AI-discovery helpers (`discover`/`suggest`/`validate`/`mcp-load`, Next.js-only) and the transport-bound flows (agent/chat SSE, MCP GET stream) stay inline. |
+| core/index.ts | `HttpPort`, `McpHttpPort`, `createCubeHttpHandler`, `CubeHttpHandler`, `CubeHttpHandlerOptions`, `RestHandlers`, `BaseSecurityContextThunk`, `HeaderReader`, `withLocaleFromHeaders`, `resolveSecurityContext`, `withRestCacheHeaders`, `REST_CACHE_CONTROL` | Framework-agnostic HTTP handler seam — generic `HttpPort<TRes>` (REST) + `McpHttpPort<TRes>` (MCP) ports and the deep `createCubeHttpHandler` core. Covers all REST endpoints (`load`/`meta`/`sql`/`dry-run`/`batch`/`explain`/`events`, GET+POST where applicable) **and** MCP POST dispatch. Public so third parties can build adapters for other frameworks. **All four adapters (Express, Fastify, Hono, Next.js) are migrated onto it** — each holds only req/res→port translation + routing. One core, four call sites. |
+| nextjs/index.ts | `NextAdapterOptions`, `createLoadHandler`, `createMetaHandler`, `createSqlHandler`, `createDryRunHandler`, `createBatchHandler`, `createExplainHandler`, `createEventsHandler`, `createDiscoverHandler`, `createSuggestHandler`, `createValidateHandler`, `createMcpRpcHandler`, `createAgentChatHandler`, `createCubeHandlers` | Next.js App Router — individual handler creators (not a router). The Cube.js REST endpoints + MCP POST route through the core via a per-request `NextRequest`→port mapping (CORS headers attached by the port); the AI-discovery helpers (`discover`/`suggest`/`validate`/`mcp-load`, Next.js-only) and the transport-bound flows (agent/chat SSE, MCP GET stream) stay inline. |
 
 ## API Endpoints
 
@@ -28,6 +28,7 @@ All adapters expose the same Cube.js-compatible surface:
 | POST, GET | /cubejs-api/v1/sql | Generate SQL |
 | POST, GET | /cubejs-api/v1/dry-run | Query dry-run |
 | POST | /cubejs-api/v1/explain | EXPLAIN plan |
+| POST | /cubejs-api/v1/events | Browser usage events for the compiler's sinks (404 when none is registered) |
 | POST | /cubejs-api/v1/discover | AI discovery |
 | POST | /cubejs-api/v1/suggest | AI suggestions |
 | POST | /cubejs-api/v1/validate | Query validation |
@@ -54,6 +55,7 @@ All framework option interfaces extend the same shape:
 | `mcp` | no | MCP endpoint config (default enabled) |
 | `agent` | no | Agentic AI chat config (requires `@anthropic-ai/sdk`) |
 | `rlsSetup` | no | Row-Level Security transaction setup |
+| `usageEvents` | no | Usage-event sinks, `identify` and `allowRequest`, forwarded to the compiler the adapter builds; ignored with a warning when `semanticLayer` is passed |
 
 ## Structural Difference: Next.js
 

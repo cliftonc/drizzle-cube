@@ -18,7 +18,8 @@ import type {
   DrizzleDatabase,
   Cube,
   CacheConfig,
-  RLSSetupFn
+  RLSSetupFn,
+  UsageEventsOptions
 } from '../../server/index.js'
 import type { AgentConfig } from '../../server/agent/types.js'
 import { SemanticLayerCompiler } from '../../server/compiler.js'
@@ -34,6 +35,7 @@ import {
   serializeSseEvent
 } from '../mcp-transport.js'
 import { ensureClientRequestHeaders } from '../cors-headers.js'
+import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
 import { createCubeHttpHandler, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
 
 /**
@@ -159,6 +161,16 @@ export interface ExpressAdapterOptions {
    * to configure RLS (e.g., set JWT claims and switch Postgres roles), then runs the query.
    */
   rlsSetup?: RLSSetupFn
+
+  /**
+   * Sinks for drizzle-cube's usage events, such as dashboard views, and how to
+   * identify the person and tenant behind a request. With a sink registered,
+   * `/meta` lists the supported events and `POST {basePath}/events` accepts
+   * them; with none, that endpoint answers 404 and the browser sends nothing.
+   * Ignored, with a warning, when `semanticLayer` is provided: pass it to that
+   * compiler instead.
+   */
+  usageEvents?: UsageEventsOptions
 }
 
 type CorsStaticOrigin = boolean | string | RegExp | Array<boolean | string | RegExp>
@@ -253,12 +265,14 @@ export function createCubeRouter(
   router.use(express.urlencoded({ extended: true, limit: jsonLimit }))
 
   // Create semantic layer and register all cubes
+  warnIfUsageEventsIgnored(options)
   const semanticLayer = options.semanticLayer ?? new SemanticLayerCompiler({
     drizzle,
     schema,
     engineType,
     cache,
-    rlsSetup: options.rlsSetup
+    rlsSetup: options.rlsSetup,
+    usageEvents: options.usageEvents
   })
 
   // Register cubes only when we created the compiler (not caller-managed)
@@ -321,6 +335,13 @@ export function createCubeRouter(
   router.post(`${basePath}/explain`, async (req: Request, res: Response) => {
     await httpHandler.handleExplainPost(createExpressPort(req, res), baseContext(req, res))
   })
+
+  // Registered only with a sink, so a host's own route at this path keeps working.
+  if (semanticLayer.usageEvents.enabled) {
+    router.post(`${basePath}/events`, async (req: Request, res: Response) => {
+      await httpHandler.handleEventsPost(createExpressPort(req, res), baseContext(req, res))
+    })
+  }
 
   // ============================================
   // Agent (Agentic AI Notebook) Endpoint

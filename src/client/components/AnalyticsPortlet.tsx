@@ -16,9 +16,10 @@ import { usePortletDeadMembers } from './analyticsPortlet/usePortletDeadMembers.
 import { usePortletQueryResults } from './analyticsPortlet/usePortletQueryResults.js'
 import { usePortletVisibility } from './analyticsPortlet/usePortletVisibility.js'
 import { usePortletDebugData } from './analyticsPortlet/usePortletDebugData.js'
-import { resolvePortletRenderKind } from './analyticsPortlet/portletRenderState.js'
+import { resolvePortletDataState, resolvePortletRenderKind, type PortletRenderStateParams } from './analyticsPortlet/portletRenderState.js'
 import { PortletChartView } from './analyticsPortlet/PortletChartView.js'
 import { PortletStateView } from './analyticsPortlet/PortletStates.js'
+import { useDashboardResultReport } from '../usage-events/useDashboardResultReport.js'
 
 // Memoize component to prevent re-renders when props haven't changed
 const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPortletProps>(({
@@ -40,7 +41,8 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
   hasIntervalRefresh = false,
   onDebugDataReady,
   onFreshnessChange,
-  onExportReady
+  onExportReady,
+  onExported
 }, ref) => {
   // The start view state is read one time, on mount, like the chart components do
   const [startViewState] = useState(() => initialViewState)
@@ -136,6 +138,7 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
     resultSet,
     isLoading,
     isFetching,
+    isPlaceholderData,
     error,
     multiQueryData,
     flowChartData,
@@ -246,7 +249,7 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
   const hasMandatoryFields = !shouldSkipQuery && chartTypeConfig.dropZones.some(zone => zone.mandatory === true)
 
   // Decide which view to render based on the resolved query state
-  const renderKind = resolvePortletRenderKind({
+  const renderState: PortletRenderStateParams = {
     hasChartConfig: !!chartConfig,
     hasMandatoryFields,
     shouldSkipQuery,
@@ -271,6 +274,13 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
     multiQueryData,
     flowChartData,
     retentionChartData
+  }
+  const renderKind = resolvePortletRenderKind(renderState)
+
+  const onDataStateChange = useDashboardResultReport({
+    query,
+    fetchesOwnData,
+    queryDataState: resolvePortletDataState(renderState, isPlaceholderData)
   })
 
   // Markdown disclosure state survives query loading. Other chart views reset
@@ -334,7 +344,9 @@ const AnalyticsPortlet = React.memo(forwardRef<AnalyticsPortletRef, AnalyticsPor
         initialViewState={chartType === 'markdown' ? chartViewStateRef.current : startViewState?.chart}
         onViewStateChange={handleChartViewStateChange}
         onExportReady={onExportReady}
+        onExported={onExported}
         refreshId={refreshId}
+        onDataStateChange={onDataStateChange}
       />
     </div>
   )
