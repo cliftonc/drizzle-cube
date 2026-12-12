@@ -19,6 +19,11 @@ export function isPostgresTimestampWithTimezone(field: AnyColumn | SQL): boolean
   return (is(field, PgTimestamp) || is(field, PgTimestampString)) && field.withTimezone
 }
 
+/** Interpret a UTC calendar boundary as an instant for comparison with timestamptz. */
+export function postgresUtcInstant(boundary: SQL): SQL {
+  return sql`(${boundary} AT TIME ZONE 'UTC')`
+}
+
 export class PostgresAdapter extends BaseDatabaseAdapter {
   getEngineType(): 'postgres' {
     return 'postgres'

@@ -11,6 +11,7 @@ import { getTestDatabaseType } from './helpers/test-database'
 describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension buckets', () => {
   const events = pgTable('utc_bucket_events', {
     id: integer('id').primaryKey(),
+    userId: integer('user_id'),
     tenant: integer('tenant').notNull(),
     occurredAt: timestamp({ withTimezone: true }).notNull(),
     atString: timestamp('at_string', { withTimezone: true, mode: 'string' }).notNull(),
@@ -38,6 +39,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       },
       dimensions: {
         id: { name: 'id', type: 'number', primaryKey: true, sql: events.id },
+        userId: { name: 'userId', type: 'number', sql: events.userId },
         occurredAt: { name: 'occurredAt', type: 'time', sql: events.occurredAt },
         atString: { name: 'atString', type: 'time', sql: () => events.atString },
         wallClock: { name: 'wallClock', type: 'time', sql: events.wallClock },
@@ -62,7 +64,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
 
     await client`CREATE TEMP TABLE utc_bucket_events (
       id integer PRIMARY KEY, tenant integer NOT NULL, occurred_at timestamptz NOT NULL,
-      at_string timestamptz, wall_clock timestamp, calendar_date date
+      at_string timestamptz, wall_clock timestamp, calendar_date date, user_id integer
     )`
     await client`INSERT INTO utc_bucket_events VALUES
       (1, 1, '2026-12-07 00:30:00+00', '2026-12-07 00:30:00+00', '2026-12-07 00:30:00', '2026-12-07'),
@@ -71,6 +73,13 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       (4, 2, '2026-12-07 00:30:00+00', NULL, NULL, NULL),
       (5, 3, '2026-12-07 08:00:00+00', NULL, NULL, NULL),
       (6, 3, '2026-12-07 08:30:00+00', NULL, NULL, NULL)`
+    // The last hour of this UTC week falls after the US daylight-saving transition.
+    await client`INSERT INTO utc_bucket_events (id, tenant, user_id, occurred_at) VALUES
+      (7, 4, 1, '2026-03-02 00:30:00+00'),
+      (8, 4, 2, '2026-03-08 23:30:00+00'),
+      (9, 4, 1, '2026-03-09 00:30:00+00'),
+      (10, 4, 3, '2026-03-09 00:00:00+00'),
+      (11, 5, 4, '2026-03-05 12:00:00+00')`
     await client`CREATE TEMP TABLE utc_bucket_tenants (id integer PRIMARY KEY)`
     await client`INSERT INTO utc_bucket_tenants VALUES (3)`
     await client`CREATE TEMP TABLE utc_bucket_schedule (occurred_at timestamptz PRIMARY KEY, label text NOT NULL)`
@@ -117,6 +126,43 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     expect(JSON.parse(JSON.stringify(result.data))).toEqual([
       { [dimension]: `${day}T00:00:00.000Z`, 'Events.count': 1 }
     ])
+  })
+
+  it.each(['UTC', 'America/Los_Angeles', 'Pacific/Auckland'])('keeps UTC cohort entry and return weeks in %s', async zone => {
+    await client`SELECT set_config('TimeZone', ${zone}, false)`
+    const query: SemanticQuery = {
+      retention: {
+        timeDimension: 'Events.occurredAt', bindingKey: 'Events.userId',
+        dateRange: { start: '2026-03-02', end: '2026-03-08' },
+        granularity: 'week', periods: 1, retentionType: 'classic'
+      }
+    }
+    const tenant = { organisationId: 4 }
+    const result = await compiler.execute(query, tenant)
+    expect(result.data).toEqual([
+      { period: 0, cohortSize: 2, retainedUsers: 2, retentionRate: 1 },
+      { period: 1, cohortSize: 2, retainedUsers: 1, retentionRate: 0.5 }
+    ])
+    const { sql: querySql } = await compiler.dryRun(query, tenant)
+    expect(querySql.match(/"occurred_at" >= /g)).toHaveLength(2)
+    expect(querySql).toMatch(/"occurred_at" < /)
+  })
+
+  it.each([
+    ['Events.atString', '2026-12-07', 1],
+    ['Events.wallClock', '2026-12-07', 1],
+    ['Events.calendarDate', '2026-12-07', 1],
+    ['Events.localAt', '2026-12-06', 2]
+  ] as const)('respects the calendar of %s for rolling retention', async (timeDimension, day, expected) => {
+    await client`SET TIME ZONE 'America/Los_Angeles'`
+    const result = await compiler.execute({
+      retention: {
+        timeDimension, bindingKey: 'Events.id',
+        dateRange: { start: day, end: day },
+        granularity: 'day', periods: 1, retentionType: 'rolling'
+      }
+    }, context)
+    expect(result.data[0]).toMatchObject({ period: 0, cohortSize: expected, retainedUsers: expected })
   })
 
   it('uses the original timestamp for range predicates', async () => {
