@@ -670,12 +670,8 @@ function getUtcBucketRange(periodValue: unknown, granularity: string): [string, 
   const date = new Date(value)
   if (isNaN(date.getTime())) return null
 
-  const year = date.getUTCFullYear()
   const month = date.getUTCMonth()
   const day = date.getUTCDate()
-  const hour = date.getUTCHours()
-  const minute = date.getUTCMinutes()
-  const second = date.getUTCSeconds()
   let start: number
   let end: number
 
@@ -691,25 +687,22 @@ function getUtcBucketRange(periodValue: unknown, granularity: string): [string, 
       break
     }
     case 'week':
-      // Preserve the week boundary reported by the query engine.
-      start = date.setUTCHours(0, 0, 0, 0)
-      end = date.setUTCDate(day + 7)
-      break
     case 'day':
-      start = Date.UTC(year, month, day)
-      end = Date.UTC(year, month, day + 1)
+      // Start on the UTC date returned by the query, even for non-Monday weeks.
+      start = date.setUTCHours(0, 0, 0, 0)
+      end = date.setUTCDate(day + (granularity === 'week' ? 7 : 1))
       break
     case 'hour':
-      start = Date.UTC(year, month, day, hour)
-      end = Date.UTC(year, month, day, hour + 1)
+      start = date.setUTCMinutes(0, 0, 0)
+      end = date.setUTCHours(date.getUTCHours() + 1)
       break
     case 'minute':
-      start = Date.UTC(year, month, day, hour, minute)
-      end = Date.UTC(year, month, day, hour, minute + 1)
+      start = date.setUTCSeconds(0, 0)
+      end = date.setUTCMinutes(date.getUTCMinutes() + 1)
       break
     case 'second':
-      start = Date.UTC(year, month, day, hour, minute, second)
-      end = Date.UTC(year, month, day, hour, minute, second + 1)
+      start = date.setUTCMilliseconds(0)
+      end = date.setUTCSeconds(date.getUTCSeconds() + 1)
       break
     default:
       return null
@@ -727,16 +720,10 @@ function getDateRangeForPeriod(
   periodValue: unknown,
   granularity: string
 ): [string, string] {
-  const label = String(periodValue)
-  if (granularity === 'week' || granularity === 'month' || granularity === 'quarter' || granularity === 'year') {
-    const range = getUtcBucketRange(periodValue, granularity)
-    if (!range) return [label, label]
-    // Drill to Day takes inclusive dates. Details uses the exclusive upper bound.
-    const lastDay = new Date(Date.parse(range[1]) - 1)
-    return [range[0].split('T')[0], lastDay.toISOString().split('T')[0]]
-  }
+  const range = getUtcBucketRange(periodValue, granularity)
+  if (!range) return [String(periodValue), String(periodValue)]
 
-  const date = new Date(label)
-  const day = isNaN(date.getTime()) ? label : date.toISOString().split('T')[0]
-  return [day, day]
+  // Drill filters use inclusive calendar dates. Details uses the exclusive end.
+  const lastDay = new Date(Date.parse(range[1]) - 1)
+  return [range[0].split('T')[0], lastDay.toISOString().split('T')[0]]
 }

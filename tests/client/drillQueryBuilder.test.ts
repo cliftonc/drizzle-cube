@@ -408,6 +408,31 @@ describe('drillQueryBuilder', () => {
         }
       })
 
+      it.each([
+        ['America/Los_Angeles', 'hour', 'minute', '2026-04-15 23:00'],
+        ['Pacific/Auckland', 'hour', 'minute', '2026-04-15 01:00'],
+        ['Pacific/Auckland', 'day', 'hour', '2026-04-15 00:00:00'],
+        ['America/Los_Angeles', 'minute', 'second', '0099-12-31 23:59']
+      ] as const)('keeps the UTC date in %s when drilling from %s to %s', (zone, granularity, targetGranularity, label) => {
+        vi.stubEnv('TZ', zone)
+        try {
+          const query: CubeQuery = {
+            measures: ['Sales.revenue'],
+            timeDimensions: [{ dimension: 'Sales.orderDate', granularity }]
+          }
+          const option: DrillOption = {
+            id: 'time-down', label: 'Drill down', type: 'drillDown',
+            icon: 'time', targetGranularity, scope: 'portlet'
+          }
+          const result = buildDrillQuery(option, createClickEvent('Sales.revenue', label), query, meta)
+
+          const day = label.slice(0, 10)
+          expect(result.query.timeDimensions?.[0].dateRange).toEqual([day, day])
+        } finally {
+          vi.unstubAllEnvs()
+        }
+      })
+
       it('should change granularity and add date range filter', () => {
         const query: CubeQuery = {
           measures: ['Sales.revenue'],
