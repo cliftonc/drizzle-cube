@@ -465,6 +465,55 @@ function planSubtotalRollup(
   return {}
 }
 
+/**
+ * An unfiltered population count includes parents with no assignments. Count
+ * them at their own source. The distinct assignment key still needs the full
+ * join, including both cubes' scope and any additional equality conditions.
+ */
+function planMembershipCounts(
+  plan: QueryNode, source: SimpleSource, context: QueryContext, engine?: OptimiserEngineType
+): QueryNode | undefined {
+  if (plan.measures.length !== 2 || plan.dimensions.length || plan.timeDimensions.length ||
+      plan.filters.length || plan.existenceJoins?.length || source.joins.length !== 1 || source.ctes.length !== 1) return
+  const [join] = source.joins
+  const [cte] = source.ctes
+  if (join.sourceCubeName !== source.primaryCube.name || join.relationship !== 'belongsTo' ||
+      join.joinType !== 'inner' || join.joinDef.sqlJoinType || join.junctionTable || join.joinDef.on.some(edge => edge.as) ||
+      cte.cteReason !== 'fanOutPrevention' || cte.cube.name !== join.target.name ||
+      cte.intermediateJoins?.length || cte.propagatingFilters?.length) return
+
+  const parent = plan.measures.find(ref => ref.cube.name === join.target.name)
+  const child = plan.measures.find(ref => ref.cube.name === source.primaryCube.name)
+  if (!parent || !child) return
+  const total = parent.cube.cube.measures[parent.localName]
+  const distinct = child.cube.cube.measures[child.localName]
+  if (total?.type !== 'count' || distinct?.type !== 'countDistinct' || total.filters?.length ||
+      distinct.filters?.length || total.rollingWindow || distinct.rollingWindow) return
+  const key = total.sql
+  const foreignKey = distinct.sql
+  if (!is(key, Column) || !is(foreignKey, Column) ||
+      !join.joinDef.on.some(edge => edge.source === foreignKey && edge.target === key)) return
+  const population = resolveCubeBase(join.target.cube, context)
+  const assignments = resolveCubeBase(source.primaryCube.cube, context)
+  if (population.from !== key.table || population.joins?.length || !isRecordKey(key.table, [key], engine) ||
+      sqliteKeyCanMatchSeveralRows(foreignKey, key, true)) return
+  // Replacing the parent CTE with a direct join must not shadow another role.
+  if (!assignments.joins?.some(({ table }) => table === foreignKey.table) ||
+      sameTable(assignments.from, key.table) || assignments.joins.some(({ table }) => sameTable(table, key.table))) return
+
+  // Each group emits one scalar row even on empty input. Apply pagination
+  // only after the merge and keep the caller's measure order.
+  const subqueries = plan.measures.map((ref): QueryNode => {
+    const measures = [ref]
+    const schema = { ...plan.schema, measures }
+    const rows: SimpleSource = {
+      type: 'simpleSource', schema, primaryCube: ref.cube, joins: ref === child ? [join] : [], ctes: []
+    }
+    return { ...plan, source: rows, schema, measures, orderBy: [], limit: undefined, offset: undefined }
+  })
+  return { ...plan, source: { type: 'fullKeyAggregate', schema: plan.schema, dimensions: [], subqueries } }
+}
+
 /** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
 export function resolveAggregateFallback(
   plan: QueryNode,
@@ -621,6 +670,8 @@ export function resolveAggregateFallback(
     for (const member of multiplied) members.add(member)
   }
   if (members.size) {
+    const counts = !legacyKeys && planMembershipCounts(plan, source, context, engine)
+    if (counts) return counts
     const affected = [...members]
     throw refusal({
       key: 'server.errors.mixedAggregateGrain',

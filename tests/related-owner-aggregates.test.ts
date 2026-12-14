@@ -1034,17 +1034,17 @@ it('identifies an aliased SQLite parent key and checks parent measures used only
   }
 })
 
-it('counts documents once per party while retaining every tag assignment', async () => {
+function partyReporting(database: Database.Database) {
   const tags = sqliteTable('tags', { id: integer().primaryKey(), workspace: integer() })
   const assignments = sqliteTable('assignments', {
     party: integer().notNull(), tag: integer().notNull(), workspace: integer()
   }, table => [primaryKey({ columns: [table.party, table.tag] })])
-  const parties = sqliteTable('parties', { id: integer().primaryKey(), workspace: integer() })
+  const parties = sqliteTable('parties', { id: integer().primaryKey(), workspace: integer(), active: integer() })
   const documents = sqliteTable('documents', { id: integer().primaryKey(), party: integer(), workspace: integer() })
   const primaryRecords = defineCube('PrimaryRecords', {
-    sql: () => ({ from: parties, where: eq(parties.workspace, 1) }),
+    sql: () => ({ from: parties, where: and(eq(parties.workspace, 1), eq(parties.active, 1))! }),
     dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: parties.id } },
-    measures: {},
+    measures: { count: { name: 'count', type: 'count', sql: parties.id } },
     joins: { documents: { targetCube: 'Documents', relationship: 'hasMany',
       on: [{ source: parties.id, target: documents.party }] } }
   })
@@ -1082,20 +1082,66 @@ it('counts documents once per party while retaining every tag assignment', async
       { source: assignments.party, target: parties.id }, { source: tags.workspace, target: parties.workspace }
     ] } }
   })
+  database.exec(`
+    CREATE TABLE tags (id INTEGER PRIMARY KEY, workspace INTEGER);
+    CREATE TABLE parties (id INTEGER PRIMARY KEY, workspace INTEGER, active INTEGER DEFAULT 1);
+    CREATE TABLE assignments (party INTEGER NOT NULL, tag INTEGER NOT NULL, workspace INTEGER, PRIMARY KEY (party, tag));
+    CREATE TABLE documents (id INTEGER PRIMARY KEY, party INTEGER, workspace INTEGER);
+    INSERT INTO tags VALUES (10, 1), (20, 1);
+    INSERT INTO parties (id, workspace) VALUES (1, 1), (2, 1);
+    INSERT INTO assignments VALUES (1, 10, 1), (1, 20, 1), (2, 10, 1);
+    INSERT INTO documents VALUES (100, 1, 1), (101, 1, 1), (102, 2, 1), (103, 1, 2);
+  `)
+  const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+  for (const cube of [partyTags, primaryRecords, documentCube]) layer.registerCube(cube)
+  return { layer, partyTags, primaryRecords, documentCube, tags, assignments, parties }
+}
+
+it.each([
+  { measures: ['PrimaryRecords.count'], expected: { 'PrimaryRecords.count': 3 } },
+  { measures: ['PartyTags.partyCount'], expected: { 'PartyTags.partyCount': 2 } },
+  { measures: ['PrimaryRecords.count', 'PartyTags.partyCount'], expected: { 'PrimaryRecords.count': 3, 'PartyTags.partyCount': 2 } },
+  { measures: ['PartyTags.partyCount', 'PrimaryRecords.count'], expected: { 'PartyTags.partyCount': 2, 'PrimaryRecords.count': 3 } }
+])('counts all active parties including the untagged party ($measures)', async ({ measures, expected }) => {
   const database = new Database(':memory:')
   try {
+    const { layer } = partyReporting(database)
+    database.exec('INSERT INTO parties VALUES (3, 1, 1), (4, 1, 0), (5, 2, 1)')
+    expect((await layer.execute({ measures }, {})).data).toEqual([expected])
+  } finally {
+    database.close()
+  }
+})
+
+it('keeps the population separate from eligible assignments only for unfiltered totals', async () => {
+  const database = new Database(':memory:')
+  try {
+    const { layer } = partyReporting(database)
+    const measures = ['PrimaryRecords.count', 'PartyTags.partyCount']
+    const totals = (all: number, tagged: number) => [{ 'PrimaryRecords.count': all, 'PartyTags.partyCount': tagged }]
     database.exec(`
-      CREATE TABLE tags (id INTEGER PRIMARY KEY, workspace INTEGER);
-      CREATE TABLE parties (id INTEGER PRIMARY KEY, workspace INTEGER);
-      CREATE TABLE assignments (party INTEGER NOT NULL, tag INTEGER NOT NULL, workspace INTEGER, PRIMARY KEY (party, tag));
-      CREATE TABLE documents (id INTEGER PRIMARY KEY, party INTEGER, workspace INTEGER);
-      INSERT INTO tags VALUES (10, 1), (20, 1);
-      INSERT INTO parties VALUES (1, 1), (2, 1);
-      INSERT INTO assignments VALUES (1, 10, 1), (1, 20, 1), (2, 10, 1);
-      INSERT INTO documents VALUES (100, 1, 1), (101, 1, 1), (102, 2, 1), (103, 1, 2);
+      INSERT INTO parties VALUES (3, 1, 1), (4, 1, 0), (5, 2, 1);
+      INSERT INTO assignments VALUES (3, 10, 2), (4, 10, 1), (5, 10, 1), (6, 10, 1);
     `)
-    const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
-    for (const cube of [partyTags, primaryRecords, documentCube]) layer.registerCube(cube)
+    expect((await layer.execute({ measures }, {})).data).toEqual(totals(3, 2))
+    expect((await layer.execute({ measures, dimensions: ['PrimaryRecords.id'], order: { 'PrimaryRecords.id': 'asc' } }, {})).data)
+      .toEqual([1, 2].map(id => ({ 'PrimaryRecords.id': id, ...totals(1, 1)[0] })))
+    await expect(layer.execute({
+      measures, filters: [{ member: 'PartyTags.tagId', operator: 'equals', values: [20] }]
+    }, {})).rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+    database.exec('DELETE FROM assignments')
+    expect((await layer.execute({ measures }, {})).data).toEqual(totals(3, 0))
+    database.exec('DELETE FROM parties')
+    expect((await layer.execute({ measures }, {})).data).toEqual(totals(0, 0))
+  } finally {
+    database.close()
+  }
+})
+
+it('counts documents once per party while retaining every tag assignment', async () => {
+  const database = new Database(':memory:')
+  try {
+    const { layer, partyTags, primaryRecords, documentCube, tags, assignments, parties } = partyReporting(database)
     const measures = ['PartyTags.count', 'PartyTags.partyCount', 'Documents.count']
     expect((await layer.execute({ measures: ['Documents.count'] }, {})).data).toEqual([{ 'Documents.count': 3 }])
     expect((await layer.execute({ measures, dimensions: ['PrimaryRecords.id'], order: { 'PrimaryRecords.id': 'asc' } }, {})).data)
@@ -1130,7 +1176,7 @@ it('counts documents once per party while retaining every tag assignment', async
     // contributes an assignment even though the document join has no match.
     database.exec(`
       INSERT INTO documents VALUES (104, 2, 1);
-      INSERT INTO parties VALUES (3, 1);
+      INSERT INTO parties VALUES (3, 1, 1);
       INSERT INTO assignments VALUES (3, 10, 1);
     `)
     expect((await layer.execute({ measures: [...measures, 'Documents.recent'] }, {})).data)
