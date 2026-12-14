@@ -776,6 +776,7 @@ export interface McpAppConfig {
   theme?: 'host' | 'light' | 'dark'
   /**
    * The chart colors. Defaults to the drizzle-cube default palette.
+   * The app uses the default palette when `colors` has no color or `gradient` has fewer than two.
    * @example colorPalette: { colors: ['#1677ff', '#fa8c16'], gradient: ['#e6f4ff', '#0958d9'] }
    */
   colorPalette?: McpAppColorPalette

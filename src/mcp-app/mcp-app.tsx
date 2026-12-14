@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react'
+import React, { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useApp } from '@modelcontextprotocol/ext-apps/react'
 import type { App } from '@modelcontextprotocol/ext-apps'
@@ -198,7 +198,7 @@ export function McpApp() {
   const appConfig = useMemo(readMcpAppConfig, [])
   const fixedTheme = appConfig.theme === 'light' || appConfig.theme === 'dark' ? appConfig.theme : null
   const colorPalette = useMemo<ColorPalette | undefined>(() => (
-    appConfig.colorPalette
+    isUsableColorPalette(appConfig.colorPalette)
       ? { name: 'host', label: 'Host', colors: appConfig.colorPalette.colors, gradient: appConfig.colorPalette.gradient }
       : undefined
   ), [appConfig])
@@ -299,7 +299,8 @@ export function McpApp() {
     },
   })
 
-  useEffect(() => {
+  // A layout effect sets the theme before the first paint, so a fixed dark theme shows no light frame
+  useLayoutEffect(() => {
     if (fixedTheme) {
       applyFixedTheme(fixedTheme)
     } else {
@@ -415,6 +416,19 @@ interface McpAppWindowConfig {
   detectBrowserLocale?: boolean
   theme?: 'host' | 'light' | 'dark'
   colorPalette?: Pick<ColorPalette, 'colors' | 'gradient'>
+}
+
+/**
+ * A palette needs one series color and two gradient colors, or the charts break.
+ * The app uses the default palette for anything else.
+ */
+function isUsableColorPalette(
+  palette: McpAppWindowConfig['colorPalette']
+): palette is Pick<ColorPalette, 'colors' | 'gradient'> {
+  return Array.isArray(palette?.colors) && palette.colors.length >= 1 &&
+    palette.colors.every(color => typeof color === 'string') &&
+    Array.isArray(palette.gradient) && palette.gradient.length >= 2 &&
+    palette.gradient.every(color => typeof color === 'string')
 }
 
 /** The config that the server injects into the page (see `injectMcpAppConfig`). */

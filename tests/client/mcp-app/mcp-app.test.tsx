@@ -473,7 +473,7 @@ describe('McpApp host theme options', () => {
     delete (window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__
   })
 
-  it('applies the fallback theme and the host colors when the host sets no theme', async () => {
+  it('applies the fallback theme and the host colors when the config sets no theme', async () => {
     render(<McpApp />)
     act(() => mockApp.onhostcontextchanged?.(hostContext))
 
@@ -482,7 +482,7 @@ describe('McpApp host theme options', () => {
     expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: true })
   })
 
-  it('applies the fixed theme and ignores the host colors when the host sets the light theme', async () => {
+  it('applies the fixed theme and ignores the host colors when the config sets the light theme', async () => {
     ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'light' }
     render(<McpApp />)
     act(() => mockApp.onhostcontextchanged?.(hostContext))
@@ -492,7 +492,7 @@ describe('McpApp host theme options', () => {
     expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
   })
 
-  it('applies the fixed theme and ignores the host colors when the host sets the dark theme', async () => {
+  it('applies the fixed theme and ignores the host colors when the config sets the dark theme', async () => {
     ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'dark' }
     render(<McpApp />)
     act(() => mockApp.onhostcontextchanged?.(hostContext))
@@ -502,7 +502,7 @@ describe('McpApp host theme options', () => {
     expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
   })
 
-  it('applies the fallback theme and the host colors when the host sets an unknown theme', async () => {
+  it('applies the fallback theme and the host colors when the config sets an unknown theme', async () => {
     ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'auto' }
     render(<McpApp />)
     act(() => mockApp.onhostcontextchanged?.(hostContext))
@@ -512,7 +512,7 @@ describe('McpApp host theme options', () => {
     expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: true })
   })
 
-  it('passes the host color palette to the chart', async () => {
+  it('passes the config color palette to the chart', async () => {
     ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {
       colorPalette: { colors: ['#1677ff', '#fa8c16'], gradient: ['#e6f4ff', '#0958d9'] }
     }
@@ -526,7 +526,19 @@ describe('McpApp host theme options', () => {
     })
   })
 
-  it('passes no color palette to the chart when the host sets none', async () => {
+  it('passes no color palette to the chart when the config sets none', async () => {
+    await renderBarChart()
+
+    expect(screen.getByTestId('bar-chart').getAttribute('data-color-palette')).toBe('null')
+  })
+
+  it.each([
+    ['no series color', { colors: [], gradient: ['#e6f4ff', '#0958d9'] }],
+    ['one gradient color', { colors: ['#1677ff'], gradient: ['#0958d9'] }],
+    ['no gradient', { colors: ['#1677ff'] }],
+    ['a color that is not a string', { colors: ['#1677ff', 3], gradient: ['#e6f4ff', '#0958d9'] }],
+  ])('passes no color palette to the chart when the config palette has %s', async (_name, colorPalette) => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { colorPalette }
     await renderBarChart()
 
     expect(screen.getByTestId('bar-chart').getAttribute('data-color-palette')).toBe('null')

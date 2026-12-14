@@ -11,7 +11,7 @@ import {
   applyHostStyleVariables,
   applyHostFonts,
 } from '@modelcontextprotocol/ext-apps'
-import type { McpUiHostContext } from '@modelcontextprotocol/ext-apps'
+import type { McpUiHostContext, McpUiStyles } from '@modelcontextprotocol/ext-apps'
 
 /** Map MCP host CSS variables to drizzle-cube theme variables */
 const HOST_TO_DC_MAP: Record<string, string> = {
@@ -30,9 +30,16 @@ const HOST_TO_DC_MAP: Record<string, string> = {
 }
 
 /**
+ * Host variables that a fixed theme still takes. The host sends its font families as
+ * variables, so the host fonts need them. Other host variables, such as font weights and
+ * shadows, would override the same names in a host stylesheet.
+ */
+const HOST_FONT_FAMILY_VARIABLES = ['--font-sans', '--font-mono'] as const
+
+/**
  * Apply host context styling: theme, variables, fonts, safe area insets, and dc-* bridge.
- * With `hostColors: false` only the fonts and the safe area insets apply, so a
- * fixed app theme and a host stylesheet keep their colors.
+ * With `hostColors: false` only the font families, the fonts and the safe area insets
+ * apply, so a fixed app theme and a host stylesheet keep their colors.
  */
 export function applyHostContext(
   ctx: McpUiHostContext,
@@ -46,6 +53,8 @@ export function applyHostContext(
     applyHostStyleVariables(ctx.styles.variables)
     // Bridge host variables to dc-* variables
     bridgeHostVariables()
+  } else if (ctx.styles?.variables) {
+    applyHostFontFamilies(ctx.styles.variables)
   }
 
   if (ctx.styles?.css?.fonts) {
@@ -55,6 +64,16 @@ export function applyHostContext(
   if (ctx.safeAreaInsets) {
     const { top, right, bottom, left } = ctx.safeAreaInsets
     document.body.style.padding = `${top}px ${right}px ${bottom}px ${left}px`
+  }
+}
+
+function applyHostFontFamilies(variables: McpUiStyles): void {
+  const root = document.documentElement
+  for (const name of HOST_FONT_FAMILY_VARIABLES) {
+    const value = variables[name]
+    if (value !== undefined) {
+      root.style.setProperty(name, value)
+    }
   }
 }
 

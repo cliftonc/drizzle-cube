@@ -42,12 +42,12 @@ describe('getCubeTools app option', () => {
     const t = tools({
       html: HTML,
       theme: 'light',
-      colorPalette: { colors: ['#1677ff'], gradient: ['#0958d9'] },
+      colorPalette: { colors: ['#1677ff'], gradient: ['#e6f4ff', '#0958d9'] },
       stylesheet: '.dc-mcp-app-title { font-size: 16px; }'
     })
     expect(appResource(t)?.text).toBe(
       '<!DOCTYPE html><html><head><title>app</title>' +
-      '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"theme":"light","colorPalette":{"colors":["#1677ff"],"gradient":["#0958d9"]}}</script>' +
+      '<script>window.__DRIZZLE_CUBE_MCP_APP_CONFIG__ = {"theme":"light","colorPalette":{"colors":["#1677ff"],"gradient":["#e6f4ff","#0958d9"]}}</script>' +
       '<style data-dc-mcp-app-stylesheet>.dc-mcp-app-title { font-size: 16px; }</style>' +
       '</head><body>host-supplied-app</body></html>'
     )
