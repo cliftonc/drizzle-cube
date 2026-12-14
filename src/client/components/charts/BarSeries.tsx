@@ -1,6 +1,7 @@
 import React from 'react'
 import { Bar, Cell } from 'recharts'
 import { CHART_COLORS, POSITIVE_COLOR, NEGATIVE_COLOR } from '../../utils/chartConstants.js'
+import { getCategoryColors } from '../../utils/dimensionCategories.js'
 import type { ColorPalette } from '../../types.js'
 import type { ChartDataPointClickEvent } from '../../types/drill.js'
 
@@ -49,11 +50,11 @@ export function BarSeries({
   drillEnabled,
   onDataPointClick
 }: BarSeriesProps) {
+  const palette = colorPalette?.colors?.length ? colorPalette.colors : CHART_COLORS
   const baseFill = usePositiveNegativeColoring
     ? POSITIVE_COLOR
-    : (colorPalette?.colors && colorPalette.colors[index % colorPalette.colors.length]) ||
-      CHART_COLORS[index % CHART_COLORS.length]
-  const colors = colorPalette?.colors || CHART_COLORS
+    : palette[index % palette.length] || CHART_COLORS[index % CHART_COLORS.length]
+  const colors = useColorByCategory && categories ? getCategoryColors(categories, palette, 'bar') : palette
   const perBarFill = usePositiveNegativeColoring || useColorByCategory || categories?.some(category => category.color)
 
   const handleClick = (barData: any, dataIndex: number, event: React.MouseEvent) => {

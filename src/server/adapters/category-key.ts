@@ -41,7 +41,8 @@ export function selectableCategoryKey(key: SQL, engine: Engine): SQL {
       nulPosition = sql`INSTR(${key}, CAST(UNHEX('00') AS VARCHAR))`
       break
     default:
-      nulPosition = sql`POSITION(CHR(0) IN ${key})`
+      // DuckDB cannot parse a bare COLLATE operand after IN.
+      nulPosition = sql`POSITION(CHR(0) IN (${key}))`
   }
   return sql`(${nonempty} AND ${nulPosition} = 0)`
 }

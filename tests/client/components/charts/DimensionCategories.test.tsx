@@ -116,9 +116,10 @@ describe('PREvents.eventType categories', () => {
       .toHaveStyle({ backgroundColor: '#0369a1' })
     expect(screen.getByRole('cell', { name: 'Empty ID' }).querySelector('[aria-hidden]')).toBeNull()
     expect(screen.getByRole('cell', { name: '' })).toBeEmptyDOMElement()
-    const defaultCells = screen.getAllByRole('cell', { name: 'Other' })
-    expect(defaultCells).toHaveLength(2)
-    for (const cell of defaultCells) expect(cell.querySelector('[aria-hidden]')).toHaveStyle({ backgroundColor: paletteColor })
+    for (const name of ['Other (1200)', 'Other (1800)']) {
+      const cell = screen.getByRole('cell', { name })
+      expect(cell.querySelector('[aria-hidden]')).toHaveStyle({ backgroundColor: paletteColor })
+    }
 
     const pie = screen.getByTestId('pie')
     const defaultLegend = await within(pie).findByText('Other (1800)')
@@ -150,6 +151,24 @@ describe('PREvents.eventType categories', () => {
         [{ member, operator: 'equals', values: ['1800'] }]
       ])
     }
+  })
+
+  it.each([
+    { colors: palette.colors, reserved: paletteColor },
+    { colors: [], reserved: '#10b981' }
+  ])('reserves $reserved when automatic bars exhaust the palette', async ({ colors, reserved }) => {
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...window.matchMedia('(prefers-reduced-motion: reduce)'), matches: true })
+    const schema = withCategories({ categories: { [rawId]: { label, color: { paletteIndex: 1, fallback: '#10b981' } } } })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(schema)))
+    const { container } = renderWithProviders(<BarChart
+      data={['future_a', 'future_b', rawId].map(id => ({ [member]: id, [measure]: 1 }))}
+      queryObject={{ dimensions: [member], measures: [measure] }}
+      colorPalette={{ ...palette, colors }} chartConfig={{ xAxis: [member], yAxis: [measure] }}
+    />)
+    await within(container).findByText(label)
+    const fills = Array.from(container.querySelectorAll('.recharts-bar-rectangle path'), bar => bar.getAttribute('fill'))
+    expect(fills).toEqual([palette.colors[0], expect.stringMatching(/^#[\da-f]{6}$/i), reserved])
+    expect(new Set(fills).size).toBe(3)
   })
 
   it('displays and drills new statuses independently in a one-measure bar chart', async () => {

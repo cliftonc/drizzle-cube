@@ -1,4 +1,5 @@
 import type { CubeMetaCube } from '../types.js'
+import { CHART_COLORS } from './chartConstants.js'
 import { isDiscardedFilterValue } from '../../shared/filter-values.js'
 
 export interface CategoryPresentation {
@@ -138,6 +139,28 @@ export function normalizeCategoryLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ')
 }
 
-export function isHexColor(value: unknown): value is string {
+/** Keep explicit fills, then use distinct free swatches before repeating a color. */
+export function getCategoryColors(
+  items: readonly { color?: string }[],
+  palette: readonly string[],
+  chart: 'bar' | 'pie'
+): string[] {
+  const reserved = new Set(items.flatMap(({ color }) => color ? [color.toLowerCase()] : []))
+  // Bars historically use the row index. Keep that order when no palette swatch is reserved.
+  if (!reserved.size || (chart === 'bar' && !palette.some(color => isHexColor(color) && reserved.has(color.toLowerCase())))) {
+    return items.map(({ color }, index) => color ?? (palette[index % palette.length] || CHART_COLORS[index % CHART_COLORS.length]))
+  }
+
+  const available = [...palette, ...CHART_COLORS].filter(color => {
+    if (!isHexColor(color) || reserved.has(color.toLowerCase())) return false
+    reserved.add(color.toLowerCase())
+    return true
+  })
+  const automatic = available.length ? available : CHART_COLORS
+  let next = 0
+  return items.map(({ color }) => color ?? automatic[next++ % automatic.length])
+}
+
+function isHexColor(value: unknown): value is string {
   return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value)
 }

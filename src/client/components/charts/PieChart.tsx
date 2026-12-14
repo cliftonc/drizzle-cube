@@ -5,9 +5,8 @@ import ChartContainer from './ChartContainer.js'
 import ChartTooltip from './ChartTooltip.js'
 import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStates.js'
 import { resolveChartAxisFields } from './chartAxisResolution.js'
-import { CHART_COLORS } from '../../utils/chartConstants.js'
 import { transformChartDataWithSeries, formatTimeValue, getFieldGranularity, formatAxisValue } from '../../utils/chartUtils.js'
-import { createCategoryLabeler, getDimensionCategories, getCategory, isHexColor, type CategoryPresentation } from '../../utils/dimensionCategories.js'
+import { createCategoryLabeler, getDimensionCategories, getCategory, getCategoryColors, type CategoryPresentation } from '../../utils/dimensionCategories.js'
 import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
 import type { ChartProps, CubeQuery } from '../../types.js'
@@ -116,28 +115,6 @@ function buildPieData(
   return { pieData, originalLength }
 }
 
-function getPieColors(slices: PieSlice[], paletteColors: readonly string[]): string[] {
-  const reserved = new Set(slices.flatMap(({ color }) => color ? [color.toLowerCase()] : []))
-  if (reserved.size === 0) {
-    return slices.map((_, index) =>
-      paletteColors[index % paletteColors.length] || CHART_COLORS[index % CHART_COLORS.length]
-    )
-  }
-
-  const palette = paletteColors.filter(isHexColor)
-  const fallback = palette.length > 0 && palette.length === paletteColors.length ? palette : CHART_COLORS
-  const available = palette.filter(color => {
-    const key = color.toLowerCase()
-    if (reserved.has(key)) return false
-    reserved.add(key)
-    return true
-  })
-  const unreserved = available.length > 0 ? available : fallback.filter(color => !reserved.has(color.toLowerCase()))
-  const automaticColors = unreserved.length > 0 ? unreserved : fallback
-  let next = 0
-  return slices.map(({ color }, index) => color ?? (automaticColors[next++ % automaticColors.length] || CHART_COLORS[index % CHART_COLORS.length]))
-}
-
 const PieChart = React.memo(function PieChart({
   data,
   chartConfig,
@@ -213,7 +190,7 @@ const PieChart = React.memo(function PieChart({
     }
 
     const hoveredSliceExists = pieData.some(slice => slice.legendKey === hoveredLegend)
-    const sliceColors = getPieColors(pieData, paletteColors)
+    const sliceColors = getCategoryColors(pieData, paletteColors, 'pie')
   
     return (
       <ChartContainer height={height}>
