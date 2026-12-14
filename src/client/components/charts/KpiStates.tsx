@@ -16,7 +16,10 @@ const VARIANT_STYLE: Record<KpiStateVariant, React.CSSProperties> = {
   }
 }
 
-/** The min height of the default KPI layout. A shorter box clips its content. */
+/**
+ * The min height of the default KPI layout. Auto shows the compact layout in a
+ * shorter box, also when the default content would fit in it.
+ */
 export const KPI_DEFAULT_LAYOUT_MIN_HEIGHT = 200
 
 /**
