@@ -47,7 +47,7 @@ import { refusal, type ValidationDiagnostic } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 import { deduplicationRowSource, measuredCubes } from './planner-utils.js'
 import { buildOwnerAggregateSource, customJoinAggregateDiagnostic } from './aggregate-source.js'
-import { resolveAggregateFallback, subtotalRequiresCte } from './related-aggregates.js'
+import { canExecuteKeysDeduplication, resolveAggregateFallback, subtotalRequiresCte } from './related-aggregates.js'
 import { incompleteLegacyRecordKey } from './record-key-deduplication.js'
 
 /** The joins that lead from the primary cube to a cube in a join plan, in order. */
@@ -810,104 +810,27 @@ export class LogicalPlanBuilder {
     return 'ctePreAggregateFallback'
   }
 
-  /**
-   * Initial execution scope for keys deduplication:
-   * - exactly one multiplied cube
-   * - all query measures belong to that cube
-   * - only additive measure types currently handled by the physical keys path
-   * - no measure filters (HAVING) in the query
-   */
   private isKeysDeduplicationExecutionSupported(
     classification: MeasureClassification,
     query: SemanticQuery,
     cubes: Map<string, Cube>
   ): boolean {
-    const multipliedCubeNames = new Set(
-      classification.multiplied.map(measure => measure.cube.name)
-    )
+    const owners = new Set(classification.multiplied.map(ref => ref.cube.name))
+    if (owners.size !== 1) return false
 
-    if (multipliedCubeNames.size !== 1) {
-      return false
-    }
+    const [name] = owners
+    const owner = cubes.get(name)
+    const members = query.measures ?? []
+    if (!owner || !canExecuteKeysDeduplication(members, query.filters ?? [], owner)) return false
 
-    const multipliedCubeName = Array.from(multipliedCubeNames)[0]
-    const queryMeasures = query.measures ?? []
-    if (queryMeasures.length === 0) {
-      return false
-    }
-
-    const multipliedCube = cubes.get(multipliedCubeName)
-    if (!multipliedCube) {
-      return false
-    }
-
-    // Validate multiplied measures: must be additive types including min/max/avg
-    for (const measureName of queryMeasures) {
-      const [cubeName, localName] = measureName.split('.')
-      if (cubeName !== multipliedCubeName) {
-        // This is a regular (non-multiplied) measure — validate it can be
-        // re-aggregated across keys CTE rows.
-        const regularCube = cubes.get(cubeName)
-        const regularMeasure = regularCube?.measures?.[localName]
-        if (!regularMeasure) {
-          return false
-        }
-        // Regular measures must be re-aggregatable in the keys CTE:
-        // sum/count/number → SUM in outer, min → MIN, max → MAX
-        // avg and countDistinct CANNOT be re-aggregated correctly
-        if (!['sum', 'count', 'number', 'min', 'max'].includes(regularMeasure.type)) {
-          return false
-        }
-        continue
-      }
-
-      const measure = multipliedCube.measures?.[localName]
-      if (!measure) {
-        return false
-      }
-
-      // Support additive base types and min/max/avg.
-      if (!['sum', 'count', 'number', 'min', 'max', 'avg'].includes(measure.type)) {
-        return false
-      }
-    }
-
-    if (this.queryHasMeasureFilter(query, multipliedCubeName, multipliedCube)) {
-      return false
-    }
-
-    return true
-  }
-
-  private queryHasMeasureFilter(
-    query: SemanticQuery,
-    cubeName: string,
-    cube: Cube
-  ): boolean {
-    const hasMeasureMember = (member: string): boolean => {
-      const [memberCube, localName] = member.split('.')
-      return memberCube === cubeName && Boolean(cube.measures?.[localName])
-    }
-
-    const walk = (filters?: SemanticQuery['filters']): boolean => {
-      if (!filters) return false
-      for (const filter of filters) {
-        if ('and' in filter) {
-          if (walk(filter.and)) return true
-          continue
-        }
-        if ('or' in filter) {
-          if (walk(filter.or)) return true
-          continue
-        }
-        if ('member' in filter && hasMeasureMember(filter.member)) {
-          return true
-        }
-      }
-      return false
-    }
-
-    return walk(query.filters)
+    // Only the owner is read at record grain. Measures from other cubes
+    // must also support re-aggregation across the rows of the keys CTE.
+    return members.every(member => {
+      const [cube, field] = member.split('.')
+      if (cube === name) return true
+      const regular = cubes.get(cube)?.measures[field]
+      return regular && ['sum', 'count', 'number', 'min', 'max'].includes(regular.type)
+    })
   }
 
   private buildKeysDeduplicationSource(

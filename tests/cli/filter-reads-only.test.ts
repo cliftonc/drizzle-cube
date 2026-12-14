@@ -14,7 +14,7 @@ import {
 } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { customType, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
-import { filterReadsOnly } from '../../src/server/physical-plan/processors/joins-processor'
+import { filterReadsOnly } from '../../src/server/predicate-inspection'
 
 const lowered = customType<{ data: string }>({
   dataType: () => 'text',

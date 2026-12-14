@@ -1,3 +1,4 @@
+import { Column, is } from 'drizzle-orm'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DrizzleSqlBuilder } from './drizzle-sql-builder.js'
 import type { CTEBuilder } from '../builders/cte-builder.js'
@@ -6,11 +7,14 @@ import type {
   JoinCubePlanEntry,
   PhysicalQueryPlan,
   QueryContext,
+  RelatedAggregates,
   SemanticQuery
 } from '../types/index.js'
 import type {
   LogicalNode,
   QueryNode,
+  DimensionRef,
+  TimeDimensionRef,
   SimpleSource,
   FullKeyAggregate,
   KeysDeduplication,
@@ -34,6 +38,17 @@ import { buildRecordKeyQuery } from './processors/record-key-processor.js'
 import { buildMixedOwnerQuery } from './processors/mixed-owner-processor.js'
 import { buildGroupedCountQuery, buildSubtotalQuery } from './processors/grouped-count-processor.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
+
+function materializeRelatedGroups(plan: QueryNode): RelatedAggregates['groups'] {
+  const groups: (DimensionRef | TimeDimensionRef)[] = [...plan.dimensions, ...plan.timeDimensions]
+  return groups.map(ref => {
+    const expression = ref.cube.cube.dimensions[ref.localName].sql
+    const granularity = 'granularity' in ref ? ref.granularity : undefined
+    return !granularity && is(expression, Column)
+      ? { member: ref.name, column: expression }
+      : { member: ref.name, expression, granularity }
+  })
+}
 
 /**
  * Converts optimised logical plans into runtime physical query plans,
@@ -80,7 +95,10 @@ export class DrizzlePlanBuilder {
         fixedParentSubtotal: plan.fixedParentSubtotals?.includes(cte.cube.name)
       })),
       keysDeduplication: keysDeduplicationMeta,
-      relatedAggregates: simpleSource.relatedAggregates,
+      relatedAggregates: simpleSource.relatedAggregates && {
+        ...simpleSource.relatedAggregates,
+        groups: materializeRelatedGroups(plan)
+      },
       existenceJoins: plan.existenceJoins,
       warnings: plan.warnings.length > 0 ? plan.warnings : undefined
     }

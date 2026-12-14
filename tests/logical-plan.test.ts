@@ -69,6 +69,17 @@ describe(`Logical Plan Pipeline (${dbType})`, () => {
   // ---------------------------------------------------------------------------
 
   describe('Plan Structure', () => {
+    it('keeps computed groups on the query references alone for related owners', () => {
+      const plan = logicalPlanBuilder.plan(cubes, {
+        measures: ['Productivity.avgLinesOfCode', 'Employees.totalSalary'],
+        dimensions: ['Productivity.happinessLevel']
+      }, ctx)
+      expect(plan.dimensions.map(ref => ref.name)).toEqual(['Productivity.happinessLevel'])
+      if (plan.source.type !== 'simpleSource') throw new Error('Expected a simple source')
+      expect(plan.source.relatedAggregates).toBeDefined()
+      expect(plan.source.relatedAggregates).not.toHaveProperty('groups')
+    })
+
     it('should produce a QueryNode root for a simple single-cube query', () => {
       const query: SemanticQuery = {
         measures: ['Employees.count'],

@@ -645,10 +645,14 @@ interface RelatedAggregateOwner {
   measures: Array<{ member: string; measure: Measure; value: AnyColumn }>
 }
 
-/** Aggregates along an inner join from the child record to one parent record. */
-export interface RelatedAggregates {
+/** Record owners on the two sides of an inner join. */
+export interface RelatedAggregateOwners {
   child: RelatedAggregateOwner
   parent: RelatedAggregateOwner
+}
+
+/** Physical group inputs resolved from the optimised query's dimension references. */
+export interface RelatedAggregates extends RelatedAggregateOwners {
   groups: Array<{ member: string; column: AnyColumn } | { member: string; expression: Dimension['sql']; granularity?: TimeGranularity }>
 }
 

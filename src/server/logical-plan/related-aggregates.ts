@@ -4,8 +4,8 @@ import { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { projectedColumnDimension, resolveCubeBase, resolveSqlExpression, sameColumn, sameTable } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measureDependencies } from '../measure-classification.js'
-import { bindsValue, filterReadsOnly } from '../physical-plan/processors/joins-processor.js'
-import type { Cube, Filter, Measure, PreAggregationCTEInfo, QueryContext, RelatedAggregates, SemanticQuery } from '../types/index.js'
+import { bindsValue, filterReadsOnly } from '../predicate-inspection.js'
+import type { Cube, Filter, Measure, PreAggregationCTEInfo, QueryContext, RelatedAggregateOwners, SemanticQuery } from '../types/index.js'
 import type { OptimiserEngineType } from './optimiser.js'
 import { getNonNullablePrimaryKey, isRecordKey } from './table-primary-key.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
@@ -33,7 +33,7 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
   if (!declaredKeys.length || keyDimensions.length !== declaredKeys.length ||
     declaredKeys.some(column => !(integral(column) || column.dataType === 'string') ||
       !keyDimensions.some(dimension => dimension.sql === column))) return
-  const measures: RelatedAggregates['child']['measures'] = []
+  const measures: RelatedAggregateOwners['child']['measures'] = []
   for (const member of members) {
     const measure = cube.measures[member.split('.')[1]]
     if (!measure || !supportedMeasures.has(measure.type) || measure.filters?.length || measure.rollingWindow) return
@@ -46,7 +46,7 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
 }
 
 /** Use original joins and row predicates when aggregates have two distinct record owners. */
-export function planRelatedAggregates({ primaryCube, joins, preAggregations, cubes, query, context, engine }: OwnerAggregateInput): RelatedAggregates | undefined {
+export function planRelatedAggregates({ primaryCube, joins, preAggregations, cubes, query, context, engine }: OwnerAggregateInput): RelatedAggregateOwners | undefined {
   if (query.ungrouped || !query.measures?.length || !preAggregations.length ||
       joins.some(join => join.joinType === 'right' || join.joinType === 'full' || join.junctionTable)) return
   const membersByOwner = new Map<string, string[]>()
@@ -112,7 +112,6 @@ export function planRelatedAggregates({ primaryCube, joins, preAggregations, cub
     ))
   })) return
 
-  const groups: RelatedAggregates['groups'] = []
   const dimensions = [
     ...(query.dimensions ?? []).map(dimension => ({ dimension, granularity: undefined })),
     ...(query.timeDimensions ?? [])
@@ -123,17 +122,10 @@ export function planRelatedAggregates({ primaryCube, joins, preAggregations, cub
     const dimension = cubes.get(cube)?.dimensions[field]
     if (!dimension || dimension.correlatesOn || !tables.has(cube)) return
     if (is(dimension.sql, Column) && dimension.sql.table !== tables.get(cube)) return
-    if (granularity) {
-      // Only bucket dates from the two record owners on this route.
-      if (!membersByOwner.has(cube)) return
-      groups.push({ member, expression: dimension.sql, granularity })
-    } else if (is(dimension.sql, Column)) {
-      groups.push({ member, column: dimension.sql })
-    } else {
-      groups.push({ member, expression: dimension.sql })
-    }
+    // Only bucket dates from the two record owners on this route.
+    if (granularity && !membersByOwner.has(cube)) return
   }
-  return { child, parent, groups }
+  return { child, parent }
 }
 
 export function groupsByWitnessKey(
