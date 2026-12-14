@@ -71,7 +71,10 @@ export function buildMixedOwnerQuery(
   function projectMeasures(role: 'parent' | 'child', owner: RelatedAggregates['child'], rank: boolean) {
     for (const [index, { member, measure, value }] of owner.measures.entries()) {
       const alias = `${role}_value_${index}`
-      const column = input(alias, value)
+      // A filtered distinct count must evaluate its predicate while the
+      // original table is in scope, before projecting the matched records.
+      const predicate = and(...(measure.filters ?? []).map(filter => filter(context)))
+      const column = input(alias, predicate ? sql`case when ${predicate} then ${value} end` : value)
       const projected = matchedColumn(alias)
       // A complete key determines this value. SQLite loses its declared
       // collation through both MAX and CASE. Duplicates cannot affect these
@@ -85,7 +88,7 @@ export function buildMixedOwnerQuery(
       const argument = rank && !preserveComparison
         ? sql`case when ${matchedColumn(`${role}_position`)} = 1 then ${projected} end`
         : projected
-      totals.set(member, builder.buildMeasureExpression({ ...measure, sql: argument }, context))
+      totals.set(member, builder.buildMeasureExpression({ ...measure, filters: undefined, sql: argument }, context))
     }
   }
   projectMeasures('child', child, rankChild)

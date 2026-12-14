@@ -32,7 +32,7 @@ function directEqualityJoin(join: JoinRef) {
 
 const supportedMeasures = new Set<Measure['type']>(['sum', 'avg', 'min', 'max', 'count', 'countDistinct'])
 
-function owner(members: string[], cube: Cube | undefined, table: Table | undefined, engine: OptimiserEngineType | undefined) {
+function owner(members: string[], cube: Cube | undefined, table: Table | undefined, engine: OptimiserEngineType | undefined, context: QueryContext) {
   if (!cube || !table) return
   const declaredKeys = getNonNullablePrimaryKey(table, engine)
   const keyDimensions = Object.values(cube.dimensions).filter(dimension => dimension.primaryKey)
@@ -42,9 +42,11 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
   const measures: RelatedAggregateOwners['child']['measures'] = []
   for (const member of members) {
     const measure = cube.measures[member.split('.')[1]]
-    if (!measure || !supportedMeasures.has(measure.type) || measure.filters?.length || measure.rollingWindow) return
+    if (!measure || !supportedMeasures.has(measure.type) || measure.rollingWindow) return
     const value = measure.sql
     if (!is(value, Column) || value.table !== table) return
+    if (measure.filters?.length && (measure.type !== 'countDistinct' || !value.primary || !integral(value) ||
+        !measure.filters.every(filter => filterReadsOnly(filter(context), [table])))) return
     if (!(measure.type === 'count' && value.dataType === 'string') && !integral(value) && !/^(?:real|double(?: precision)?|float(?:4|8)?|numeric|decimal)(?:\(|$)/i.test(value.getSQLType())) return
     measures.push({ member, measure, value })
   }
@@ -54,8 +56,8 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
 /** The parent is either the primary cube or an inner lookup from it.
  * Several primary rows may witness the same parent and child pair.
  */
-function isParentChildPath(joins: JoinRef[], child: JoinRef, primary: string) {
-  if (joins.length === 1) return child.sourceCubeName === primary
+function isParentChildPath(joins: JoinRef[], child: JoinRef, primary: string, lookupCount?: JoinRef) {
+  if (joins.length === 1 || lookupCount) return child.sourceCubeName === primary
   const [lookup] = joins
   return joins.length === 2 && lookup.sourceCubeName === primary && lookup.target.name === child.sourceCubeName &&
     lookup.relationship === 'belongsTo' && lookup.joinType === 'inner' && directEqualityJoin(lookup)
@@ -94,25 +96,57 @@ function canReadJoinedRows(cte: PreAggregationCTEInfo, link: JoinRef) {
 function relatedLink(
   { joins, primaryCube, preAggregations }: OwnerAggregateInput,
   membersByOwner: Map<string, string[]>,
-  having: string[]
+  having: string[],
+  lookupCount?: JoinRef
 ) {
   // A filtered child subtotal cannot distinguish missing children from
   // children removed by WHERE. Averages and distinct values also need the
   // individual records, whether or not a HAVING clause uses them.
   const link = joins.find(join => join.sourceCubeName && membersByOwner.has(join.sourceCubeName) &&
     membersByOwner.has(join.target.name) && (join.relationship === 'hasMany'
-      ? isParentChildPath(joins, join, primaryCube.name)
+      ? isParentChildPath(joins, join, primaryCube.name, lookupCount)
       : !having.length && join.joinType === 'inner' && join.joinDef.relationship === 'belongsTo'))
   if (!link?.sourceCubeName) return
   const edges = link.joinDef.on
   if (!edges.length || edges.some(edge => edge.as || !(integral(edge.source) && integral(edge.target) ||
     edge.source.dataType === 'string' && edge.target.dataType === 'string'))) return
 
-  if (preAggregations.some(cte => !membersByOwner.has(cte.cube.name) ||
+  if (preAggregations.some(cte => !(membersByOwner.has(cte.cube.name) || cte.cube.name === lookupCount?.target.name) ||
       !canReadJoinedRows(cte, link) ||
       !joins.some(join => join.target.name === cte.cube.name && (join === link || join.joinType === 'inner') &&
         directEqualityJoin(join)))) return
   return link
+}
+
+// A distinct count of an inner lookup's key depends only on the parent.
+// It needs no third partition and cannot multiply either input.
+function distinctLookup(input: OwnerAggregateInput, members: Map<string, string[]>) {
+  const { primaryCube, joins, context, engine } = input
+  if (joins.length !== 2 || !joins.some(join => join.relationship === 'hasMany')) return
+  const lookup = joins.find(join => join.relationship === 'belongsTo')
+  if (!lookup || lookup.sourceCubeName !== primaryCube.name || lookup.joinType !== 'inner' ||
+      !directEqualityJoin(lookup) || lookup.joinDef.on.length !== 1) return
+  const cube = lookup.target.cube
+  const table = resolveCubeBase(cube, context).from
+  if (!is(table, Table)) return
+  const count = owner(members.get(cube.name) ?? [], cube, table, engine, context)
+  if (!count || count.keys.length !== 1 || !integral(count.keys[0]) ||
+      !joinFixesOtherRole(lookup, false, count.keys[0].table, () => false, engine) ||
+      !count.measures.every(({ measure, value }) => measure.type === 'countDistinct' && !measure.filters?.length && value === count.keys[0])) return
+  return { lookup, measures: count.measures }
+}
+
+// On a simple left join, counting the parent population beside additive
+// child totals includes parents with zero matching children. Keep the
+// child filter in the subtotal, where it cannot remove those parents.
+function countsParentPopulation(members: string[], parent: Cube, child: Cube) {
+  return members.every(member => {
+    const [name, field] = member.split('.')
+    if (name === child.name) return ['sum', 'count'].includes(child.measures[field]?.type)
+    const measure = parent.measures[field]
+    return name === parent.name && measure && !measure.filters?.length &&
+      (measure.type === 'count' || measure.type === 'countDistinct') && is(measure.sql, Column) && measure.sql.primary
+  })
 }
 
 /** Use original joins and row predicates when aggregates have two distinct record owners. */
@@ -122,8 +156,10 @@ export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggreg
       joins.some(join => join.joinType === 'right' || join.joinType === 'full' || join.junctionTable)) return
   const having = measureFilterMembers(query.filters ?? [], cubes)
   const membersByOwner = relatedMembers(query.measures, having)
+  const distinct = membersByOwner.size === 3 && !having.length ? distinctLookup(input, membersByOwner) : undefined
+  if (distinct) membersByOwner.delete(distinct.lookup.target.name)
   if (membersByOwner.size !== 2) return
-  const link = relatedLink(input, membersByOwner, having)
+  const link = relatedLink(input, membersByOwner, having, distinct?.lookup)
   if (!link?.sourceCubeName) return
   const edges = link.joinDef.on
   const [[firstName, firstMembers], [secondName, secondMembers]] = membersByOwner
@@ -138,15 +174,16 @@ export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggreg
     tables.set(cube.name, base.from)
   }
 
-  const first = owner(firstMembers, cubes.get(firstName), tables.get(firstName), engine)
-  const second = owner(secondMembers, cubes.get(secondName), tables.get(secondName), engine)
+  const first = owner(firstMembers, cubes.get(firstName), tables.get(firstName), engine, context)
+  const second = owner(secondMembers, cubes.get(secondName), tables.get(secondName), engine, context)
   if (!first || !second) return
   // Keep the ordinary additive child CTE when it has one subtotal per
   // parent and no child predicate can remove a parent from the group.
   if (link.relationship === 'hasMany' && joins.length === 1 && !having.length &&
       edges.every(edge => integral(edge.source) && integral(edge.target)) &&
-      !flattenFilters(query.filters ?? []).some(({ member }) => member.startsWith(link.target.name + '.')) &&
-      !query.timeDimensions?.some(time => time.dimension.startsWith(link.target.name + '.') && time.dateRange) &&
+      ((link.joinType === 'left' && countsParentPopulation(query.measures, primaryCube, link.target.cube)) ||
+        (!flattenFilters(query.filters ?? []).some(({ member }) => member.startsWith(link.target.name + '.')) &&
+         !query.timeDimensions?.some(time => time.dimension.startsWith(link.target.name + '.') && time.dateRange))) &&
       (firstName === link.target.name ? first : second).measures.every(({ measure }) =>
         measure.type === 'sum' || measure.type === 'count')) return
   const coversKey = (keys: readonly Column[], columns: readonly (Column | undefined)[]) =>
@@ -158,6 +195,7 @@ export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggreg
     (declaredFromParent ? edge.target : edge.source).table !== child.keys[0].table)) return
   if (link.relationship === 'hasMany') {
     if (parent.keys[0].table !== tables.get(link.sourceCubeName)) return
+    if (distinct) parent.measures.push(...distinct.measures)
   } else if (preAggregations.some(cte => {
     const { keys } = cte.cube.name === firstName ? first : second
     if (!coversKey(keys, cte.joinKeys.map(key => key.targetColumnObj))) return true
@@ -176,7 +214,7 @@ export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggreg
   })) return
 
   const dimensions = [
-    ...(query.dimensions ?? []).map(dimension => ({ dimension, granularity: undefined })),
+    ...[...new Set(query.dimensions)].map(dimension => ({ dimension, granularity: undefined })),
     ...(query.timeDimensions ?? [])
   ]
   if (new Set(dimensions.map(group => group.dimension)).size !== dimensions.length) return
@@ -802,7 +840,9 @@ export function resolveAggregateFallback(
         (source.joins.length === 1 || (measuredLookup && cte.joinKeys.some(key => key.sourceCubeName === primary))) &&
         cte.measures.some(member => requestedMembers.has(member)))))
   for (const child of contributingChildren) {
-    if (filtersOptionalChild(plan, source, child.cube.name, filteredMembers)) {
+    if (filtersOptionalChild(plan, source, child.cube.name, filteredMembers) &&
+        !(source.joins.length === 1 && !filteredMembers.size &&
+          countsParentPopulation([...requestedMembers], source.primaryCube.cube, child.cube.cube))) {
       for (const member of child.measures) if (requestedMembers.has(member)) unsafeSubtotals.add(member)
     }
   }

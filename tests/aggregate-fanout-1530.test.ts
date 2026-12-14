@@ -209,6 +209,17 @@ describe.skipIf(engine === 'both')('Aggregate totals across matching productivit
     expect(control.data).toEqual([{ 'Employees.totalSalary': 400, 'Employees.count': 3 }])
   })
 
+  it('counts a shared department once while averaging individual productivity rows', async () => {
+    const { data } = await layer.execute({
+      measures: ['Employees.totalSalary', 'Productivity.avgLinesOfCode', 'Departments.count'],
+      dimensions: ['Departments.id']
+    }, { organisationId: 2 })
+    expect(data).toEqual([{
+      'Departments.id': 4, 'Employees.totalSalary': 200,
+      'Productivity.avgLinesOfCode': expect.closeTo(40 / 3, 3), 'Departments.count': 1
+    }])
+  })
+
   it('does not average employee averages when a third owner supplies the budget', async () => {
     const scope = { organisationId: 2 }
     const measures = ['Employees.avgSalary', 'Productivity.avgLinesOfCode', 'Departments.totalBudget']
