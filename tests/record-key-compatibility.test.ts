@@ -82,15 +82,16 @@ describe('aggregation by owner key on SQLite', () => {
 
   it.each([
     { label: 'with a distinct measure', measures: ['Orders.totalAmount', 'Orders.distinctAmounts'] },
-    { label: 'with only a sum', measures: ['Orders.totalAmount'] }
-  ])('reduces a text-keyed owner once per group $label', async ({ measures }) => {
-    const orders = sqliteTable('orders', {
+    { label: 'with only a sum', measures: ['Orders.totalAmount'] },
+    { label: 'with a table named record_keys', tableName: 'record_keys', measures: ['Orders.totalAmount'] }
+  ])('reduces a text-keyed owner once per group $label', async ({ measures, tableName = 'orders' }) => {
+    const orders = sqliteTable(tableName, {
       id: text().notNull(),
       amount: integer()
     }, table => [primaryKey({ columns: [table.id] })])
     database.exec(`
-      CREATE TABLE orders (id TEXT COLLATE NOCASE NOT NULL, amount INTEGER, PRIMARY KEY (id COLLATE BINARY));
-      INSERT INTO orders VALUES ('a', 10), ('A', 10), ('b', 90), ('c', 30);
+      CREATE TABLE ${tableName} (id TEXT COLLATE NOCASE NOT NULL, amount INTEGER, PRIMARY KEY (id COLLATE BINARY));
+      INSERT INTO ${tableName} VALUES ('a', 10), ('A', 10), ('b', 90), ('c', 30);
       INSERT INTO lines VALUES
         (1, 1, 'a', 'x'), (2, 1, 'a', 'x'), (3, 1, 'A', 'x'),
         (4, 1, 'a', 'y'), (5, 1, 'a', NULL), (6, 1, 'a', NULL);
@@ -124,6 +125,9 @@ describe('aggregation by owner key on SQLite', () => {
     layer.registerCube(ordersCube)
     layer.registerCube(linesCube)
 
+    if (tableName === 'record_keys') {
+      expect((await layer.dryRun({ ...query, measures }, {})).sql).toContain('owner_record_keys')
+    }
     const { data } = await layer.execute({ ...query, measures }, {})
     const distinct = measures.includes('Orders.distinctAmounts') ? { 'Orders.distinctAmounts': 1 } : {}
     expect(data).toEqual([

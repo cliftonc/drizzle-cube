@@ -308,6 +308,30 @@ describe(`Logical Plan Pipeline (${dbType})`, () => {
       expect(limitApplied).toBe(true)
     })
 
+    it('replans legacy keys when an optimiser substitutes a distinct measure', async () => {
+      const query = {
+        measures: ['Productivity.recordCount', 'Employees.totalSalary'],
+        dimensions: ['Productivity.happinessLevel']
+      }
+      const distinct: PlanOptimiser = {
+        name: 'count-employees',
+        optimise(node) {
+          if (node.type !== 'query' || node.source.type !== 'keysDeduplication' || node.source.joinBack) {
+            throw new Error('Expected legacy keys')
+          }
+          const [count, salary] = node.measures
+          return { ...node, measures: [count, { ...salary, name: 'Employees.count', localName: 'count' }] }
+        }
+      }
+      const expected = await new QueryExecutor(dbExecutor).execute(cubes, {
+        ...query, measures: ['Productivity.recordCount', 'Employees.count']
+      }, securityContext)
+      const actual = await new QueryExecutor(dbExecutor, undefined, undefined, distinct).execute(cubes, query, securityContext)
+      expect(expected.data.length).toBeGreaterThan(1)
+      expect(actual.data).toHaveLength(expected.data.length)
+      expect(actual.data).toEqual(expect.arrayContaining(expected.data))
+    })
+
     it('rechecks the aggregate grain when an optimiser changes only the join', () => {
       const query: SemanticQuery = {
         measures: ['Employees.totalSalary', 'Departments.totalBudget'],

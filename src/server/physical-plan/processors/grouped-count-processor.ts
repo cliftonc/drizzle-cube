@@ -1,7 +1,7 @@
 import { max, sql, type AnyColumn, type SQL } from 'drizzle-orm'
 import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { distinctSubtotalKey } from '../../logical-plan/related-aggregates.js'
-import { flattenFilters } from '../../filter-cache.js'
+import { canGroupChildCounts } from '../../logical-plan/grouped-count.js'
 import type { Cube, PhysicalQueryPlan, PreAggregationCTEInfo, QueryContext, SemanticQuery } from '../../types/index.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
 import type { CTEBuildState, SelectionMap } from './shared.js'
@@ -25,32 +25,11 @@ export function buildGroupedCountQuery(
   const { dimensions, measures } = query
   if (plan.preAggregationCTEs?.length !== 1 || cte.cteReason !== 'hasMany' ||
       !dimensions?.length || !measures?.length || query.ungrouped || query.timeDimensions?.length ||
-      (plan.joinCubes.length === 1 && !primaryBase.joins?.length) ||
-      cte.intermediateJoins?.length || !cte.joinKeys.length) return null
+      (plan.joinCubes.length === 1 && !primaryBase.joins?.length)) return null
 
-  // This rollup needs one subtotal per tuple of emitted join keys. A different
-  // downstream key or a selected child dimension can split that subtotal.
-  const keys = new Set(cte.joinKeys.map(key => key.targetColumnObj))
-  if (keys.has(undefined) || cte.downstreamJoinKeys?.some(join =>
-    join.joinKeys.some(key => !keys.has(key.sourceColumnObj)))) return null
-
-  for (const measure of measures) {
-    const [cube, field] = measure.split('.')
-    if (cube !== cte.cube.name || cte.cube.measures[field]?.type !== 'count') return null
-  }
-  for (const dimension of dimensions) {
-    const [cube, field] = dimension.split('.')
-    const definition = cubes.get(cube)?.dimensions[field]
-    if (!definition || cube === cte.cube.name || definition.correlatesOn) return null
-  }
-  const groupCubes = new Set(dimensions.map(dimension => dimension.split('.')[0]))
-  const hasUngroupedToMany = plan.joinCubes.some(join => join.cube.name !== cte.cube.name &&
-    !groupCubes.has(join.cube.name) && (join.relationship === 'hasMany' || join.relationship === 'belongsToMany'))
-  if (flattenFilters(query.filters ?? []).some(({ member }) => {
-    const [cube, field] = member.split('.')
-    if (cubes.get(cube)?.measures[field]) return true
-    // A row filter can reach its cube through an ungrouped to-many ancestor.
-    return hasUngroupedToMany && cube !== cte.cube.name && cube !== plan.primaryCube.name && !groupCubes.has(cube)
+  if (!canGroupChildCounts({
+    cte, child: cte.cube, primary: plan.primaryCube.name, cubes, dimensions, measures, filters: query.filters ?? [],
+    joins: plan.joinCubes.map(({ cube, relationship }) => ({ name: cube.name, relationship }))
   })) return null
 
   const perKey: SelectionMap = {}

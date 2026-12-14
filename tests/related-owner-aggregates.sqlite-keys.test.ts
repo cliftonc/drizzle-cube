@@ -385,3 +385,66 @@ it.each(['TEXT', 'INTEGER'])('uses both parts of each related owner key in each 
     database.close()
   }
 })
+
+it.each(['id', 'team'] as const)('checks the regular rows in the keys plan (employee lookup by %s)', async lookup => {
+  const work = sqliteTable('work', { id: integer().primaryKey(), employee: integer(), team: integer(), lines: integer() })
+  const people = sqliteTable('people', { id: integer().primaryKey(), team: integer(), salary: integer() })
+  const entries = sqliteTable('entries', { id: integer().primaryKey(), employee: integer(), hours: integer() })
+  const db = new Database(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE work (id INTEGER PRIMARY KEY, employee INTEGER, team INTEGER, lines INTEGER);
+      CREATE TABLE people (id INTEGER PRIMARY KEY, team INTEGER, salary INTEGER);
+      CREATE TABLE entries (id INTEGER PRIMARY KEY, employee INTEGER, hours INTEGER);
+      INSERT INTO work VALUES (1,1,10,50),(2,1,10,60);
+      INSERT INTO people VALUES (1,10,100),(2,10,200);
+      INSERT INTO entries VALUES (1,1,10),(2,1,20),(3,1,30);
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(db), engineType: 'sqlite' })
+    layer.registerCube(defineCube('Productivity', {
+      sql: ctx => ({ from: work, where: eq(work.team, Number(ctx.securityContext.team)) }),
+      dimensions: {
+        team: { name: 'team', type: 'number', sql: work.team },
+        employee: { name: 'employee', type: 'number', sql: work.employee }
+      },
+      measures: { lines: { name: 'lines', type: 'sum', sql: work.lines } },
+      joins: { employee: { targetCube: 'Employees', relationship: 'belongsTo',
+        on: [{ source: lookup === 'id' ? work.employee : work.team, target: people[lookup] }] } }
+    }))
+    layer.registerCube(defineCube('Employees', {
+      sql: ctx => ({ from: people, where: eq(people.team, Number(ctx.securityContext.team)) }),
+      dimensions: { id: { name: 'id', type: 'number', sql: people.id, primaryKey: true } },
+      measures: { salary: { name: 'salary', type: 'sum', sql: people.salary } },
+      joins: { entries: { targetCube: 'TimeEntries', relationship: 'hasMany',
+        on: [{ source: people.id, target: entries.employee }] } }
+    }))
+    layer.registerCube(defineCube('TimeEntries', {
+      sql: ctx => ({ from: entries, where: eq(entries.employee, Number(ctx.securityContext.employee)) }),
+      dimensions: { id: { name: 'id', type: 'number', sql: entries.id, primaryKey: true } },
+      measures: { hours: { name: 'hours', type: 'sum', sql: entries.hours } }
+    }))
+    const scope = { team: 10, employee: 1 }
+    const pair = ['Productivity.lines', 'Employees.salary']
+    const triple = [...pair, 'TimeEntries.hours']
+    const refused = { reasons: [{ code: 'server.errors.mixedAggregateGrain' }] }
+    if (lookup === 'team') {
+      await expect(layer.execute({ measures: pair }, scope)).rejects.toMatchObject(refused)
+      return
+    }
+    for (const measures of [triple, [...triple].reverse()]) {
+      await expect.soft(layer.execute({ measures }, scope)).rejects.toMatchObject(refused)
+    }
+    const totals = { 'Productivity.lines': 110, 'Employees.salary': 100 }
+    expect((await layer.execute({ measures: pair }, scope)).data).toEqual([totals])
+    const filters = [{ member: pair[0], operator: 'gt' as const, values: [999] }]
+    const grouped = { measures: pair, dimensions: ['Productivity.team'] }
+    await expect.soft(layer.execute({ ...grouped, filters }, scope)).rejects.toMatchObject(refused)
+    // With the parent fixed, the ordinary CTE route can actually apply HAVING.
+    const keyed = { measures: pair, dimensions: ['Productivity.employee'] }
+    expect.soft((await layer.execute({ ...keyed, filters: [{ and: filters }] }, scope)).data).toEqual([])
+    expect((await layer.execute({ ...keyed, filters: [{ ...filters[0], values: [109] }] }, scope)).data)
+      .toEqual([{ 'Productivity.employee': 1, ...totals }])
+  } finally {
+    db.close()
+  }
+})

@@ -118,7 +118,7 @@ export class LogicalPlanBuilder {
     const carriesRecordGrain = (source.type === 'keysDeduplication' && source.joinBack) ||
       (source.type === 'simpleSource' && source.relatedAggregates)
     if (source !== original.source && !carriesRecordGrain) return
-    const rows = source.type === 'keysDeduplication' && source.joinBack ? deduplicationRowSource(source) : source
+    const rows = source.type === 'keysDeduplication' ? deduplicationRowSource(source) : source
     if (rows.type !== 'simpleSource' || (!rows.joins.length && !carriesRecordGrain)) return
     const primary = rows.primaryCube.cube
     const ctes = this.queryPlanner.buildPreAggregationCTEs(cubes, primary, rows.joins, query, ctx) ?? []
@@ -821,16 +821,7 @@ export class LogicalPlanBuilder {
     const [name] = owners
     const owner = cubes.get(name)
     const members = query.measures ?? []
-    if (!owner || !canExecuteKeysDeduplication(members, query.filters ?? [], owner)) return false
-
-    // Only the owner is read at record grain. Measures from other cubes
-    // must also support re-aggregation across the rows of the keys CTE.
-    return members.every(member => {
-      const [cube, field] = member.split('.')
-      if (cube === name) return true
-      const regular = cubes.get(cube)?.measures[field]
-      return regular && ['sum', 'count', 'number', 'min', 'max'].includes(regular.type)
-    })
+    return Boolean(owner && canExecuteKeysDeduplication(members, query.filters ?? [], owner, cubes))
   }
 
   private buildKeysDeduplicationSource(

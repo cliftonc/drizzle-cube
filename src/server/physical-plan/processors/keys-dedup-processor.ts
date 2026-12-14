@@ -59,7 +59,7 @@ export function buildKeysDeduplicationQuery(
     return null
   }
 
-  if (!canExecuteKeysDeduplication(query.measures, query.filters ?? [], multipliedCube)) {
+  if (!canExecuteKeysDeduplication(query.measures, query.filters ?? [], multipliedCube, allCubes)) {
     return null
   }
 

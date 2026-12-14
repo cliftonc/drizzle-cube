@@ -1,11 +1,27 @@
 import Database from 'better-sqlite3'
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { int as mysqlInt, mysqlTable, primaryKey as mysqlKey } from 'drizzle-orm/mysql-core'
+import { int as storeInt, singlestoreTable, primaryKey as storeKey } from 'drizzle-orm/singlestore-core'
 import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SemanticLayerCompiler } from '../src/server/compiler'
 import { defineCube } from '../src/server/cube-utils'
+import { getNonNullablePrimaryKey } from '../src/server/logical-plan/table-primary-key'
 import type { Cube, SemanticQuery } from '../src/server/types'
+
+it('uses the schema columns of table-level keys on MySQL and SingleStore', () => {
+  const mysql = mysqlTable('items', { batch: mysqlInt(), item: mysqlInt(), price: mysqlInt() },
+    table => [mysqlKey({ columns: [table.batch, table.item] })])
+  const store = singlestoreTable('items', { batch: storeInt(), item: storeInt(), price: storeInt() },
+    table => [storeKey({ columns: [table.batch, table.item] })])
+  for (const [table, engine] of [[mysql, 'mysql'], [store, 'singlestore']] as const) {
+    const key = getNonNullablePrimaryKey(table, engine)
+    expect(key).toHaveLength(2)
+    expect(key[0]).toBe(table.batch)
+    expect(key[1]).toBe(table.item)
+  }
+})
 
 const compositeItems = sqliteTable('composite_items', {
   batch: integer().notNull(),
@@ -76,7 +92,7 @@ describe('aggregation by composite owner key', () => {
     const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
     let itemsCube: Cube
     const alternativeCube = defineCube('Alternative', {
-      sql: () => ({ from: alternative, where: sql`true` }),
+      sql: ctx => ({ from: alternative, where: ctx.securityContext.batch == null ? sql`true` : eq(alternative.batch, Number(ctx.securityContext.batch)) }),
       measures: {},
       dimensions: {},
       joins: {
@@ -91,7 +107,7 @@ describe('aggregation by composite owner key', () => {
       }
     })
     const witnessesCube = defineCube('Witnesses', {
-      sql: () => ({ from: witnesses, where: sql`true` }),
+      sql: ctx => ({ from: witnesses, where: ctx.securityContext.batch == null ? sql`true` : eq(witnesses.batch, Number(ctx.securityContext.batch)) }),
       measures: { count: { name: 'count', type: 'count', sql: witnesses.id } },
       ...(optionalOwner && {
         joins: {
@@ -127,7 +143,7 @@ describe('aggregation by composite owner key', () => {
       }
     })
     itemsCube = defineCube('Items', {
-      sql: () => ({ from: items, where: sql`true` }),
+      sql: ctx => ({ from: items, where: ctx.securityContext.batch == null ? sql`true` : eq(items.batch, Number(ctx.securityContext.batch)) }),
       joins: {
         Witnesses: {
           targetCube: () => witnessesCube,
@@ -160,6 +176,17 @@ describe('aggregation by composite owner key', () => {
     if (reverseLeftJoin) layer.registerCube(alternativeCube)
     return layer
   }
+
+  it('keeps both parts of the scoped identity when the same SKU occurs in two batches', async () => {
+    database.exec("UPDATE composite_items SET price = 7 WHERE batch = 2 AND sku = 'a'")
+    const layer = createLayer(true)
+    for (const [batch, total] of [[1, 20], [2, 7], [1, 20]]) {
+      const { data } = await layer.execute(query, { batch })
+      expect(data[0]).toEqual({
+        'Witnesses.region': 'east', 'Witnesses.channel': 'store', 'Items.totalPrice': total, 'Items.count': 3 - batch
+      })
+    }
+  })
 
   it('counts each full owner key once in each full group tuple', async () => {
     const { data } = await createLayer(true).execute(query, {})

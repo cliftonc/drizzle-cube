@@ -238,8 +238,8 @@ export class GroupByBuilder {
           context
         )
       }
-      // This time dimension from CTE cube is not a join key - reference it from the CTE.
-      // The CTE already has the time dimension expression applied, so just reference the column
+      // Parent and ranked subtotals use the projected bucket even on a join
+      // key. SELECT and GROUP BY must agree for unmatched outer rows.
       return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`
     }
 

@@ -640,7 +640,7 @@ export interface ExistenceJoin {
   joins: ExistenceJoin[]
 }
 
-interface RelatedAggregateOwner {
+export interface RelatedAggregateOwner {
   keys: readonly AnyColumn[]
   measures: Array<{ member: string; measure: Measure; value: AnyColumn }>
 }

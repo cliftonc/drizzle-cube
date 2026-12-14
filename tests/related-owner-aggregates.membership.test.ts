@@ -17,14 +17,14 @@ function partyReporting(database: Database.Database, parentName = 'parties', hel
   const parties = sqliteTable(parentName, { id: integer().primaryKey(), workspace: integer(), active: integer() })
   const documents = sqliteTable('documents', { id: integer().primaryKey(), party: integer(), workspace: integer() })
   const primaryRecords = defineCube('PrimaryRecords', {
-    sql: () => ({ from: parties, where: and(eq(parties.workspace, 1), eq(parties.active, 1))! }),
+    sql: ctx => ({ from: parties, where: and(eq(parties.workspace, Number(ctx.securityContext.workspace ?? 1)), eq(parties.active, 1))! }),
     dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: parties.id } },
     measures: { count: { name: 'count', type: 'count', sql: parties.id } },
     joins: { documents: { targetCube: 'Documents', relationship: 'hasMany',
       on: [{ source: parties.id, target: documents.party }] } }
   })
   const documentCube = defineCube('Documents', {
-    sql: () => ({ from: documents, where: eq(documents.workspace, 1) }),
+    sql: ctx => ({ from: documents, where: eq(documents.workspace, Number(ctx.securityContext.workspace ?? 1)) }),
     dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: documents.id } },
     measures: {
       count: { name: 'count', type: 'count', sql: documents.id },
@@ -43,8 +43,8 @@ function partyReporting(database: Database.Database, parentName = 'parties', hel
     workspace: sql`1`.as('workspace'), active: sql`1`.as('active')
   }).from(tags).limit(1).as(helperAlias)
   const partyTags = defineCube('PartyTags', {
-    sql: () => ({
-      from: tags, where: eq(tags.workspace, 1),
+    sql: ctx => ({
+      from: tags, where: eq(tags.workspace, Number(ctx.securityContext.workspace ?? 1)),
       joins: [
         { table: assignments, type: 'left',
           on: and(eq(assignments.tag, tags.id), eq(assignments.workspace, tags.workspace))! },
@@ -169,6 +169,27 @@ it('keeps the population separate from eligible assignments only for unfiltered 
     expect((await layer.execute({ measures }, {})).data).toEqual(totals(3, 0))
     database.exec('DELETE FROM parties')
     expect((await layer.execute({ measures }, {})).data).toEqual(totals(0, 0))
+  } finally {
+    database.close()
+  }
+})
+
+it('isolates the document rollup when the same compiler changes workspace', async () => {
+  const database = new Database(':memory:')
+  try {
+    const { layer } = partyReporting(database)
+    database.exec(`
+      INSERT INTO tags VALUES (30, 2);
+      INSERT INTO parties VALUES (4, 2, 1);
+      INSERT INTO assignments VALUES (4, 30, 2);
+      INSERT INTO documents VALUES (201, 4, 2), (202, 4, 1), (203, 1, 2);
+    `)
+    const measures = ['PartyTags.count', 'PartyTags.partyCount', 'Documents.count']
+    for (const [workspace, rows, tagged] of [[1, 3, 2], [2, 1, 1], [1, 3, 2]]) {
+      expect((await layer.execute({ measures }, { workspace })).data).toEqual([{
+        'PartyTags.count': rows, 'PartyTags.partyCount': tagged, 'Documents.count': rows
+      }])
+    }
   } finally {
     database.close()
   }

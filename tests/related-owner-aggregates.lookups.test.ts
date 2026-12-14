@@ -82,12 +82,14 @@ describe('mixed measures through repeated lookups', () => {
             ? [{ type: 'left', table: helpers, on: eq(docs.id, path === 'lookup' ? helpers.id : helpers.doc) }] : []
         }),
         dimensions: {
+          correlated: { name: 'correlated', type: 'number', sql: sql`(select ${docs.id})`, correlatesOn: docs.id },
           Owner: { name: 'Owner', type: 'number', sql: docs.owner },
           value: { name: 'value', type: 'number', sql: docs.amount }
         },
         measures: {
           owner: { name: 'owner', type: 'count', sql: docs.id },
           codes: { name: 'codes', type: 'countDistinct', sql: docs.code },
+          minId: { name: 'minId', type: 'min', sql: docs.id },
           first: { name: 'first', type: 'min', sql: docs.label },
           last: { name: 'last', type: 'max', sql: docs.label },
           ids: { name: 'ids', type: 'countDistinct', sql: docs.id },
@@ -187,5 +189,34 @@ describe('mixed measures through repeated lookups', () => {
         reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [member] }]
       })
     }
+  }))
+
+  it('counts a child once in each group even without a primary measure', () => check('direct', async (layer, db) => {
+    db.exec('INSERT INTO visits VALUES (4,10,1,0,NULL)')
+    const amounts = async (member: string) => (await layer.execute({
+      ...by(member), measures: ['Documents.amount']
+    }, {})).data.map(row => row['Documents.amount'])
+    expect.soft(await amounts('Visits.tag')).toEqual([10, 5])
+    expect.soft(await amounts('Visits.party')).toEqual([5, 5])
+    // Change one record without changing its eligibility or groups.
+    db.exec('UPDATE docs SET amount = 1 WHERE id = 102')
+    expect.soft(await amounts('Visits.tag')).toEqual([11, 6])
+    expect.soft(await amounts('Visits.party')).toEqual([6, 5])
+    expect((await layer.execute({
+      measures: ['Documents.owner'], timeDimensions: [{ dimension: 'Visits.day', granularity: 'month' }]
+    }, {})).data).toMatchObject([{ 'Documents.owner': 3 }])
+  }))
+
+  it.each(['Documents.correlated', 'Documents.Owner'])('refuses an unavailable or ambiguous CTE group %s', dimension =>
+    check('direct', async layer => {
+      await expect(layer.dryRun(by(dimension), {})).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain' }]
+      })
+    }))
+
+  it('does not test HAVING against copies introduced by a case-insensitive lookup', () => check('code', async layer => {
+    await expect(layer.execute({
+      measures: ['Visits.count', 'Documents.minId'], filters: [{ member: 'Visits.count', operator: 'gt', values: [3] }]
+    }, {})).rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
   }))
 })
