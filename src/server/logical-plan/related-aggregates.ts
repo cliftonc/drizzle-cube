@@ -793,9 +793,13 @@ export function resolveAggregateFallback(
   )
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
+  // A measured lookup can fix its own budget without fixing the primary
+  // record. Child averages and distinct counts still span several records.
+  const measuredLookup = [...parentJoins.keys()].some(name => selectedOwners.has(name))
   const contributingChildren = executesKeys ? [] : source.ctes.filter(cte => cte.cteReason === 'hasMany' &&
     (cte.measures.some(member => filteredMembers.has(member)) ||
-      (source.joins.length === 1 && selectedOwners.has(primary) && selectedOwners.has(cte.cube.name) &&
+      (selectedOwners.has(primary) && selectedOwners.has(cte.cube.name) &&
+        (source.joins.length === 1 || (measuredLookup && cte.joinKeys.some(key => key.sourceCubeName === primary))) &&
         cte.measures.some(member => requestedMembers.has(member)))))
   for (const child of contributingChildren) {
     if (filtersOptionalChild(plan, source, child.cube.name, filteredMembers)) {

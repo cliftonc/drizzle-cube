@@ -479,11 +479,11 @@ describe('Comprehensive Aggregations', () => {
 
   describe('Aggregation Performance and Scalability', () => {
     it('should efficiently compute multiple aggregations', async () => {
-      const allMeasures = [
+      const common = [
         'Employees.count', 'Employees.totalSalary', 'Employees.avgSalary',
-        'Productivity.recordCount', 'Productivity.totalLinesOfCode', 'Productivity.avgHappinessIndex',
-        'Departments.count', 'Departments.maxBudget'
+        'Productivity.recordCount', 'Productivity.totalLinesOfCode'
       ]
+      const allMeasures = [...common, 'Productivity.workingDaysCount', 'Departments.count', 'Departments.maxBudget']
 
       const query = TestQueryBuilder.create()
         .measures(allMeasures)
@@ -496,11 +496,12 @@ describe('Comprehensive Aggregations', () => {
 
       expect(result.data).toHaveLength(1)
       expect(result.data[0]['Departments.maxBudget']).toBe(500000)
-      // The same three owners cannot safely sum budgets without a department key.
+      expect(result.data[0]['Departments.count']).toBe(8)
+      // Averaging employee averages loses row counts. Summing repeated budgets counts copies.
       await expect(testExecutor.executeQuery({
-        measures: allMeasures.map(member => member === 'Departments.maxBudget' ? 'Departments.totalBudget' : member)
+        measures: [...common, 'Productivity.avgHappinessIndex', 'Departments.count', 'Departments.totalBudget']
       })).rejects.toMatchObject({
-        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Productivity.avgHappinessIndex', 'Departments.totalBudget'] }]
       })
       
       // Validate all measures are present and have reasonable values

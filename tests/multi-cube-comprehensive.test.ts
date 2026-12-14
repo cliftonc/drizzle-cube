@@ -210,7 +210,7 @@ describe('Comprehensive Multi-Cube Queries', () => {
       }
     })
 
-    it('counts the department budget once alongside employee and productivity measures', async () => {
+    it('keeps the department budget and the productivity average per employee', async () => {
       const query = TestQueryBuilder.create()
         .measures([
           'Employees.count',
@@ -219,17 +219,17 @@ describe('Comprehensive Multi-Cube Queries', () => {
           'Productivity.workingDaysCount',
           'Departments.totalBudget'
         ])
-        .dimensions(['Departments.id', 'Departments.name'])
+        .dimensions(['Departments.id', 'Departments.name', 'Employees.id'])
         .order({ 'Employees.count': 'desc' })
         .build()
 
       const result = await testExecutor.executeQuery(query)
       
       expect(result.data).toContainEqual(expect.objectContaining({
-        'Departments.name': 'Engineering', 'Departments.totalBudget': 500000
+        'Departments.name': 'Engineering', 'Departments.totalBudget': 500000, 'Employees.count': 1
       }))
       await expect(testExecutor.executeQuery({ ...query, dimensions: ['Departments.name'] })).rejects.toMatchObject({
-        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Productivity.avgHappinessIndex', 'Departments.totalBudget'] }]
       })
       
       for (const rowRaw of result.data) {
@@ -374,7 +374,7 @@ describe('Comprehensive Multi-Cube Queries', () => {
           'Productivity.avgHappinessIndex',
           'Departments.totalBudget'
         ])
-        .dimensions(['Departments.id', 'Departments.name'])
+        .dimensions(['Departments.id', 'Departments.name', 'Employees.id'])
         .build()
 
       const result = await performanceMeasurer.measure(
@@ -383,10 +383,10 @@ describe('Comprehensive Multi-Cube Queries', () => {
       )
 
       expect(result.data).toContainEqual(expect.objectContaining({
-        'Departments.name': 'Engineering', 'Departments.totalBudget': 500000
+        'Departments.name': 'Engineering', 'Departments.totalBudget': 500000, 'Employees.count': 1
       }))
       await expect(testExecutor.executeQuery({ ...query, dimensions: ['Departments.name'] })).rejects.toMatchObject({
-        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Productivity.avgHappinessIndex', 'Departments.totalBudget'] }]
       })
       
       const stats = performanceMeasurer.getStats('complex-multi-cube')

@@ -209,6 +209,22 @@ describe.skipIf(engine === 'both')('Aggregate totals across matching productivit
     expect(control.data).toEqual([{ 'Employees.totalSalary': 400, 'Employees.count': 3 }])
   })
 
+  it('does not average employee averages when a third owner supplies the budget', async () => {
+    const scope = { organisationId: 2 }
+    const measures = ['Employees.avgSalary', 'Productivity.avgLinesOfCode', 'Departments.totalBudget']
+    // Employees 4 and 5 have [10, 20] and [10]. The mean is 40/3, not (15 + 10)/2.
+    await expect(layer.execute({ measures, dimensions: ['Departments.id'] }, scope)).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Productivity.avgLinesOfCode'] }]
+    })
+    const { data } = await layer.execute({
+      measures, dimensions: ['Departments.id', 'Employees.id'], order: { 'Employees.id': 'asc' }
+    }, scope)
+    expect(data).toEqual([4, 5].map(id => ({
+      'Departments.id': 4, 'Employees.id': id, 'Employees.avgSalary': 100,
+      'Productivity.avgLinesOfCode': id === 4 ? 15 : 10, 'Departments.totalBudget': 7
+    })))
+  })
+
   it('preserves empty scalar sums and grouped NULL sums with a qualifying owner', async () => {
     const measures = ['Employees.totalSalary', 'Departments.totalBudget']
     for (const organisationId of [3, 4]) {
