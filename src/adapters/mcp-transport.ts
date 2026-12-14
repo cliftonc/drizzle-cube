@@ -51,7 +51,8 @@ const CHART_TOOL_TYPES: string[] = MCP_APP_CHART_TYPES.filter(
  *
  * The locale, theme and color palette go into a config script. The host
  * stylesheet goes into a `<style>` element after it, the last element of the
- * head, so its rules come after the bundled styles.
+ * head, so its rules come after the bundled styles. The app puts the host
+ * font families before this element, so the stylesheet wins over them.
  */
 export function injectMcpAppConfig(html: string, config?: McpAppConfig): string {
   if (!html || !config) return html

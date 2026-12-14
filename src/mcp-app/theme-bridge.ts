@@ -36,6 +36,10 @@ const HOST_TO_DC_MAP: Record<string, string> = {
  */
 const HOST_FONT_FAMILY_VARIABLES = ['--font-sans', '--font-mono'] as const
 
+/** The `<style>` element that the server adds for `McpAppConfig.stylesheet` */
+const HOST_STYLESHEET_SELECTOR = 'style[data-dc-mcp-app-stylesheet]'
+const HOST_FONT_FAMILIES_ATTRIBUTE = 'data-dc-mcp-app-host-font-families'
+
 /**
  * Apply host context styling: theme, variables, fonts, safe area insets, and dc-* bridge.
  * With `hostColors: false` only the font families, the fonts and the safe area insets
@@ -67,14 +71,42 @@ export function applyHostContext(
   }
 }
 
+/**
+ * Set the host font families in a zero-specificity root rule before the host stylesheet,
+ * so any root rule of the host stylesheet wins. An inline value would win over it. The
+ * CSSOM parses each value on its own, so a value cannot add a rule or `!important`.
+ */
 function applyHostFontFamilies(variables: McpUiStyles): void {
-  const root = document.documentElement
+  const rule = hostFontFamiliesRule()
+  if (!rule) return
   for (const name of HOST_FONT_FAMILY_VARIABLES) {
     const value = variables[name]
     if (value !== undefined) {
-      root.style.setProperty(name, value)
+      rule.style.setProperty(name, value)
     }
   }
+}
+
+/** Find or add the root rule of the host font families, before the host stylesheet */
+function hostFontFamiliesRule(): CSSStyleRule | null {
+  let element = document.querySelector<HTMLStyleElement>(`style[${HOST_FONT_FAMILIES_ATTRIBUTE}]`)
+  if (!element) {
+    element = document.createElement('style')
+    element.setAttribute(HOST_FONT_FAMILIES_ATTRIBUTE, '')
+    const hostStylesheet = document.querySelector(HOST_STYLESHEET_SELECTOR)
+    if (hostStylesheet?.parentNode) {
+      hostStylesheet.parentNode.insertBefore(element, hostStylesheet)
+    } else {
+      document.head.appendChild(element)
+    }
+  }
+  const sheet = element.sheet
+  if (!sheet) return null
+  if (sheet.cssRules.length === 0) {
+    sheet.insertRule(':where(:root) {}', 0)
+  }
+  const rule = sheet.cssRules[0]
+  return rule instanceof CSSStyleRule ? rule : null
 }
 
 function bridgeHostVariables(): void {

@@ -29,6 +29,22 @@ function rootVariables(names: string[]) {
   return Object.fromEntries(names.map(name => [name, document.documentElement.style.getPropertyValue(name)]))
 }
 
+function hostFontFamilyRules() {
+  const element = document.querySelector<HTMLStyleElement>('style[data-dc-mcp-app-host-font-families]')
+  return Array.from(element?.sheet?.cssRules ?? [], rule => rule.cssText)
+}
+
+function addHostStylesheet() {
+  const element = document.createElement('style')
+  element.setAttribute('data-dc-mcp-app-stylesheet', '')
+  element.textContent = ':root { --font-mono: Stylesheet Mono; }'
+  document.head.appendChild(element)
+}
+
+function headStyleAttributes() {
+  return Array.from(document.head.querySelectorAll('style'), element => element.getAttributeNames())
+}
+
 describe('theme bridge', () => {
   beforeEach(() => {
     vi.mocked(applyDocumentTheme).mockClear()
@@ -43,6 +59,7 @@ describe('theme bridge', () => {
     document.documentElement.removeAttribute('data-theme')
     document.documentElement.removeAttribute('style')
     document.body.removeAttribute('style')
+    document.head.querySelectorAll('style').forEach(element => element.remove())
   })
 
   it('applies the host theme, colors, fonts and insets by default', () => {
@@ -59,9 +76,12 @@ describe('theme bridge', () => {
 
     expect(applyDocumentTheme).not.toHaveBeenCalled()
     expect(applyHostStyleVariables).not.toHaveBeenCalled()
+    expect(hostFontFamilyRules()).toEqual([
+      ':where(:root) { --font-sans: Host Sans, sans-serif; --font-mono: Host Mono, monospace; }',
+    ])
     expect(rootVariables(['--font-sans', '--font-mono', '--font-weight-bold', '--shadow-sm', '--color-text-primary', '--dc-text'])).toEqual({
-      '--font-sans': 'Host Sans, sans-serif',
-      '--font-mono': 'Host Mono, monospace',
+      '--font-sans': '',
+      '--font-mono': '',
       '--font-weight-bold': '',
       '--shadow-sm': '',
       '--color-text-primary': '',
@@ -69,6 +89,40 @@ describe('theme bridge', () => {
     })
     expect(applyHostFonts).toHaveBeenCalledExactlyOnceWith('@font-face { font-family: Host; }')
     expect(document.body.style.padding).toBe('1px 2px 3px 4px')
+  })
+
+  it('puts the host font families before the host stylesheet when the host colors are off', () => {
+    addHostStylesheet()
+
+    applyHostContext(hostContext as any, { hostColors: false })
+
+    expect(headStyleAttributes()).toEqual([
+      ['data-dc-mcp-app-host-font-families'],
+      ['data-dc-mcp-app-stylesheet'],
+    ])
+  })
+
+  it('updates the one host font family rule when the host context changes', () => {
+    applyHostContext(hostContext as any, { hostColors: false })
+    applyHostContext({ styles: { variables: { '--font-mono': 'Other Mono, monospace' } } } as any, { hostColors: false })
+
+    expect(headStyleAttributes()).toEqual([['data-dc-mcp-app-host-font-families']])
+    expect(hostFontFamilyRules()).toEqual([
+      ':where(:root) { --font-sans: Host Sans, sans-serif; --font-mono: Other Mono, monospace; }',
+    ])
+  })
+
+  it('ignores a host font family that would add a rule or an important flag', () => {
+    applyHostContext({
+      styles: {
+        variables: {
+          '--font-sans': 'Host Sans } body { color: red',
+          '--font-mono': 'Host Mono !important',
+        },
+      },
+    } as any, { hostColors: false })
+
+    expect(hostFontFamilyRules()).toEqual([':where(:root) { }'])
   })
 
   it('sets the theme attribute and the color scheme of the fixed theme', () => {
