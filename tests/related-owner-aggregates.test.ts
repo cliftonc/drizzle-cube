@@ -861,7 +861,9 @@ describe('mixed measures through repeated lookups', () => {
         },
         measures: {
           count: { name: 'count', type: 'count', sql: visits.id },
-          labels: { name: 'labels', type: 'countDistinct', sql: visits.label }
+          labels: { name: 'labels', type: 'countDistinct', sql: visits.label },
+          first: { name: 'first', type: 'min', sql: visits.label },
+          last: { name: 'last', type: 'max', sql: visits.label }
         },
         joins: path === 'reverse' ? {} : { party: { targetCube: 'Parties', relationship: 'belongsTo',
           on: [{ source: visits.party, target: parties.id }] } }
@@ -942,6 +944,15 @@ describe('mixed measures through repeated lookups', () => {
       expect((await layer.execute({ measures: counts, dimensions: ['Parties.category'] }, {})).data)
         .toEqual([{ 'Parties.category': 0, ...expected }])
     }))
+
+  it('keeps the primary MIN and MAX collation while deduplicating sums', () => check('code', async (layer, db) => {
+    db.exec("UPDATE visits SET label = CASE id WHEN 1 THEN 'a' WHEN 2 THEN 'B' END")
+    const measures = ['Visits.first', 'Visits.last', 'Documents.amount']
+    const expected = { 'Visits.first': 'a', 'Visits.last': 'B', 'Documents.amount': 10 }
+    expect.soft((await layer.execute({ measures }, {})).data).toEqual([expected])
+    expect((await layer.execute({ measures, dimensions: ['Parties.category'] }, {})).data)
+      .toEqual([{ 'Parties.category': 0, ...expected }])
+  }))
 
   it('refuses a helper join that can multiply documents before aggregation', () => check('duplicate', async layer => {
     for (const member of ['Documents.owner', 'Documents.amount', 'Documents.all']) {
@@ -1034,12 +1045,12 @@ it('identifies an aliased SQLite parent key and checks parent measures used only
   }
 })
 
-function partyReporting(database: Database.Database) {
+function partyReporting(database: Database.Database, parentName = 'parties', helperAlias?: string) {
   const tags = sqliteTable('tags', { id: integer().primaryKey(), workspace: integer() })
   const assignments = sqliteTable('assignments', {
     party: integer().notNull(), tag: integer().notNull(), workspace: integer()
   }, table => [primaryKey({ columns: [table.party, table.tag] })])
-  const parties = sqliteTable('parties', { id: integer().primaryKey(), workspace: integer(), active: integer() })
+  const parties = sqliteTable(parentName, { id: integer().primaryKey(), workspace: integer(), active: integer() })
   const documents = sqliteTable('documents', { id: integer().primaryKey(), party: integer(), workspace: integer() })
   const primaryRecords = defineCube('PrimaryRecords', {
     sql: () => ({ from: parties, where: and(eq(parties.workspace, 1), eq(parties.active, 1))! }),
@@ -1064,11 +1075,17 @@ function partyReporting(database: Database.Database) {
     joins: { party: { targetCube: primaryRecords, relationship: 'belongsTo',
       on: [{ source: documents.party, target: parties.id }] } }
   })
+  const helper = helperAlias && drizzle(database).select({
+    workspace: sql`1`.as('workspace'), active: sql`1`.as('active')
+  }).from(tags).limit(1).as(helperAlias)
   const partyTags = defineCube('PartyTags', {
     sql: () => ({
       from: tags, where: eq(tags.workspace, 1),
-      joins: [{ table: assignments, type: 'left',
-        on: and(eq(assignments.tag, tags.id), eq(assignments.workspace, tags.workspace))! }]
+      joins: [
+        { table: assignments, type: 'left',
+          on: and(eq(assignments.tag, tags.id), eq(assignments.workspace, tags.workspace))! },
+        ...(helper ? [{ table: helper, type: 'left' as const, on: sql`true` }] : [])
+      ]
     }),
     dimensions: {
       tagId: { name: 'tagId', type: 'number', sql: tags.id },
@@ -1084,11 +1101,11 @@ function partyReporting(database: Database.Database) {
   })
   database.exec(`
     CREATE TABLE tags (id INTEGER PRIMARY KEY, workspace INTEGER);
-    CREATE TABLE parties (id INTEGER PRIMARY KEY, workspace INTEGER, active INTEGER DEFAULT 1);
+    CREATE TABLE ${parentName} (id INTEGER PRIMARY KEY, workspace INTEGER, active INTEGER DEFAULT 1);
     CREATE TABLE assignments (party INTEGER NOT NULL, tag INTEGER NOT NULL, workspace INTEGER, PRIMARY KEY (party, tag));
     CREATE TABLE documents (id INTEGER PRIMARY KEY, party INTEGER, workspace INTEGER);
     INSERT INTO tags VALUES (10, 1), (20, 1);
-    INSERT INTO parties (id, workspace) VALUES (1, 1), (2, 1);
+    INSERT INTO ${parentName} (id, workspace) VALUES (1, 1), (2, 1);
     INSERT INTO assignments VALUES (1, 10, 1), (1, 20, 1), (2, 10, 1);
     INSERT INTO documents VALUES (100, 1, 1), (101, 1, 1), (102, 2, 1), (103, 1, 2);
   `)
@@ -1108,6 +1125,32 @@ it.each([
     const { layer } = partyReporting(database)
     database.exec('INSERT INTO parties VALUES (3, 1, 1), (4, 1, 0), (5, 2, 1)')
     expect((await layer.execute({ measures }, {})).data).toEqual([expected])
+  } finally {
+    database.close()
+  }
+})
+
+it.each([
+  { parent: 'parties', helper: 'parties', refuse: true },
+  { parent: 'parties', helper: 'PARTIES', refuse: true },
+  { parent: 'parties', helper: 'other', refuse: false },
+  { parent: 'fka_group_1', helper: undefined, refuse: false },
+  { parent: 'fka_group_2', helper: undefined, refuse: false }
+])('keeps scalar merge names local (parent $parent, helper $helper)', async ({ parent, helper, refuse }) => {
+  const database = new Database(':memory:')
+  try {
+    const { layer } = partyReporting(database, parent, helper)
+    // If the helper hides the parent, the inactive party gets counted too.
+    database.exec(`INSERT INTO ${parent} VALUES (3, 1, 1), (4, 1, 0); INSERT INTO assignments VALUES (4, 10, 1)`)
+    const measures = ['PrimaryRecords.count', 'PartyTags.partyCount']
+    for (const order of [measures, [...measures].reverse()]) {
+      const result = layer.execute({ measures: order }, {})
+      if (refuse) {
+        await expect.soft(result).rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+      } else {
+        expect((await result).data).toEqual([{ 'PrimaryRecords.count': 3, 'PartyTags.partyCount': 2 }])
+      }
+    }
   } finally {
     database.close()
   }

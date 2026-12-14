@@ -133,9 +133,10 @@ export function buildSubtotalQuery(
       const measure = primary.measures[name]
       const value = builder.buildMeasureExpression({ ...measure, type: 'number' }, context)
       fields[alias] = project(alias, value).as(alias)
-      // DISTINCT already ignores copies. CASE strips the column's SQLite
-      // collation, so keep the projected argument bare on both sides.
-      const argument = primaryKey && measure.type !== 'countDistinct' ? once('primary_position', alias) : input(alias)
+      // Repetition cannot change DISTINCT or extrema. CASE would discard
+      // the projected column's SQLite collation for these comparisons.
+      const needsRank = primaryKey && !['countDistinct', 'min', 'max'].includes(measure.type)
+      const argument = needsRank ? once('primary_position', alias) : input(alias)
       totals[member] = builder.buildMeasureExpression({ ...measure, sql: argument, filters: undefined }, context).as(member)
     } else {
       const measure = cte.cube.measures[name]

@@ -54,9 +54,11 @@ export function buildMultiFactMergeQuery(
     && multiFact.mergeStrategy === 'fullJoin'
     && !supportsFullOuter
 
-  const groupCTEs = multiFact.groups.map(group => {
+  // Scalar groups are read once. An inline alias stays outside its own
+  // query, so it cannot shadow a table read by either group.
+  const sources = multiFact.groups.map(group => {
     const groupQuery = buildGroup(group.queryPlan, group.query, context)
-    return context.db.$with(group.alias).as(groupQuery)
+    return hasSharedKeys ? context.db.$with(group.alias).as(groupQuery) : groupQuery.as(group.alias)
   })
 
   if (needsFullJoinFallback) {
@@ -65,7 +67,7 @@ export function buildMultiFactMergeQuery(
       context,
       deps,
       multiFact,
-      groupCTEs,
+      sources,
       dedupedSharedKeys
     )
   }
@@ -81,7 +83,7 @@ export function buildMultiFactMergeQuery(
     context,
     deps,
     multiFact,
-    groupCTEs,
+    sources,
     dedupedSharedKeys,
     mergeStrategy
   )
@@ -132,7 +134,7 @@ function buildMultiFactJoinedQuery(
   context: QueryContext,
   deps: PhysicalBuildDependencies,
   multiFact: MultiFact,
-  groupCTEs: any[],
+  sources: any[],
   dedupedSharedKeys: string[],
   mergeStrategy: 'inner' | 'left' | 'full'
 ): any {
@@ -141,10 +143,8 @@ function buildMultiFactJoinedQuery(
 
   const selectMap = buildMergeSelectMap(multiFact, dedupedSharedKeys, sourceAliases)
 
-  let finalQuery = context.db
-    .with(...groupCTEs)
-    .select(selectMap)
-    .from(sql`${sql.identifier(baseAlias)}`)
+  const db = dedupedSharedKeys.length ? context.db.with(...sources) : context.db
+  let finalQuery = db.select(selectMap).from(sources[0])
 
   const currentKeyExpressions = new Map<string, SQL>()
   for (const key of dedupedSharedKeys) {
@@ -161,7 +161,7 @@ function buildMultiFactJoinedQuery(
     finalQuery = applyJoinByType(
       finalQuery,
       mergeStrategy,
-      sql`${sql.identifier(groupAlias)}`,
+      sources[i],
       joinCondition
     )
 

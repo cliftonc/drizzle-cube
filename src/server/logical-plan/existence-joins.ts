@@ -126,6 +126,12 @@ function relationName(relation: QueryableRelation): string | undefined {
   if (is(relation, Subquery)) return relation._.alias
 }
 
+/** A direct join needs a distinct exposed name for each role in its SQL scope. */
+export function hasDistinctRelationNames(relations: QueryableRelation[]): boolean {
+  const names = relations.map(relation => relationName(relation)?.toLowerCase())
+  return names.every(Boolean) && new Set(names).size === names.length
+}
+
 function cubesNeedingRelationScope(primaryCube: Cube, joins: PlannedJoin[], context: QueryContext): Set<string> {
   const cubes = [primaryCube, ...joins.map(join => join.target.cube)]
   const owners = new Map<string, string>()

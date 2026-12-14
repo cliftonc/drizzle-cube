@@ -10,7 +10,7 @@ import type { OptimiserEngineType } from './optimiser.js'
 import { getNonNullablePrimaryKey, isRecordKey } from './table-primary-key.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { refusal } from '../validation-diagnostic.js'
-import { multipliesRows } from './existence-joins.js'
+import { hasDistinctRelationNames, multipliesRows } from './existence-joins.js'
 import { deduplicationRowSource } from './planner-utils.js'
 import type { CTEPreAggregate, JoinRef, MeasureRef, QueryNode, SimpleSource } from './types.js'
 import { orientJoinKeys } from './cte-planner-helpers.js'
@@ -497,9 +497,8 @@ function planMembershipCounts(
   const assignments = resolveCubeBase(source.primaryCube.cube, context)
   if (population.from !== key.table || population.joins?.length || !isRecordKey(key.table, [key], engine) ||
       sqliteKeyCanMatchSeveralRows(foreignKey, key, true)) return
-  // Replacing the parent CTE with a direct join must not shadow another role.
-  if (!assignments.joins?.some(({ table }) => table === foreignKey.table) ||
-      sameTable(assignments.from, key.table) || assignments.joins.some(({ table }) => sameTable(table, key.table))) return
+  if (!assignments.joins?.some(({ table }) => table === foreignKey.table)) return
+  if (!hasDistinctRelationNames([key.table, assignments.from, ...assignments.joins.map(join => join.table)])) return
 
   // Each group emits one scalar row even on empty input. Apply pagination
   // only after the merge and keep the caller's measure order.
