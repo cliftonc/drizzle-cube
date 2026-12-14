@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockApp: {
   callServerTool: ReturnType<typeof vi.fn>
+  getHostContext: ReturnType<typeof vi.fn>
   ontoolinput?: (params: any) => void
   ontoolresult?: (result: any) => void
   onhostcontextchanged?: (context: any) => void
 } = {
   callServerTool: vi.fn(),
+  getHostContext: vi.fn(),
 }
 
 function createChartMock(testId: string) {
@@ -463,6 +465,7 @@ describe('McpApp host theme options', () => {
     mockApp.ontoolinput = undefined
     mockApp.ontoolresult = undefined
     mockApp.onhostcontextchanged = undefined
+    mockApp.getHostContext.mockReset()
     vi.mocked(applyHostContext).mockClear()
     vi.mocked(applyFallbackTheme).mockClear()
     vi.mocked(applyFixedTheme).mockClear()
@@ -510,6 +513,32 @@ describe('McpApp host theme options', () => {
     expect(applyFallbackTheme).toHaveBeenCalledTimes(1)
     expect(applyFixedTheme).not.toHaveBeenCalled()
     expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: true })
+  })
+
+  it('applies the host context of the connection once without a host context change', () => {
+    mockApp.getHostContext.mockReturnValue(hostContext)
+    render(<McpApp />)
+
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: true })
+  })
+
+  it('applies the host context of the connection without the host colors when the config sets a fixed theme', () => {
+    ;(window as any).__DRIZZLE_CUBE_MCP_APP_CONFIG__ = { theme: 'light' }
+    mockApp.getHostContext.mockReturnValue(hostContext)
+    render(<McpApp />)
+
+    expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
+  })
+
+  it('applies a host context change after the host context of the connection', () => {
+    const changedContext = { theme: 'light' }
+    mockApp.getHostContext.mockReturnValue(hostContext)
+    render(<McpApp />)
+    act(() => mockApp.onhostcontextchanged?.(changedContext))
+
+    expect(applyHostContext).toHaveBeenCalledTimes(2)
+    expect(applyHostContext).toHaveBeenNthCalledWith(1, hostContext, { hostColors: true })
+    expect(applyHostContext).toHaveBeenNthCalledWith(2, changedContext, { hostColors: true })
   })
 
   it('passes the config color palette to the chart', async () => {

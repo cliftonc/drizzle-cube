@@ -308,6 +308,14 @@ export function McpApp() {
     }
   }, [fixedTheme])
 
+  // `connect()` keeps the host context of `ui/initialize` but fires no change event for it
+  useLayoutEffect(() => {
+    const hostContext = app?.getHostContext()
+    if (hostContext) {
+      applyHostContext(hostContext, { hostColors: fixedTheme === null })
+    }
+  }, [app, fixedTheme])
+
   const handleChartTypeChange = useCallback((ct: McpAppChartType) => {
     if (!result) return
 
