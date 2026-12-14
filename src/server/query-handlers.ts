@@ -123,6 +123,7 @@ function fixDoublePrefixed(field: string): string {
  * - Double-prefixed fields: "Teams.Teams.name" -> "Teams.name"
  * - Order as array: [{key: dir}] -> {key: dir}
  * - Underscore order keys: "Teams_count" -> "Teams.count"
+ * - Granularity order keys: "Teams.createdAt.month" -> "Teams.createdAt"
  * - Invalid order keys dropped (falls back to first measure desc)
  *
  * This runs in the shared handleLoad path so both MCP and Agent benefit.
@@ -200,14 +201,34 @@ function collectQueryFields(query: Record<string, unknown>): Set<string> {
 }
 
 /**
- * Resolve a single order key to a known query field, applying double-prefix and
- * underscore→dot corrections. Returns the corrected key, or null if the key
- * should be dropped because it does not match any selected field.
+ * Map the Cube.js key `Cube.dim.<granularity>` of each time dimension with a granularity to `Cube.dim`.
+ * The engine names the time dimension column `Cube.dim`, so an order must use that name.
  */
-function resolveOrderKey(key: string, queryFields: Set<string>): string | null {
+function collectGranularityKeys(query: Record<string, unknown>): Map<string, string> {
+  const granularityKeys = new Map<string, string>()
+  if (!Array.isArray(query.timeDimensions)) return granularityKeys
+  for (const td of query.timeDimensions as Array<Record<string, unknown>>) {
+    if (typeof td.dimension === 'string' && typeof td.granularity === 'string') {
+      granularityKeys.set(`${td.dimension}.${td.granularity}`, td.dimension)
+    }
+  }
+  return granularityKeys
+}
+
+/**
+ * Resolve a single order key to a known query field, applying double-prefix,
+ * granularity-suffix and underscore→dot corrections. Returns the corrected key,
+ * or null if the key should be dropped because it does not match any selected field.
+ */
+function resolveOrderKey(key: string, queryFields: Set<string>, granularityKeys: Map<string, string>): string | null {
   const dpFixed = fixDoublePrefixed(key)
   if (queryFields.has(dpFixed)) {
     return dpFixed
+  }
+
+  const timeDimension = granularityKeys.get(key)
+  if (timeDimension) {
+    return timeDimension
   }
 
   // Try underscore -> dot conversion
@@ -240,10 +261,11 @@ function normalizeOrderObject(
   query: Record<string, unknown>
 ): Record<string, unknown> {
   const queryFields = collectQueryFields(query)
+  const granularityKeys = collectGranularityKeys(query)
 
   const fixedOrder: Record<string, unknown> = {}
   for (const [key, val] of Object.entries(order)) {
-    const resolved = resolveOrderKey(key, queryFields)
+    const resolved = resolveOrderKey(key, queryFields, granularityKeys)
     if (resolved !== null) {
       fixedOrder[resolved] = val
     }

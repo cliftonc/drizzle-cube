@@ -94,6 +94,22 @@ describe('MCP load ordered by a time dimension (SQLite execution)', () => {
     ])
   })
 
+  it('should return the latest months when the order names the time dimension with its granularity', async () => {
+    expect(await monthlyCounts({ 'Documents.uploadedAt.month': 'desc' }, 2)).toEqual([
+      ['2026-04', 5],
+      ['2026-03', 2]
+    ])
+  })
+
+  it('should replace an order on a granularity that the query does not use with the first measure', async () => {
+    expect(await monthlyCounts({ 'Documents.uploadedAt.week': 'asc' })).toEqual([
+      ['2026-04', 5],
+      ['2026-01', 3],
+      ['2026-03', 2],
+      ['2026-02', 1]
+    ])
+  })
+
   it('should keep a time dimension order given in the array form', async () => {
     expect(await monthlyCounts([{ 'Documents.uploadedAt': 'desc' }])).toEqual([
       ['2026-04', 5],
@@ -114,6 +130,13 @@ describe('MCP load ordered by a time dimension (SQLite execution)', () => {
 
   it('should replace an order on a time dimension without a granularity with the first measure', async () => {
     expect(await firstQuarterCount({ 'Documents.uploadedAt': 'desc' })).toEqual({
+      order: { 'Documents.count': 'desc' },
+      data: [6]
+    })
+  })
+
+  it('should replace an order with a granularity on a time dimension without a granularity with the first measure', async () => {
+    expect(await firstQuarterCount({ 'Documents.uploadedAt.month': 'desc' })).toEqual({
       order: { 'Documents.count': 'desc' },
       data: [6]
     })
