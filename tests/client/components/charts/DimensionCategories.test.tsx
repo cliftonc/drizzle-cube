@@ -13,6 +13,7 @@ import PortletFilterConfigModal from '../../../../src/client/components/PortletF
 import DashboardFilterPanel from '../../../../src/client/components/DashboardFilterPanel.js'
 import FilterChip from '../../../../src/client/components/DashboardFilters/FilterChip.js'
 import { buildDrillQuery } from '../../../../src/client/utils/drillQueryBuilder.js'
+import { CHART_COLORS } from '../../../../src/client/utils/chartConstants.js'
 import { getDimensionCategories } from '../../../../src/client/utils/dimensionCategories.js'
 import type { DimensionMeta } from '../../../../src/server/types/dimension-categories.js'
 import type { ChartDataPointClickEvent } from '../../../../src/client/types/drill.js'
@@ -321,12 +322,14 @@ describe('PREvents.eventType categories', () => {
     expect(await within(pie).findByText(`${label} 63%`)).toBeInTheDocument()
   })
 
-  it('reserves explicit category colors for pie slices and labels unmapped empty values', async () => {
+  it.each([
+    { name: 'full', colors: ['#123456', '#abcdef', '#987654', paletteColor], automatic: ['#123456', '#abcdef', '#987654'] },
+    { name: 'short', colors: ['#123456', CHART_COLORS[0]], automatic: ['#123456', CHART_COLORS[1], CHART_COLORS[2]] }
+  ])('reserves explicit pie colors and labels empty values with a $name palette', async ({ colors, automatic }) => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
-    const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444']
     const dimension = { ...metadata.cubes[0].dimensions[0], meta: { categories: {
-      [rawId]: { label, color: { paletteIndex: 3 } }
+      [rawId]: { label, color: { paletteIndex: colors.length - 1 } }
     } } }
     server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({
       cubes: [{ ...metadata.cubes[0], dimensions: [dimension] }]
@@ -344,7 +347,7 @@ describe('PREvents.eventType categories', () => {
     expect(within(pie).getByText('Unknown')).toBeInTheDocument()
     await waitFor(() => {
       const fills = Array.from(pie.querySelectorAll('.recharts-pie-sector path'), sector => sector.getAttribute('fill'))
-      expect(fills).toEqual([colors[3], colors[0], colors[1], colors[2]])
+      expect(fills).toEqual([colors.at(-1), ...automatic])
     })
   })
 
