@@ -210,7 +210,7 @@ describe('Comprehensive Multi-Cube Queries', () => {
       }
     })
 
-    it('should handle complex multi-cube aggregation scenarios', async () => {
+    it('counts the department budget once alongside employee and productivity measures', async () => {
       const query = TestQueryBuilder.create()
         .measures([
           'Employees.count',
@@ -225,7 +225,12 @@ describe('Comprehensive Multi-Cube Queries', () => {
 
       const result = await testExecutor.executeQuery(query)
       
-      expect(result.data.length).toBeGreaterThanOrEqual(0)
+      expect(result.data).toContainEqual(expect.objectContaining({
+        'Departments.name': 'Engineering', 'Departments.totalBudget': 500000
+      }))
+      await expect(testExecutor.executeQuery({ ...query, dimensions: ['Departments.name'] })).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+      })
       
       for (const rowRaw of result.data) {
         const row = rowRaw as any
@@ -377,7 +382,12 @@ describe('Comprehensive Multi-Cube Queries', () => {
         () => testExecutor.executeQuery(query)
       )
 
-      expect(result.data.length).toBeGreaterThanOrEqual(0)
+      expect(result.data).toContainEqual(expect.objectContaining({
+        'Departments.name': 'Engineering', 'Departments.totalBudget': 500000
+      }))
+      await expect(testExecutor.executeQuery({ ...query, dimensions: ['Departments.name'] })).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+      })
       
       const stats = performanceMeasurer.getStats('complex-multi-cube')
       expect(stats.avgDuration).toBeLessThan(10000) // Less than 10 seconds

@@ -495,6 +495,13 @@ describe('Comprehensive Aggregations', () => {
       )
 
       expect(result.data).toHaveLength(1)
+      expect(result.data[0]['Departments.maxBudget']).toBe(500000)
+      // The same three owners cannot safely sum budgets without a department key.
+      await expect(testExecutor.executeQuery({
+        measures: allMeasures.map(member => member === 'Departments.maxBudget' ? 'Departments.totalBudget' : member)
+      })).rejects.toMatchObject({
+        reasons: [{ code: 'server.errors.mixedAggregateGrain', members: ['Departments.totalBudget'] }]
+      })
       
       // Validate all measures are present and have reasonable values
       for (const measure of allMeasures) {
