@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { eq, sql } from 'drizzle-orm'
+import { eq, lte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { alias, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { expect, it } from 'vitest'
@@ -386,7 +386,10 @@ it.each(['TEXT', 'INTEGER'])('uses both parts of each related owner key in each 
   }
 })
 
-it.each(['id', 'team'] as const)('checks the regular rows in the keys plan (employee lookup by %s)', async lookup => {
+async function withWorkEntries(
+  lookup: 'id' | 'team',
+  check: (layer: SemanticLayerCompiler, db: Database.Database, scope: { team: number; employee: number }) => Promise<void>
+) {
   const work = sqliteTable('work', { id: integer().primaryKey(), employee: integer(), team: integer(), lines: integer() })
   const people = sqliteTable('people', { id: integer().primaryKey(), team: integer(), salary: integer() })
   const entries = sqliteTable('entries', { id: integer().primaryKey(), employee: integer(), hours: integer() })
@@ -407,23 +410,41 @@ it.each(['id', 'team'] as const)('checks the regular rows in the keys plan (empl
         team: { name: 'team', type: 'number', sql: work.team },
         employee: { name: 'employee', type: 'number', sql: work.employee }
       },
-      measures: { lines: { name: 'lines', type: 'sum', sql: work.lines } },
+      measures: {
+        lines: { name: 'lines', type: 'sum', sql: work.lines },
+        firstId: { name: 'firstId', type: 'min', sql: work.id }
+      },
       joins: { employee: { targetCube: 'Employees', relationship: 'belongsTo',
         on: [{ source: lookup === 'id' ? work.employee : work.team, target: people[lookup] }] } }
     }))
     layer.registerCube(defineCube('Employees', {
       sql: ctx => ({ from: people, where: eq(people.team, Number(ctx.securityContext.team)) }),
       dimensions: { id: { name: 'id', type: 'number', sql: people.id, primaryKey: true } },
-      measures: { salary: { name: 'salary', type: 'sum', sql: people.salary } },
+      measures: {
+        salary: { name: 'salary', type: 'sum', sql: people.salary },
+        headcount: { name: 'headcount', type: 'countDistinct', sql: people.id },
+        highest: { name: 'highest', type: 'max', sql: people.salary }
+      },
       joins: { entries: { targetCube: 'TimeEntries', relationship: 'hasMany',
         on: [{ source: people.id, target: entries.employee }] } }
     }))
     layer.registerCube(defineCube('TimeEntries', {
-      sql: ctx => ({ from: entries, where: eq(entries.employee, Number(ctx.securityContext.employee)) }),
+      sql: ctx => ({ from: entries, where: lte(entries.employee, Number(ctx.securityContext.employee)) }),
       dimensions: { id: { name: 'id', type: 'number', sql: entries.id, primaryKey: true } },
-      measures: { hours: { name: 'hours', type: 'sum', sql: entries.hours } }
+      measures: {
+        hours: { name: 'hours', type: 'sum', sql: entries.hours },
+        avgHours: { name: 'avgHours', type: 'avg', sql: entries.hours },
+        lastId: { name: 'lastId', type: 'max', sql: entries.id }
+      }
     }))
-    const scope = { team: 10, employee: 1 }
+    await check(layer, db, { team: 10, employee: 1 })
+  } finally {
+    db.close()
+  }
+}
+
+it.each(['id', 'team'] as const)('checks the regular rows in the keys plan (employee lookup by %s)', lookup =>
+  withWorkEntries(lookup, async (layer, _db, scope) => {
     const pair = ['Productivity.lines', 'Employees.salary']
     const triple = [...pair, 'TimeEntries.hours']
     const refused = { reasons: [{ code: 'server.errors.mixedAggregateGrain' }] }
@@ -444,7 +465,44 @@ it.each(['id', 'team'] as const)('checks the regular rows in the keys plan (empl
     expect.soft((await layer.execute({ ...keyed, filters: [{ and: filters }] }, scope)).data).toEqual([])
     expect((await layer.execute({ ...keyed, filters: [{ ...filters[0], values: [109] }] }, scope)).data)
       .toEqual([{ 'Productivity.employee': 1, ...totals }])
-  } finally {
-    db.close()
-  }
-})
+  }))
+
+it('keeps MIN and MAX of record IDs when both collections repeat', () =>
+  withWorkEntries('id', async (layer, _db, scope) => {
+    const extrema = ['Productivity.firstId', 'Employees.salary', 'TimeEntries.lastId']
+    const expected = { 'Productivity.firstId': 1, 'Employees.salary': 100, 'TimeEntries.lastId': 3 }
+    for (const dimensions of [[], ['Productivity.team'], ['Productivity.employee']]) {
+      const group = dimensions.length ? { [dimensions[0]]: dimensions[0] === 'Productivity.team' ? 10 : 1 } : {}
+      await expect.soft(layer.execute({ measures: extrema, dimensions }, scope)).resolves.toMatchObject({
+        data: [{ ...group, ...expected }]
+      })
+    }
+  }))
+
+it('keeps the raw hours average when repeated rows cannot change the parent measures', () =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    db.exec('INSERT INTO entries VALUES (4,2,0)')
+    // The four entries average 15. Averaging the two employee averages gives 10.
+    const byAverage = (minimum: number) => layer.execute({
+      measures: ['Employees.headcount', 'Employees.highest'],
+      filters: [{ member: 'TimeEntries.avgHours', operator: 'gt', values: [minimum] }]
+    }, { ...scope, employee: 2 }).then(result => result.data)
+    expect(await byAverage(14)).toEqual([{ 'Employees.headcount': 2, 'Employees.highest': 200 }])
+    expect(await byAverage(15)).toEqual([])
+  }))
+
+it.each([false, true])('keeps salary and the hours cutoff when hours are shown or hidden (shown: %s)', shown =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    db.exec('UPDATE people SET team = 11 WHERE id = 2')
+    const measures = shown ? ['Employees.salary', 'TimeEntries.hours'] : ['Employees.salary']
+    const totals = { 'Employees.salary': 100, ...(shown && { 'TimeEntries.hours': 60 }) }
+    for (const dimensions of [[], ['Employees.id'], ['Productivity.employee']]) {
+      const group = dimensions.length ? { [dimensions[0]]: 1 } : {}
+      const byHours = (minimum: number) => layer.execute({
+        measures, dimensions,
+        filters: [{ member: 'TimeEntries.hours', operator: 'gt', values: [minimum] }]
+      }, scope).then(result => result.data)
+      await expect.soft(byHours(50)).resolves.toEqual([{ ...group, ...totals }])
+      await expect.soft(byHours(60)).resolves.toEqual([])
+    }
+  }))

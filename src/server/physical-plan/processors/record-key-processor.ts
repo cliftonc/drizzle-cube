@@ -19,7 +19,8 @@ export function buildRecordKeyQuery(
   if (!deduplication?.joinBack) return null
 
   const owner = cubes.get(deduplication.multipliedCubeName)
-  if (!owner || !deduplication.primaryKeyDimensions.length) {
+  const keyColumns = deduplication.primaryKeyColumns ?? deduplication.primaryKeyDimensions.map(member => owner?.dimensions[member]?.sql)
+  if (!owner || !keyColumns.length) {
     throw new Error('Record key aggregation requires an owner key')
   }
   const base = resolveCubeBase(owner, context)
@@ -42,9 +43,8 @@ export function buildRecordKeyQuery(
   })
   const [filteredOwner] = plan.preAggregationCTEs ?? []
   const exactSQLiteKey = is(base.from, SQLiteTable)
-  const keyMatches = deduplication.primaryKeyDimensions.map((member, index) => {
-    const key = owner.dimensions[member]?.sql
-    if (!is(key, Column)) throw new Error('Record key aggregation requires the planned owner key')
+  const keyMatches = keyColumns.map((key, index) => {
+    if (!is(key, Column) || key.table !== base.from) throw new Error('Record key aggregation requires the planned owner key')
     const alias = index === 0 ? 'owner_key' : `owner_key_${index}`
     let matchedKey = sql`${key}`
     if (filteredOwner) {

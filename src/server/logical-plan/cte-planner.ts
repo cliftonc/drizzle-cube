@@ -375,14 +375,7 @@ export class CTEPlanner {
     const hasManyTargets = new Set<string>()
     const belongsToTargetsWithMeasures = new Set<string>()
 
-    // Identify cubes with measures in the query (needed for both paths)
-    const cubesWithMeasures = new Set<string>()
-    if (query.measures) {
-      for (const measure of query.measures) {
-        const [cubeName] = measure.split('.')
-        cubesWithMeasures.add(cubeName)
-      }
-    }
+    const cubesWithMeasures = new Set(query.measures?.map(member => member.split('.')[0]))
 
     for (const jc of joinCubes) {
       if (jc.relationship === 'hasMany' || jc.relationship === 'belongsToMany') {
@@ -405,9 +398,11 @@ export class CTEPlanner {
 
     // Step 3: Assign CTE reasons
     for (const jc of joinCubes) {
-      if (!cubesWithMeasures.has(jc.target.name)) continue
+      const child = hasManyTargets.has(jc.target.name)
+      if (!cubesWithMeasures.has(jc.target.name) &&
+          !(child && this.needsChildSubtotal(query, primaryCube, jc.target.cube, joinCubes.length))) continue
 
-      if (hasManyTargets.has(jc.target.name)) {
+      if (child) {
         // Direct hasMany/belongsToMany target → 'hasMany' (SUM in outer query)
         reasons.set(jc.target.name, 'hasMany')
       } else if (belongsToTargetsWithMeasures.has(jc.target.name)) {
@@ -421,6 +416,20 @@ export class CTEPlanner {
     }
 
     return reasons
+  }
+
+  /** A child used only by HAVING can still multiply the parent. Keep the
+   * original rows for a single join when no parent aggregate needs protection.
+   * This lets AVG and DISTINCT in the filter see all their original inputs.
+   */
+  private needsChildSubtotal(query: SemanticQuery, primary: Cube, child: Cube, joinCount: number): boolean {
+    if (query.ungrouped || !this.extractMeasuresFromFilters(query, child).length) return false
+    if (joinCount !== 1) return true
+    const members = [...(query.measures ?? []), ...this.extractMeasuresFromFilters(query, primary)]
+    return members.some(member => {
+      const [cube, field] = member.split('.')
+      return cube !== primary.name || !['min', 'max', 'countDistinct', 'countDistinctApprox'].includes(primary.measures[field]?.type)
+    })
   }
 
   /**

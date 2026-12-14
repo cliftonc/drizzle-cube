@@ -17,7 +17,6 @@ import type {
   TimeDimensionRef,
   SimpleSource,
   FullKeyAggregate,
-  KeysDeduplication,
   MultiFactMerge,
   JoinRef
 } from '../logical-plan/index.js'
@@ -279,30 +278,23 @@ export class DrizzlePlanBuilder {
       return undefined
     }
 
-    const keysSource = source as KeysDeduplication
-    const sourceAliases = new Set<string>()
-    for (const joinRef of keysSource.joinOn) {
-      if (!joinRef.alias) continue
-      const [cubeName, dimensionName] = joinRef.alias.split('.')
-      if (cubeName && dimensionName) {
-        sourceAliases.add(cubeName)
+    if (source.joinBack && source.joinOn.every(key => !key.alias)) {
+      return {
+        multipliedCubeName: deduplicationRowSource(source).primaryCube.name,
+        primaryKeyDimensions: [],
+        primaryKeyColumns: source.joinOn.map(key => key.column),
+        joinBack: true
       }
     }
-
-    const multipliedCubeName = sourceAliases.size === 1
-      ? Array.from(sourceAliases)[0]
-      : ''
-
-    return multipliedCubeName
-      ? {
-          multipliedCubeName,
-          primaryKeyDimensions: keysSource.joinOn
-            .map(joinRef => joinRef.alias?.split('.')[1] ?? '')
-            .filter(Boolean),
-          ...(keysSource.joinBack && { joinBack: true }),
-          regularMeasures: keysSource.regularMeasures
-        }
-      : undefined
+    const aliases = source.joinOn.map(key => key.alias?.split('.'))
+    const sourceAliases = new Set(aliases.flatMap(parts => parts?.[0] && parts[1] ? [parts[0]] : []))
+    if (sourceAliases.size !== 1) return
+    return {
+      multipliedCubeName: Array.from(sourceAliases)[0],
+      primaryKeyDimensions: aliases.flatMap(parts => parts?.[1] ? [parts[1]] : []),
+      ...(source.joinBack && { joinBack: true }),
+      regularMeasures: source.regularMeasures
+    }
   }
 
   /**

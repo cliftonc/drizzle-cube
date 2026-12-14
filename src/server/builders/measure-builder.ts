@@ -50,8 +50,7 @@ type SubtotalInfo = Pick<PreAggregationCTEInfo, 'cteAlias' | 'cube' | 'measures'
 
 /** Use the same parent subtotal in SELECT, calculated expressions and HAVING. */
 export function fanOutSubtotalAggregate(measure: Measure, column: SQL, cte: SubtotalInfo): SQL | undefined {
-  if (cte.cteReason !== 'fanOutPrevention') return
-  const key = distinctSubtotalKey(measure, cte)
+  const key = cte.cteReason === 'fanOutPrevention' && distinctSubtotalKey(measure, cte)
   if (key) {
     // Keep a missing subtotal NULL inside a formula (including an unguarded
     // denominator). A selected count applies its usual zero default afterward.

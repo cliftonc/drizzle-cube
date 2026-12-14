@@ -191,7 +191,7 @@ describe('mixed measures through repeated lookups', () => {
     }
   }))
 
-  it('counts a child once in each group even without a primary measure', () => check('direct', async (layer, db) => {
+  it.each(['direct', 'reverse'] as const)('counts a child once in each group without a primary measure (%s)', path => check(path, async (layer, db) => {
     db.exec('INSERT INTO visits VALUES (4,10,1,0,NULL)')
     const amounts = async (member: string) => (await layer.execute({
       ...by(member), measures: ['Documents.amount']

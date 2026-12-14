@@ -416,14 +416,42 @@ function primaryInputRank(
   return { primaryKeys: keys, binaryKeys: engine === 'sqlite' }
 }
 
+function canRollUpChild(plan: QueryNode, child: CTEPreAggregate) {
+  return !child.intermediateJoins?.length && !child.downstreamJoinKeys?.length &&
+    !plan.filters.some(filter => splitsSubtotal(filter, child.cube.name))
+}
+
+/** When a group fixes the parent record, HAVING and SELECT can both
+ * read its one child subtotal even if several rows reach that parent.
+ */
+function hasFixedChildSubtotal(
+  plan: QueryNode, source: SimpleSource, child: CTEPreAggregate, fixedParents: Set<string>,
+  context: QueryContext, engine?: OptimiserEngineType
+) {
+  const parent = child.joinKeys[0]?.sourceCubeName
+  if (!parent || !fixedParents.has(parent) || source.ctes.some(cte => cte !== child && cte.cube.name !== parent) ||
+      source.joins.some(join => join.joinType === 'right' || join.joinType === 'full') ||
+      [...plan.dimensions, ...plan.timeDimensions].some(dim => dim.cube.name === child.cube.name)) return false
+  const rows = resolveCubeBase(child.cube.cube, context)
+  return !rows.joins?.length && child.joinKeys.every(({ sourceCubeName, sourceColumnObj: left, targetColumnObj: right, customPredicate }) =>
+    sourceCubeName === parent && !customPredicate && left && right && sameTable(rows.from, right.table) &&
+    exactEquality(left, right, engine) && (engine !== 'sqlite' || isRecordKey(left.table, [left], engine)))
+}
+
+function canCombineChildFilter(measure: Measure, engine?: OptimiserEngineType) {
+  // A filter can span several parents. Their sums and counts add up, but
+  // their averages would need weighting and DISTINCT can overlap.
+  return canMergeExtrema(measure, engine) ||
+    ((measure.type === 'sum' || measure.type === 'count') && is(measure.sql, Column))
+}
+
 /** Match one subtotal per complete key in each output group. Every other
  * lookup must preserve primary rows, including joins traversed in reverse.
  */
 function planSubtotalRollup(
   plan: QueryNode, source: SimpleSource, cte: CTEPreAggregate, context: QueryContext, engine?: OptimiserEngineType
 ): CTEPreAggregate['subtotalRollup'] | 'fixed' {
-  if (source.ctes.length !== 1 || cte.intermediateJoins?.length || cte.downstreamJoinKeys?.length ||
-      plan.filters.some(filter => splitsSubtotal(filter, cte.cube.name))) return
+  if (source.ctes.length !== 1) return
   const groups = [...plan.dimensions, ...plan.timeDimensions]
   const projected = [...groups, ...plan.measures].filter(member => member.cube.name === cte.cube.name)
   if (new Set(projected.map(dim => dim.localName.toLowerCase())).size !== projected.length) return
@@ -677,8 +705,12 @@ export function resolveAggregateFallback(
       fixedParents.add(owner)
     }
   }
+  // Repeating an input cannot change either extremum if the outer
+  // comparison uses the same ordering as the inner aggregate.
   const canCombineByKey = executesKeys && !correlatedGroup && [...selectedOwners].every(owner =>
-    owner === keyOwner || preservesRegularRows(source, owner, grouped, context, engine))
+    owner === keyOwner || plan.measures.every(({ cube, localName }) =>
+      cube.name !== owner || canMergeExtrema(cube.cube.measures[localName], engine)) ||
+    preservesRegularRows(source, owner, grouped, context, engine))
   // keys-aggregation reads the original joins and can safely bypass CTE
   // comparison checks, but its own PK grouping and raw measure inputs must
   // still preserve the records. A belongsTo declaration does not make an
@@ -694,10 +726,15 @@ export function resolveAggregateFallback(
     cte.joinKeys.some(key => key.sourceCubeName && parentJoins.get(key.sourceCubeName)?.relationship === 'belongsTo'))
   const [repeated] = repeatedSubtotals
   const groupedCount = repeated && usesGroupedCount(plan, source, cubes, repeated)
-  const rollup = repeated && !groupedCount && !legacyKeys && !filteredMembers.size &&
-    selectedOwners.has(repeated.cube.name) && planSubtotalRollup(plan, source, repeated, context, engine)
+  const rollup = repeated && !groupedCount && !legacyKeys && canRollUpChild(plan, repeated) && (
+    hasFixedChildSubtotal(plan, source, repeated, fixedParents, context, engine) ? 'fixed' :
+      !filteredMembers.size && selectedOwners.has(repeated.cube.name) && planSubtotalRollup(plan, source, repeated, context, engine)
+  )
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
+  const filterOnlyChildren = source.ctes.filter(cte =>
+    cte.cteReason === 'hasMany' && !selectedOwners.has(cte.cube.name) &&
+    !(cte === repeated && rollup === 'fixed') && !(fixedChild && cte.joinKeys.every(key => key.sourceCubeName === fixedChild.role)))
   const inconsistentInputs = new Set<string>()
   const multiplied: string[] = []
   const related: string[] = []
@@ -714,6 +751,9 @@ export function resolveAggregateFallback(
       const measure = cubes.get(owner)?.measures[measureName]
       if (!measure) continue
       owners.add(owner)
+      if (filterOnlyChildren.some(cte => cte.measures.includes(dependency)) && !canCombineChildFilter(measure, engine)) {
+        unsafeSubtotals.add(member)
+      }
       // Only extrema tolerate repeated subtotals. Check a selected formula
       // through its dependencies, including opaque SQL and nested subtotals.
       if (!rollup && repeatedSubtotals.some(cte => cte.measures.includes(dependency)) &&
@@ -797,11 +837,11 @@ export function resolveAggregateFallback(
       members: affected
     })
   }
-  if (rollup === 'fixed') return { ...plan, fixedParentSubtotals: [repeated.cube.name] }
-  if (rollup) {
+  if (rollup && rollup !== 'fixed') {
     return { ...plan, source: { ...source, ctes: [{ ...repeated, subtotalRollup: rollup }] } }
   }
   const fixedParentSubtotals = [...fixedParents].filter(owner => parentSubtotals.has(owner))
+  if (rollup === 'fixed') fixedParentSubtotals.push(repeated.cube.name)
   return fixedParentSubtotals.length ? { ...plan, fixedParentSubtotals } : plan
 }
 

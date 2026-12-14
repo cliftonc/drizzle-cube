@@ -48,7 +48,9 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
   const ownerTable = owner === primaryCube ? primaryTable : ownTable(owner, context)
   if (!primaryTable || !ownerTable || !hasDistinctRelations(primaryTable, joins, context)) return
 
-  const keys = recordKeys(owner, ownerTable, engine)
+  // A multiplying join can start at the measured table even when the
+  // cube exposes no key dimension. Its physical identity is still available.
+  const keys = recordKeys(owner, ownerTable, engine, !preAggregation)
   if (!keys || (keys !== 'invalidComposite' && keys.length === 1 &&
     isNumericKey(keys[0].column) && preferLegacyKeys)) return
   const filters = flattenFilters(query.filters ?? [])
@@ -177,24 +179,29 @@ export function incompleteLegacyRecordKey(
   }
 }
 
-function recordKeys(owner: Cube, table: Table, engine: OptimiserEngineType | undefined): ColumnRef[] | 'invalidComposite' | undefined {
+function recordKeys(
+  owner: Cube, table: Table, engine: OptimiserEngineType | undefined, allowHidden = false
+): ColumnRef[] | 'invalidComposite' | undefined {
   const dimensions = Object.entries(owner.dimensions).filter(([, dimension]) => dimension.primaryKey)
   const declared = getDeclaredPrimaryKey(table)
-  if (!declared.length || (declared.length === 1 && !dimensions.length)) return
+  if (!declared.length) return
+  const usable = getNonNullablePrimaryKey(table, engine)
+  if (declared.length === 1 && !isSupportedKey(usable[0])) return
+  if (declared.length === 1 && !dimensions.length) return allowHidden ? [{ column: declared[0] }] : undefined
 
-  const columns = new Set<Column>()
-  const keys: ColumnRef[] = []
+  const aliases = new Map<Column, string>()
   for (const [name, dimension] of dimensions) {
     const column = dimension.sql
     if (!is(column, Column) || !declared.includes(column)) return
-    if (columns.has(column)) continue
-    columns.add(column)
-    keys.push({ column, alias: `${owner.name}.${name}` })
+    aliases.set(column, `${owner.name}.${name}`)
   }
-  if (keys.length < declared.length) return 'invalidComposite'
-  if (keys.length !== dimensions.length || !getNonNullablePrimaryKey(table, engine).length) return
-  if (keys.length === 1 && !isNumericKey(keys[0].column) && keys[0].column.dataType !== 'string') return
-  return keys
+  if (aliases.size < declared.length) return 'invalidComposite'
+  if (aliases.size !== dimensions.length || !usable.length) return
+  return Array.from(aliases, ([column, alias]) => ({ column, alias }))
+}
+
+function isSupportedKey(column: Column | undefined): boolean {
+  return !!column && (isNumericKey(column) || column.dataType === 'string')
 }
 
 function isNumericKey(column: Column): boolean {

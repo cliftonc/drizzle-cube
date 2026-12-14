@@ -92,6 +92,31 @@ describe('aggregates from related record owners', () => {
 
   afterAll(() => close?.())
 
+  it('keeps the salary total when productivity is used only in HAVING', async () => {
+    const lines = 'Productivity.totalLinesOfCode'
+    const { data: salaries } = await executor.executeQuery({ measures: [salary] })
+    const { data: productivity } = await executor.executeQuery({ measures: [lines] })
+    const total = Number(productivity[0][lines])
+    expect(total).toBeGreaterThan(0)
+    for (const measures of [[salary], [salary, lines]]) {
+      const above = (minimum: number) => executor.executeQuery({
+        measures, filters: [{ member: lines, operator: 'gt', values: [minimum] }]
+      })
+      expect((await above(0)).data).toMatchObject(salaries)
+      expect((await above(total)).data).toEqual([])
+    }
+  })
+
+  it('does not average employee averages for a filter on all productivity', async () => {
+    const member = 'Productivity.avgLinesOfCode'
+    const query = { measures: [salary], filters: [{ member, operator: 'gt' as const, values: [0] }] }
+    await expect(executor.executeQuery(query)).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [member] }]
+    })
+    const { data } = await executor.executeQuery({ ...query, dimensions: ['Employees.id'] })
+    expect(data.length).toBeGreaterThan(0)
+  })
+
   it('counts every time entry but includes productivity once per matched employee', async () => {
     const entries = ['TimeEntries.count', 'TimeEntries.distinctEmployees']
     const work = ['Productivity.recordCount', 'Productivity.totalLinesOfCode']

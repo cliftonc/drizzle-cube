@@ -677,6 +677,8 @@ export interface PhysicalQueryPlan {
   keysDeduplication?: {
     multipliedCubeName: string
     primaryKeyDimensions: string[]
+    /** Physical primary key when the base cube exposes no key dimension. */
+    primaryKeyColumns?: readonly AnyColumn[]
     /** Aggregate the owner records directly by joining back on their key. */
     joinBack?: true
     /** Measure names NOT from the multiplied cube (pre-aggregated in keys CTE) */
