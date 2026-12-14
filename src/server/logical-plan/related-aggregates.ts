@@ -1,11 +1,11 @@
 import type { OwnerAggregateInput } from './aggregate-source.js'
-import { Column, Param, SQL, StringChunk, Table, getTableName, is } from 'drizzle-orm'
+import { Column, SQL, Table, getTableName, is } from 'drizzle-orm'
 import { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { projectedColumnDimension, resolveCubeBase, resolveSqlExpression, sameColumn, sameTable } from '../cube-utils.js'
 import { isCountStar } from '../count-measure.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measureDependencies } from '../measure-classification.js'
-import { bindsValue, filterReadsOnly } from '../predicate-inspection.js'
+import { filterReadsOnly } from '../predicate-inspection.js'
 import type { Cube, Filter, Measure, PreAggregationCTEInfo, QueryContext, RelatedAggregateOwners, SemanticQuery } from '../types/index.js'
 import type { OptimiserEngineType } from './optimiser.js'
 import { getNonNullablePrimaryKey, isRecordKey } from './table-primary-key.js'
@@ -13,22 +13,12 @@ import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { refusal } from '../validation-diagnostic.js'
 import { hasDistinctRelationNames, multipliesRows } from './existence-joins.js'
 import { deduplicationRowSource } from './planner-utils.js'
-import type { CTEPreAggregate, JoinRef, MeasureRef, QueryNode, SimpleSource } from './types.js'
+import type { CTEPreAggregate, JoinRef, KeysDeduplication, MeasureRef, QueryNode, SimpleSource } from './types.js'
 import { canGroupChildCounts } from './grouped-count.js'
+import {
+  directEqualityJoin, exactEquality, groupsRecord, integral, joinFixesOtherRole, joinFixesRecord, joinsKeepBaseGrain
+} from './join-uniqueness.js'
 import { orientJoinKeys } from './cte-planner-helpers.js'
-
-function integral(column: Column) {
-  return /^(?:(?:tiny|small|medium|big)?int(?:eger)?|(?:small|big)?serial)(?: unsigned)?$/i.test(column.getSQLType())
-}
-
-function exactEquality(left: Column, right: Column, engine?: OptimiserEngineType) {
-  return integral(left) && integral(right) ||
-    engine === 'postgres' && left.getSQLType() === 'uuid' && right.getSQLType() === 'uuid'
-}
-
-function directEqualityJoin(join: JoinRef) {
-  return !join.junctionTable && !join.joinDef.on.some(edge => edge.as)
-}
 
 const supportedMeasures = new Set<Measure['type']>(['sum', 'avg', 'min', 'max', 'count', 'countDistinct'])
 
@@ -288,76 +278,6 @@ export function distinctSubtotalKey(measure: Measure, cte: Partial<Pick<PreAggre
       !is(column, Column) || !integral(column)) return
   return cte.joinKeys?.find(key => sameColumn(key.targetColumnObj, column))?.targetColumn ??
     cte.downstreamJoinKeys?.flatMap(edge => edge.joinKeys).find(key => sameColumn(key.sourceColumnObj, column))?.sourceColumn
-}
-
-function groupsRecord(table: Table, grouped: (column: Column) => boolean, engine?: OptimiserEngineType) {
-  const keys = getNonNullablePrimaryKey(table, engine)
-  return isRecordKey(table, keys, engine) && keys.every(grouped)
-}
-
-/** A limited raw predicate can act as a conjunct if its enclosing parentheses are intact. */
-function enclosedPredicate(chunks: readonly unknown[]): boolean {
-  let depth = 0
-  for (const [index, chunk] of chunks.entries()) {
-    if (is(chunk, Column) || is(chunk, Param) && bindsValue(chunk)) {
-      if (!depth) return false
-      continue
-    }
-    if (!is(chunk, StringChunk)) return false
-    const text = chunk.value.join('').trim()
-    if (!/^(?:[\s()=<>!+.\d]|\b(?:and|or|is|not|null|true|false)\b)*$/i.test(text)) return false
-    for (let offset = 0; offset < text.length; offset++) {
-      const character = text[offset]
-      if (character === '(') depth++
-      else if (depth === 0) return false
-      else if (character === ')' && --depth === 0) {
-        return index === chunks.length - 1 && offset === text.length - 1
-      }
-    }
-  }
-  return false
-}
-
-/** Collect bare column equalities that the join condition requires. */
-function requiredEqualities(condition: SQL, enclosed = false): [Column, Column][] | undefined {
-  const chunks = condition.queryChunks.filter(chunk => !is(chunk, StringChunk) || chunk.value.join('').trim())
-  const text = (chunk: unknown) => is(chunk, StringChunk) ? chunk.value.join('').trim().toLowerCase() : ''
-  const [first, second, third] = chunks
-  if (chunks.length === 3 && text(second) === '=' && is(first, Column) && is(third, Column)) return [[first, third]]
-  if (chunks.length === 3 && text(first) === '(' && text(third) === ')' && is(second, SQL)) return requiredEqualities(second, true)
-  if (chunks.length === 3 && is(first, Column) && /^(?:=|<>|!=|[<>]=?)$/.test(text(second)) &&
-      (is(third, Param) && bindsValue(third) ||
-        /^[+-]?\d+(?:\.\d+)?$/.test(text(third)))) return []
-  if (chunks.length === 1 && /^(?:true|false|[01])$/.test(text(first))) return []
-  // A nested SQL fragment is interpolated without parentheses. An opaque
-  // conjunct can change precedence, so it invalidates the whole proof.
-  if (chunks.length % 2 && chunks.every((chunk, index) => index % 2
-    ? text(chunk) === 'and' || enclosed && text(chunk) === 'or' : is(chunk, SQL))) {
-    const equalities: [Column, Column][] = []
-    const disjunction = chunks.some(chunk => text(chunk) === 'or')
-    for (const chunk of chunks) {
-      if (!is(chunk, SQL)) continue
-      const required = requiredEqualities(chunk)
-      if (!required) return
-      if (!disjunction) equalities.push(...required)
-    }
-    return equalities
-  }
-  if (text(first).startsWith('(') && enclosedPredicate(chunks)) return []
-}
-
-function joinFixesRecord(table: Table, on: SQL, engine?: OptimiserEngineType) {
-  const equalities = requiredEqualities(on)?.filter(([left, right]) => exactEquality(left, right, engine)) ?? []
-  return groupsRecord(table, key => equalities.some(([left, right]) =>
-    sameColumn(left, key) && !sameTable(right.table, table) ||
-    sameColumn(right, key) && !sameTable(left.table, table)
-  ), engine)
-}
-
-/** Each internal join can contribute at most one row per input record. */
-function joinsKeepBaseGrain(joins: NonNullable<ReturnType<Cube['sql']>['joins']>, engine?: OptimiserEngineType) {
-  return joins.every(({ table, on, type }) =>
-    is(table, Table) && type !== 'right' && type !== 'full' && joinFixesRecord(table, on, engine))
 }
 
 /** The legacy scan must preserve both the parent subtotal and regular measure inputs. */
@@ -700,17 +620,6 @@ function groupedPrimaryRecord(
   if (groupsRecord(from, key => grouped(role, key), engine)) return { role, table: from }
 }
 
-/** A join may fix some components of a key and the group the rest. */
-function joinFixesOtherRole(
-  join: JoinRef, reverse: boolean, table: unknown, grouped: (column: Column) => boolean, engine?: OptimiserEngineType
-) {
-  if (!is(table, Table)) return false
-  const reversed = join.relationship !== join.joinDef.relationship
-  const keys = orientJoinKeys(join.joinDef.on, reverse !== reversed)
-  return groupsRecord(table, column => grouped(column) ||
-    keys.some(key => sameColumn(key.targetColumnObj, column) && exactEquality(column, key.sourceColumnObj, engine)), engine)
-}
-
 /** The keys scan sums regular inputs over raw joins. Walk from the measured
  * role, even if SQL starts at its parent (e.g. Department → Staff → Work).
  * A second independent collection can copy that input before SUM.
@@ -762,19 +671,17 @@ function unprojectedGroups(plan: QueryNode, executesKeys: boolean, cteCubes: Set
     cteCubes.has(cube.name) && cube.cube.dimensions[localName]?.correlatesOn).map(({ name }) => name)
 }
 
-/** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
-export function resolveAggregateFallback(
-  plan: QueryNode,
-  cubes: Map<string, Cube>,
-  context: QueryContext,
+interface FallbackQuery {
+  plan: QueryNode
+  source: SimpleSource
+  legacyKeys?: KeysDeduplication
+  cubes: Map<string, Cube>
+  context: QueryContext
   engine?: OptimiserEngineType
-): QueryNode {
-  if (plan.ungrouped) return plan
-  const plannedSource = plan.source
-  const legacyKeys = plannedSource.type === 'keysDeduplication' && !plannedSource.joinBack
-  const source = legacyKeys ? deduplicationRowSource(plannedSource) : plannedSource
-  if (source.type !== 'simpleSource' || source.relatedAggregates) return plan
-  if (!engine && is(resolveCubeBase(source.primaryCube.cube, context).from, SQLiteTable)) engine = 'sqlite'
+}
+
+/** Which records and lookups are fixed by one output group? */
+function fallbackGrouping({ plan, source, legacyKeys, context, engine }: FallbackQuery) {
   const cteCubes = new Set(source.ctes.map(cte => cte.cube.name))
   const dimensions = plan.dimensions.map(dimension => dimension.name)
   const retainsMultiplyingJoin = source.joins.some(join =>
@@ -784,21 +691,13 @@ export function resolveAggregateFallback(
   const correlatedGroup = [...groupDefinitions, ...plan.timeDimensions.map(({ cube, localName }) =>
     cube.cube.dimensions[localName])].some(dim => dim?.correlatesOn)
 
-  const primary = source.primaryCube.name
   const parentSubtotals = new Map(source.ctes.filter(cte => cte.cteReason === 'fanOutPrevention')
     .map(cte => [cte.cube.name, cte]))
   const parentJoins = new Map(source.joins.filter(join => join.relationship === 'belongsTo' || parentSubtotals.has(join.target.name))
     .map(join => [join.target.name, join]))
-  if (!parentJoins.size && !source.ctes.length && (!legacyKeys || !plannedSource.regularMeasures?.length)) return plan
 
-  const filteredMembers = measureFilterMembers(plan.filters, cubes)
-  // The keys CTE aggregates regular measures after the joins. A child can
-  // contribute once there only when every join matches at most one parent.
-  const keyedCube = legacyKeyOwner(plan, cubes)
-  const keyOwner = keyedCube?.name
-  const executesKeys = keyedCube !== undefined
-  const selectedOwners = new Set(plan.measures.map(({ cube }) => cube.name))
-  const requestedMembers = new Set([...plan.measures.map(({ name }) => name), ...filteredMembers])
+  if (!parentJoins.size && !source.ctes.length && !legacyKeys?.regularMeasures?.length) return
+
   // The same Drizzle column can appear under two independent cube roles.
   const grouped = (role: string | undefined, column: Column) => plan.dimensions.some(({ cube }, index) => {
     const dimension = groupDefinitions[index]
@@ -811,21 +710,52 @@ export function resolveAggregateFallback(
       fixedParents.add(owner)
     }
   }
+  return { cteCubes, retainsMultiplyingJoin, correlatedGroup, parentSubtotals, parentJoins, grouped, fixedChild, fixedParents }
+}
+
+type FallbackGrouping = NonNullable<ReturnType<typeof fallbackGrouping>>
+
+/** A legacy keys plan can still fall back to the joined rows. Only an
+ * executable keys scan can bypass the subtotal comparison checks.
+ */
+function fallbackSelection(query: FallbackQuery, grouping: FallbackGrouping) {
+  const { plan, cubes, source, legacyKeys, context, engine } = query
+  const { correlatedGroup, grouped, parentSubtotals } = grouping
+  const filteredMembers = measureFilterMembers(plan.filters, cubes)
+  const keyedCube = legacyKeyOwner(plan, cubes)
+  const keyOwner = keyedCube?.name
+  const executesKeys = keyedCube !== undefined
+  const selectedOwners = new Set(plan.measures.map(({ cube }) => cube.name))
+  const requestedMembers = new Set([...plan.measures.map(({ name }) => name), ...filteredMembers])
   // Repeating an input cannot change either extremum if the outer
   // comparison uses the same ordering as the inner aggregate.
   const canCombineByKey = executesKeys && !correlatedGroup && [...selectedOwners].every(owner =>
     owner === keyOwner || plan.measures.every(({ cube, localName }) =>
       cube.name !== owner || canMergeExtrema(cube.cube.measures[localName], engine)) ||
     preservesRegularRows(source, owner, grouped, context, engine))
-  // keys-aggregation reads the original joins and can safely bypass CTE
-  // comparison checks, but its own PK grouping and raw measure inputs must
-  // still preserve the records. A belongsTo declaration does not make an
-  // arbitrary SQLite collation or a custom predicate unique.
+  // SQLite grouping can merge records even when the raw joins are safe.
   const legacyKeyTable = executesKeys && engine === 'sqlite' ? resolveCubeBase(keyedCube, context).from : undefined
-  const legacyKeyMergesRecords = plannedSource.type === 'keysDeduplication' && is(legacyKeyTable, SQLiteTable) &&
-    !isRecordKey(legacyKeyTable, plannedSource.joinOn.map(({ column }) => column), engine)
+  const legacyKeyMergesRecords = legacyKeys && is(legacyKeyTable, SQLiteTable) &&
+    !isRecordKey(legacyKeyTable, legacyKeys.joinOn.map(({ column }) => column), engine)
   const downstreamMayRepeatPrimary = !executesKeys && [...parentSubtotals.values()].some(cte =>
     downstreamMayRepeatSubtotal(cte, source, grouped, context, engine))
+  return {
+    filteredMembers, selectedOwners, requestedMembers, keyOwner, executesKeys,
+    canCombineByKey, legacyKeyMergesRecords, downstreamMayRepeatPrimary
+  }
+}
+
+interface FallbackAnalysis {
+  query: FallbackQuery
+  grouping: FallbackGrouping
+  selection: ReturnType<typeof fallbackSelection>
+}
+
+function childSubtotals({ query, grouping, selection }: FallbackAnalysis) {
+  const { plan, source, cubes, legacyKeys, context, engine } = query
+  const { parentJoins, fixedParents, fixedChild } = grouping
+  const { selectedOwners, requestedMembers, filteredMembers, executesKeys } = selection
+  const primary = source.primaryCube.name
   // A subtotal reached through a lookup may repeat within any output
   // group, however many other lookups precede it.
   const repeatedSubtotals = executesKeys ? [] : source.ctes.filter(cte => cte.cteReason === 'hasMany' &&
@@ -833,11 +763,9 @@ export function resolveAggregateFallback(
   const [repeated] = repeatedSubtotals
   const groupedCount = repeated && usesGroupedCount(plan, source, cubes, repeated)
   const rollup = repeated && !groupedCount && !legacyKeys && canRollUpChild(plan, repeated) && (
-    hasFixedChildSubtotal(plan, source, repeated, fixedParents, context, engine) ? 'fixed' :
+    hasFixedChildSubtotal(plan, source, repeated, fixedParents, context, engine) ? 'fixed' as const :
       !filteredMembers.size && selectedOwners.has(repeated.cube.name) && planSubtotalRollup(plan, source, repeated, context, engine)
   )
-  const owners = new Set<string>()
-  const unsafeSubtotals = new Set<string>()
   // A measured lookup can fix its own budget without fixing the primary
   // record. Child averages and distinct counts still span several records.
   const measuredLookup = [...parentJoins.keys()].some(name => selectedOwners.has(name))
@@ -846,81 +774,133 @@ export function resolveAggregateFallback(
       (selectedOwners.has(primary) && selectedOwners.has(cte.cube.name) &&
         (source.joins.length === 1 || (measuredLookup && cte.joinKeys.some(key => key.sourceCubeName === primary))) &&
         cte.measures.some(member => requestedMembers.has(member)))))
+  const unsafeChildFilters: string[] = []
   for (const child of contributingChildren) {
     if (source.joins.some(join => join.target.name === child.cube.name && join.joinType === 'left') &&
         childFilterNeedsRows(plan, source.primaryCube.cube, child.cube.cube, source.joins, filteredMembers, context)) {
-      for (const member of child.measures) if (requestedMembers.has(member)) unsafeSubtotals.add(member)
+      for (const member of child.measures) if (requestedMembers.has(member)) unsafeChildFilters.push(member)
     }
   }
   const combinedChildren = contributingChildren.filter(cte =>
     !(cte === repeated && rollup === 'fixed') && !(fixedChild && cte.joinKeys.every(key => key.sourceCubeName === fixedChild.role)))
+  return { repeatedSubtotals, repeated, groupedCount, rollup, combinedChildren, unsafeChildFilters }
+}
+
+type ChildSubtotals = ReturnType<typeof childSubtotals>
+
+interface AggregateInput {
+  member: string
+  filtered: boolean
+  dependency: string
+  owner: string
+  measure: Measure
+}
+
+function parentSubtotalInput(
+  { query, grouping, selection }: FallbackAnalysis,
+  { owner, dependency, measure, filtered }: AggregateInput, parentJoin: JoinRef | undefined
+) {
+  if (!parentJoin || measure.type === 'min' || measure.type === 'max') return
+  const { plan, context, engine, legacyKeys } = query
+  const { executesKeys, canCombineByKey, keyOwner } = selection
+  const subtotal = grouping.parentSubtotals.get(owner)
+  const oneParent = grouping.fixedParents.has(owner)
+  // A filter can introduce a raw measure even when the parent has a CTE
+  // for another member. Only a projected subtotal uses the shared rollup.
+  const included = subtotal?.measures.includes(dependency)
+  const projected = !executesKeys && included ? subtotal : undefined
+  const countsKey = projected && distinctSubtotalKey(measure, projected)
+  const safeHaving = (projected && (oneParent || countsKey)) ||
+    (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
+    (measure.type === 'countDistinct' && !included)
+  const deduplicatesOwner = legacyKeys && canCombineByKey && owner === keyOwner &&
+    keysCombineOwnerMeasures(legacyKeys.joinOn.map(({ column }) => column), parentJoin, plan, context, engine)
+  return {
+    unsafe: (filtered && !safeHaving) || (subtotal && !oneParent && !deduplicatesOwner && !countsKey),
+    distinctKey: !oneParent && Boolean(countsKey),
+    repeatedMeasure: projected && !oneParent && multiplicitySensitiveMeasures.has(measure.type)
+  }
+}
+
+function unsafeChildInput(
+  children: ChildSubtotals, { member, dependency, measure, filtered }: AggregateInput, engine?: OptimiserEngineType
+) {
+  const { combinedChildren, repeatedSubtotals, rollup } = children
+  if ((filtered || (!rollup && (measure.type === 'avg' || measure.type === 'countDistinct'))) &&
+      combinedChildren.some(cte => cte.measures.includes(dependency)) && !canCombineChildFilter(measure, engine)) {
+    return true
+  }
+  // Only extrema tolerate repeated subtotals. A formula is checked through
+  // its dependencies, including opaque SQL and nested subtotals.
+  return !rollup && repeatedSubtotals.some(cte => cte.measures.includes(dependency)) &&
+    !canMergeExtrema(measure, engine) && !(measure.type === 'calculated' && dependency === member)
+}
+
+/** Attribute failures to the requested member, even for nested formulas.
+ * Report unsafe child filters first, then selected and HAVING-only members.
+ */
+function inspectAggregateInputs(analysis: FallbackAnalysis, children: ChildSubtotals) {
+  const { query, grouping, selection } = analysis
+  const { cubes, legacyKeys, engine } = query
+  const primary = query.source.primaryCube.name
+  const { parentJoins, parentSubtotals } = grouping
+  const { requestedMembers, filteredMembers, selectedOwners } = selection
+  const owners = new Set<string>()
+  const unsafeSubtotals = new Set(children.unsafeChildFilters)
   const inconsistentInputs = new Set<string>()
   let hasDistinctKey = false
   let hasRepeatedMeasure = false
-  const multiplied: string[] = []
-  const related: string[] = []
+  const multiplied = new Set<string>()
+  const related = new Set<string>()
   for (const member of requestedMembers) {
     const [cubeName, field] = member.split('.')
     const requested = cubes.get(cubeName)?.measures[field]
     if (!requested) continue
-    let readsMultipliedPrimary = false
-    let readsRelated = false
+    const filtered = filteredMembers.has(member)
     for (const dependency of measureDependencies(cubes, [member])) {
       const [owner, measureName] = dependency.split('.')
       const measure = cubes.get(owner)?.measures[measureName]
       if (!measure) continue
       owners.add(owner)
-      if ((filteredMembers.has(member) || (!rollup && (measure.type === 'avg' || measure.type === 'countDistinct'))) &&
-          combinedChildren.some(cte => cte.measures.includes(dependency)) && !canCombineChildFilter(measure, engine)) {
-        unsafeSubtotals.add(member)
-      }
-      // Only extrema tolerate repeated subtotals. Check a selected formula
-      // through its dependencies, including opaque SQL and nested subtotals.
-      if (!rollup && repeatedSubtotals.some(cte => cte.measures.includes(dependency)) &&
-          !canMergeExtrema(measure, engine) && !(measure.type === 'calculated' && dependency === member)) {
-        unsafeSubtotals.add(member)
-      }
+      const input = { member, filtered, dependency, owner, measure }
       const parentJoin = parentJoins.get(owner)
-      if (parentJoin && measure.type !== 'min' && measure.type !== 'max') {
-        const subtotal = parentSubtotals.get(owner)
-        const oneParent = fixedParents.has(owner)
-        // A filter can introduce a raw measure even when the parent has a CTE
-        // for another member. Only a projected subtotal uses the shared rollup.
-        const projected = !executesKeys && subtotal?.measures.includes(dependency) ? subtotal : undefined
-        const countsKey = projected && distinctSubtotalKey(measure, projected)
-        if (projected && !oneParent) {
-          hasDistinctKey ||= Boolean(countsKey)
-          hasRepeatedMeasure ||= multiplicitySensitiveMeasures.has(measure.type)
-        }
-        const safeHaving = (projected && (oneParent || countsKey)) ||
-          (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
-          (measure.type === 'countDistinct' && !subtotal?.measures.includes(dependency))
-        const deduplicatesOwner = legacyKeys && canCombineByKey && owner === keyOwner &&
-          keysCombineOwnerMeasures(plannedSource.joinOn.map(({ column }) => column), parentJoin, plan, context, engine)
-        if ((filteredMembers.has(member) && !safeHaving) ||
-            (subtotal && !oneParent && !deduplicatesOwner && !countsKey)) {
-          unsafeSubtotals.add(member)
-        }
-      }
+      const unsafeChild = unsafeChildInput(children, input, engine)
+      const parent = parentSubtotalInput(analysis, input, parentJoin)
+      if (unsafeChild || parent?.unsafe) unsafeSubtotals.add(member)
+      if (parent?.distinctKey) hasDistinctKey = true
+      if (parent?.repeatedMeasure) hasRepeatedMeasure = true
       if (owner === primary && (legacyKeys || multiplicitySensitiveMeasures.has(measure.type))) {
-        readsMultipliedPrimary = true
+        multiplied.add(member)
       }
       // Legacy keys SQL has no HAVING. A parent read only by HAVING may
       // remain a raw join because the CTE planner uses the selected measures.
-      if (parentJoin?.sourceCubeName === primary && (filteredMembers.has(member) || !legacyKeys && parentSubtotals.has(owner))) {
-        readsRelated = true
+      if (parentJoin?.sourceCubeName === primary && (filtered || !legacyKeys && parentSubtotals.has(owner))) {
+        related.add(member)
       }
     }
     // A direct parent subtotal would be displayed as MAX but filtered by
     // SUM. Calculated members share their expression in SELECT and HAVING.
-    if (requested.type !== 'calculated' && filteredMembers.has(member) &&
+    if (requested.type !== 'calculated' && filtered &&
         unsafeSubtotals.has(member) && parentSubtotals.get(cubeName)?.measures.includes(member)) {
       inconsistentInputs.add(member)
     }
-    if (readsMultipliedPrimary) multiplied.push(member)
-    if (readsRelated) related.push(member)
   }
   const mixedOwners = selectedOwners.size > 1 || owners.size > 1
+  // Key counts and repeated values must agree across the whole selection,
+  // including when they are dependencies of a single calculated measure.
+  const checkSubtotals = mixedOwners || (hasDistinctKey && hasRepeatedMeasure) || (children.repeated && !children.groupedCount)
+  const members = checkSubtotals ? unsafeSubtotals : inconsistentInputs
+  return { members, mixedOwners, multiplied, related }
+}
+
+function unsafeAggregateMembers(analysis: FallbackAnalysis, children: ChildSubtotals) {
+  const { query, grouping, selection } = analysis
+  const { plan, source, engine } = query
+  const primary = source.primaryCube.name
+  const { parentJoins, cteCubes, retainsMultiplyingJoin } = grouping
+  const { executesKeys, requestedMembers, legacyKeyMergesRecords, canCombineByKey, downstreamMayRepeatPrimary } = selection
+  const { repeatedSubtotals, rollup } = children
+  const { members, mixedOwners, multiplied, related } = inspectAggregateInputs(analysis, children)
   const changesJoinMatches = !executesKeys && source.ctes.some(cte =>
     (mixedOwners || cte.cteReason === 'fanOutPrevention' || repeatedSubtotals.includes(cte)) &&
     (subtotalCanMergeJoinValues(cte, plan, source, engine) ||
@@ -928,10 +908,6 @@ export function resolveAggregateFallback(
   // A complete parent group still cannot repair an already inflated regular
   // sum. Neither plain dimensions nor a scalar query imply join uniqueness.
   const unsafeRegularRows = executesKeys && mixedOwners && !canCombineByKey
-  // Key counts and repeated values must agree across the whole selection,
-  // including when they are dependencies of a single calculated measure.
-  const checkSubtotals = mixedOwners || (hasDistinctKey && hasRepeatedMeasure) || (repeated && !groupedCount)
-  const members = checkSubtotals ? unsafeSubtotals : inconsistentInputs
   if (changesJoinMatches || (!members.size && (legacyKeyMergesRecords || unsafeRegularRows))) {
     for (const member of requestedMembers) members.add(member)
   }
@@ -944,9 +920,31 @@ export function resolveAggregateFallback(
   if (downstreamMayRepeatPrimary || repeatsLookup) {
     for (const member of multiplied) members.add(member)
   }
-  if (retainsMultiplyingJoin && multiplied.length && related.length) {
+  if (retainsMultiplyingJoin && multiplied.size && related.size) {
     for (const member of [...multiplied, ...related]) members.add(member)
   }
+  return members
+}
+
+/** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
+export function resolveAggregateFallback(
+  plan: QueryNode,
+  cubes: Map<string, Cube>,
+  context: QueryContext,
+  engine?: OptimiserEngineType
+): QueryNode {
+  if (plan.ungrouped) return plan
+  const legacyKeys = plan.source.type === 'keysDeduplication' && !plan.source.joinBack ? plan.source : undefined
+  const source = legacyKeys ? deduplicationRowSource(legacyKeys) : plan.source
+  if (source.type !== 'simpleSource' || source.relatedAggregates) return plan
+  if (!engine && is(resolveCubeBase(source.primaryCube.cube, context).from, SQLiteTable)) engine = 'sqlite'
+
+  const query = { plan, source, legacyKeys, cubes, context, engine }
+  const grouping = fallbackGrouping(query)
+  if (!grouping) return plan
+  const analysis = { query, grouping, selection: fallbackSelection(query, grouping) }
+  const children = childSubtotals(analysis)
+  const members = unsafeAggregateMembers(analysis, children)
   if (members.size) {
     const counts = !legacyKeys && planMembershipCounts(plan, source, context, engine)
     if (counts) return counts
@@ -957,6 +955,9 @@ export function resolveAggregateFallback(
       members: affected
     })
   }
+
+  const { repeated, rollup } = children
+  const { fixedParents, parentSubtotals } = grouping
   if (rollup && rollup !== 'fixed') {
     return { ...plan, source: { ...source, ctes: [{ ...repeated, subtotalRollup: rollup }] } }
   }
