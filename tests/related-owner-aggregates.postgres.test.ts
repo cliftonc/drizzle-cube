@@ -1,6 +1,6 @@
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js'
-import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, real, uuid } from 'drizzle-orm/pg-core'
+import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, real, text, uuid } from 'drizzle-orm/pg-core'
 import postgres from 'postgres'
 import { describe, expect, it } from 'vitest'
 import { SemanticLayerCompiler } from '../src/server/compiler'
@@ -136,4 +136,65 @@ describe('PostgreSQL UUID owner keys', () => {
       await client.end()
     }
   })
+})
+
+it.skipIf(getTestDatabaseType() !== 'postgres')('counts each assignment once when a lookup matches two differently collated child keys', async ({ skip }) => {
+  const groups = pgTable('clubs', { id: pgInteger().primaryKey() })
+  const links = pgTable('links', { club: pgInteger(), person: text() }, table => [
+    pgPrimaryKey({ columns: [table.club, table.person] })
+  ])
+  const people = pgTable('people', { id: text().primaryKey() })
+  const events = pgTable('events', { id: pgInteger().primaryKey(), person: text() })
+  const client = postgres(process.env.TEST_DATABASE_URL ?? 'postgresql://test:test@localhost:54333/drizzle_cube_test', { max: 1 })
+  try {
+    const icu = await client`select 1 from pg_collation where collprovider = 'i' limit 1`
+    if (!icu.length) return skip('PostgreSQL was built without ICU')
+    await client.unsafe(`
+      CREATE TEMP TABLE clubs (id integer PRIMARY KEY);
+      CREATE COLLATION pg_temp.folded (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+      CREATE TEMP TABLE links (club integer, person text, PRIMARY KEY (club, person));
+      CREATE TEMP TABLE people (id text COLLATE pg_temp.folded PRIMARY KEY);
+      CREATE TEMP TABLE events (id integer PRIMARY KEY, person text);
+      INSERT INTO clubs VALUES (1), (2);
+      INSERT INTO links VALUES (1,'A'), (1,'B'), (2,'A');
+      INSERT INTO people VALUES ('A'), ('B');
+      INSERT INTO events VALUES (1,'A'), (2,'a'), (3,'B');
+    `).simple()
+    const layer = new SemanticLayerCompiler({ drizzle: postgresDrizzle(client), engineType: 'postgres' })
+    const clubs = (name: string, assignments: typeof links) => defineCube(name, {
+      sql: () => ({ from: groups, where: sql`true`, joins: [{ type: 'left', table: assignments, on: eq(groups.id, assignments.club) }] }),
+      dimensions: { id: { name: 'id', type: 'number', sql: groups.id } },
+      measures: {
+        members: { name: 'members', type: 'count', sql: assignments.person },
+        people: { name: 'people', type: 'countDistinct', sql: assignments.person }
+      },
+      joins: { person: { targetCube: 'People', relationship: 'belongsTo', on: [{ source: assignments.person, target: people.id }] } }
+    })
+    layer.registerCube(clubs('Clubs', links))
+    layer.registerCube(defineCube('People', {
+      sql: () => ({ from: people, where: sql`true` }), dimensions: {}, measures: {},
+      joins: { events: { targetCube: 'Events', relationship: 'hasMany', on: [{ source: people.id, target: events.person }] } }
+    }))
+    layer.registerCube(defineCube('Events', {
+      sql: () => ({ from: events, where: sql`true` }), dimensions: {},
+      measures: { count: { name: 'count', type: 'count', sql: events.id } }
+    }))
+    const measures = ['Clubs.members', 'Events.count']
+    expect.soft((await layer.execute({ measures }, {})).data).toEqual([{ 'Clubs.members': 3, 'Events.count': 3 }])
+    const grouped = await layer.execute({ measures, dimensions: ['Clubs.id'], order: { 'Clubs.id': 'asc' } }, {})
+    expect(grouped.data).toEqual([
+      { 'Clubs.id': 1, 'Clubs.members': 2, 'Events.count': 3 },
+      { 'Clubs.id': 2, 'Clubs.members': 1, 'Events.count': 2 }
+    ])
+    // Without a declared assignment identity only duplicate-insensitive
+    // measures can tolerate several matching event subtotals.
+    layer.registerCube(clubs('Unkeyed', pgTable('links', { club: pgInteger(), person: text() })))
+    await expect(layer.dryRun({ measures: ['Unkeyed.members', 'Events.count'] }, {})).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain' }]
+    })
+    expect((await layer.execute({ measures: ['Unkeyed.people', 'Events.count'] }, {})).data)
+      .toEqual([{ 'Unkeyed.people': 2, 'Events.count': 3 }])
+  } finally {
+    await client.end()
+  }
 })

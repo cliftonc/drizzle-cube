@@ -358,7 +358,7 @@ export class CTEBuilder {
     // Preserve separate keys even when the child column's collation folds
     // values the parent comparison distinguishes. Rank both sides separately.
     const groupByFields: any[] = [...new Set(joinColumns.filter(Boolean))].map(column =>
-      cteInfo.subtotalRollup?.primaryKey ? sql`${column} COLLATE BINARY` : column)
+      cteInfo.subtotalRollup?.binaryKeys ? sql`${column} COLLATE BINARY` : column)
 
     // Add requested dimensions from this cube to GROUP BY
     for (const dimensionName of query.dimensions || []) {

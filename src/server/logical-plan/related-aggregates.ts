@@ -383,11 +383,37 @@ function canMergeExtrema(measure: Measure, engine?: OptimiserEngineType) {
     (engine !== 'sqlite' || (is(measure.sql, Column) && isRecordKey(measure.sql.table, [measure.sql], engine)))
 }
 
-// SQLite INTEGER affinity permits text outside an INTEGER PRIMARY KEY.
-// A NOCASE lookup can then match several binary-distinct subtotal keys.
-function needsPrimaryRank(cte: CTEPreAggregate, engine?: OptimiserEngineType) {
+// The lookup comparison can match multiple separately grouped child keys.
+// PostgreSQL may use a nondeterministic collation on either side of a text
+// join. SQLite INTEGER affinity can also store text outside a rowid key.
+function needsPrimaryRank(cte: CTEPreAggregate, source: SimpleSource, engine?: OptimiserEngineType) {
+  if (engine === 'postgres') {
+    return source.joins.some(join => join.joinDef.on.some(({ source: left, target }) =>
+      !exactEquality(left, target, engine)))
+  }
   const left = cte.joinKeys[0]?.sourceColumnObj
   return engine === 'sqlite' && !(left && cte.joinKeys.length === 1 && isRecordKey(left.table, [left], engine))
+}
+
+// A primary cube can itself represent assignments. Preserve the complete
+// input tuple, including every internal relation, before reducing copies.
+function primaryInputRank(
+  plan: QueryNode, source: SimpleSource, context: QueryContext, engine?: OptimiserEngineType
+): CTEPreAggregate['subtotalRollup'] {
+  // DISTINCT and extrema can read every copy. No key is needed when
+  // the only multiplicity-sensitive measures belong to the child.
+  if (engine === 'postgres' && !plan.measures.some(({ cube, localName }) =>
+    cube.name === source.primaryCube.name && multiplicitySensitiveMeasures.has(cube.cube.measures[localName].type))) return {}
+  const { from, joins = [] } = resolveCubeBase(source.primaryCube.cube, context)
+  if (joins.length && engine !== 'postgres') return
+  const keys: Column[] = []
+  for (const table of [from, ...joins.map(join => join.table)]) {
+    if (!is(table, Table)) return
+    const columns = getNonNullablePrimaryKey(table, engine)
+    if (!isRecordKey(table, columns, engine)) return
+    keys.push(...columns)
+  }
+  return { primaryKeys: keys, binaryKeys: engine === 'sqlite' }
 }
 
 /** Match one subtotal per complete key in each output group. Every other
@@ -435,7 +461,7 @@ function planSubtotalRollup(
       join.type !== 'right' && join.type !== 'full' && joinFixesRecord(base, join.on, engine)
   }
 
-  const needsPrimaryKey = needsPrimaryRank(cte, engine)
+  const needsPrimaryKey = needsPrimaryRank(cte, source, engine)
   // Without a further child grouping, a complete source key selects one
   // subtotal. The ordinary MAX path can read even non-additive values.
   const fixed = !needsPrimaryKey && !groups.some(dim => dim.cube.name === cte.cube.name) &&
@@ -463,14 +489,7 @@ function planSubtotalRollup(
   if (!supported) return
   if (fixed) return 'fixed'
 
-  if (needsPrimaryKey) {
-    const base = resolveCubeBase(source.primaryCube.cube, context)
-    if (!is(base.from, Table) || base.joins?.length) return
-    const keys = getNonNullablePrimaryKey(base.from, engine)
-    if (!isRecordKey(base.from, keys, engine)) return
-    return { primaryKey: keys[0] }
-  }
-  return {}
+  return needsPrimaryKey ? primaryInputRank(plan, source, context, engine) : {}
 }
 
 /**
@@ -760,8 +779,8 @@ export function resolveAggregateFallback(
   // replaced by the projected CTE in the outer query.
   for (const name of unprojectedGroups(plan, executesKeys, cteCubes)) members.add(name)
   // Even a duplicate-insensitive child MIN can repeat a primary COUNT if
-  // one source matches several independently grouped SQLite lookup keys.
-  const repeatsLookup = !rollup && engine === 'sqlite' && repeatedSubtotals.some(cte => needsPrimaryRank(cte, engine))
+  // one source matches several independently grouped lookup keys.
+  const repeatsLookup = !rollup && repeatedSubtotals.some(cte => needsPrimaryRank(cte, source, engine))
   if (downstreamMayRepeatPrimary || repeatsLookup) {
     for (const member of multiplied) members.add(member)
   }

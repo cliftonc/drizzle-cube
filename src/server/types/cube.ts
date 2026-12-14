@@ -578,7 +578,7 @@ export interface PreAggregationCTEInfo {
    */
   cteReason?: 'hasMany' | 'fanOutPrevention'
   /** Count each matched subtotal once while retaining the primary input rows. */
-  subtotalRollup?: { primaryKey?: AnyColumn }
+  subtotalRollup?: { primaryKeys?: readonly AnyColumn[]; binaryKeys?: boolean }
   /** Every row in the output group reads the same parent subtotal. */
   fixedParentSubtotal?: boolean
 }

@@ -62,7 +62,7 @@ export function buildGroupedCountQuery(
   return builder.applyLimitAndOffset(result, query)
 }
 
-/** Within each output group, use each matched subtotal once. When SQLite
+/** Within each output group, use each matched subtotal once. If a lookup
  * can match several subtotal keys, also mark one copy of each primary row.
  */
 export function buildSubtotalQuery(
@@ -97,13 +97,16 @@ export function buildSubtotalQuery(
   })
   const position = (keys: SQL[]) =>
     sql`row_number() over (partition by ${sql.join([...groupKeys, ...keys], sql`, `)} order by ${sql.join(keys, sql`, `)})`
-  const primaryKey = cte.subtotalRollup?.primaryKey
+  const primaryKeys = cte.subtotalRollup?.primaryKeys
   const keys = cte.joinKeys.map((key, index) => {
     const col = project(`key_${index}`, subtotal(key.targetColumn))
-    return primaryKey ? sql`${col} COLLATE BINARY` : col
+    return cte.subtotalRollup?.binaryKeys ? sql`${col} COLLATE BINARY` : col
   })
   fields.position = position(keys).as('position')
-  if (primaryKey) fields.primary_position = position([project('primary_key', primaryKey)]).as('primary_position')
+  if (primaryKeys) {
+    const identity = primaryKeys.map((key, index) => project(`primary_key_${index}`, key))
+    fields.primary_position = position(identity).as('primary_position')
+  }
   const once = (rank: string, alias: string) => sql`case when ${input(rank)} = 1 then ${input(alias)} end`
   for (const [index, member] of (query.measures ?? []).entries()) {
     const [owner, name] = member.split('.')
@@ -114,7 +117,7 @@ export function buildSubtotalQuery(
       fields[alias] = project(alias, value).as(alias)
       // Repetition cannot change DISTINCT or extrema. CASE would discard
       // the projected column's SQLite collation for these comparisons.
-      const needsRank = primaryKey && !['countDistinct', 'min', 'max'].includes(measure.type)
+      const needsRank = primaryKeys && !['countDistinct', 'min', 'max'].includes(measure.type)
       const argument = needsRank ? once('primary_position', alias) : input(alias)
       totals[member] = builder.buildMeasureExpression({ ...measure, sql: argument, filters: undefined }, context).as(member)
     } else {

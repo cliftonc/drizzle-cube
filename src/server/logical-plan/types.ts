@@ -21,6 +21,7 @@ import type {
   IntermediateJoinInfo,
   DownstreamJoinKeyInfo,
   ExistenceJoin,
+  PreAggregationCTEInfo,
   RelatedAggregateOwners
 } from '../types/cube.js'
 import type { Filter } from '../types/query.js'
@@ -248,7 +249,7 @@ export interface CTEPreAggregate extends LogicalNodeBase {
    */
   cteReason: 'hasMany' | 'fanOutPrevention'
   /** Count each matched subtotal once while retaining the primary input rows. */
-  subtotalRollup?: { primaryKey?: AnyColumn }
+  subtotalRollup?: PreAggregationCTEInfo['subtotalRollup']
 }
 
 /**
