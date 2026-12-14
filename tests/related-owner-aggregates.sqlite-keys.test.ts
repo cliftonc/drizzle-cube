@@ -448,6 +448,7 @@ async function withWorkEntries(
       measures: {
         salary: { name: 'salary', type: 'sum', sql: people.salary },
         headcount: { name: 'headcount', type: 'countDistinct', sql: people.id },
+        higherPaid: { name: 'higherPaid', type: 'countDistinct', sql: people.id, filters: [() => gt(people.salary, 150)] },
         lowest: { name: 'lowest', type: 'min', sql: people.salary },
         highest: { name: 'highest', type: 'max', sql: people.salary }
       },
@@ -520,6 +521,18 @@ it('weights every child equally with and without a child HAVING clause', () =>
       measures: ['Employees.salary', 'TimeEntries.uniqueHours']
     }, { ...scope, employee: 2 })
     expect(distinct.data).toEqual([{ 'Employees.salary': 300, 'TimeEntries.uniqueHours': 3 }])
+  }))
+
+it('keeps unmatched people in a headcount and applies a filtered count before averaging entries', () =>
+  withWorkEntries('id', async (layer, _db, scope) => {
+    const filters = [{ member: 'TimeEntries.id', operator: 'equals' as const, values: [1] }]
+    const count = await layer.execute({ measures: ['Employees.headcount', 'TimeEntries.hours'], filters }, scope)
+    expect(count.data).toEqual([{ 'Employees.headcount': 2, 'TimeEntries.hours': 10 }])
+
+    const measures = ['Employees.headcount', 'Employees.higherPaid', 'TimeEntries.avgHours']
+    expect((await layer.execute({ measures }, scope)).data).toEqual([{
+      'Employees.headcount': 2, 'Employees.higherPaid': 1, 'TimeEntries.avgHours': 20
+    }])
   }))
 
 it('filters child rows before selecting or filtering the parent total', () =>

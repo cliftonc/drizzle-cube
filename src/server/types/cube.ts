@@ -642,7 +642,7 @@ export interface ExistenceJoin {
 
 export interface RelatedAggregateOwner {
   keys: readonly AnyColumn[]
-  measures: Array<{ member: string; measure: Measure; value: AnyColumn }>
+  measures: Array<{ member: string; measure: Measure; value: AnyColumn; predicate?: SQL }>
 }
 
 /** Record owners on the two sides of a foreign-key join. */
