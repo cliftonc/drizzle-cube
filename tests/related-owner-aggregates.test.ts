@@ -5,14 +5,16 @@ import { customType, int as mysqlInt, mysqlTable, varchar } from 'drizzle-orm/my
 import { drizzle as mysqlDrizzle } from 'drizzle-orm/mysql2'
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js'
 import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, real, uuid } from 'drizzle-orm/pg-core'
-import { createConnection } from 'mysql2/promise'
 import postgres from 'postgres'
 import { alias, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { SemanticLayerCompiler } from '../src/server/compiler'
 import { defineCube } from '../src/server/cube-utils'
+import { LogicalPlanBuilder, LogicalPlanner } from '../src/server/logical-plan'
+import { testCastHelpers } from './helpers/query-context'
 import { QueryExecutor } from '../src/server/executor'
 import type { DatabaseExecutor, DrizzleDatabase, SemanticQuery } from '../src/server/types'
+import { createMySQLConnection } from './helpers/databases/mysql/setup'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { getTestCubes } from './helpers/test-cubes'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
@@ -828,7 +830,7 @@ describe('mixed measures through repeated lookups', () => {
   })
   const parties = sqliteTable('parties', { id: integer().primaryKey(), branch: integer(), code: integer() })
   const branches = sqliteTable('branches', { id: integer().primaryKey() })
-  const docs = sqliteTable('docs', { id: integer().primaryKey(), owner: integer(), amount: integer(), code: integer() })
+  const docs = sqliteTable('docs', { id: integer().primaryKey(), owner: integer(), amount: integer(), code: integer(), label: text() })
   const measures = ['Visits.count', 'Documents.owner', 'Documents.amount']
   const by = (member: string) => ({ measures, dimensions: [member], order: { [member]: 'asc' as const } })
   const row = (count: number, documents: number, amount: number) =>
@@ -843,13 +845,13 @@ describe('mixed measures through repeated lookups', () => {
         CREATE TABLE visits(id INTEGER PRIMARY KEY, party INTEGER, tag INTEGER, day INTEGER, label TEXT COLLATE NOCASE);
         CREATE TABLE parties(id INTEGER PRIMARY KEY, branch INTEGER, code INTEGER COLLATE NOCASE);
         CREATE TABLE branches(id INTEGER PRIMARY KEY);
-        CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER, amount INTEGER, code INTEGER COLLATE ${path === 'nocase' ? 'NOCASE' : 'BINARY'});
+        CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER, amount INTEGER, code INTEGER COLLATE ${path === 'nocase' ? 'NOCASE' : 'BINARY'}, label TEXT COLLATE NOCASE);
         CREATE TABLE helpers(id INTEGER PRIMARY KEY, doc INTEGER);
         INSERT INTO helpers VALUES(101,101),(102,102),(103,103),(104,101);
         INSERT INTO visits VALUES(1,10,1,0,'X'),(2,10,2,86400,'x'),(3,20,1,0,'Z');
         INSERT INTO parties VALUES(10,1,'A'),(20,2,'B');
         INSERT INTO branches VALUES(1),(2);
-        INSERT INTO docs VALUES(101,10,5,'A'),(102,10,0,'a'),(103,20,5,'B');
+        INSERT INTO docs VALUES(101,10,5,'A','a'),(102,10,0,'a',NULL),(103,20,5,'B','B');
       `)
       const layer = new SemanticLayerCompiler({ drizzle: drizzle(db), engineType: 'sqlite' })
       layer.registerCube(defineCube('Visits', {
@@ -904,6 +906,8 @@ describe('mixed measures through repeated lookups', () => {
         measures: {
           owner: { name: 'owner', type: 'count', sql: docs.id },
           codes: { name: 'codes', type: 'countDistinct', sql: docs.code },
+          first: { name: 'first', type: 'min', sql: docs.label },
+          last: { name: 'last', type: 'max', sql: docs.label },
           ids: { name: 'ids', type: 'countDistinct', sql: docs.id },
           average: { name: 'average', type: 'avg', sql: docs.amount },
           amount: { name: 'amount', type: 'sum', sql: docs.amount },
@@ -952,6 +956,15 @@ describe('mixed measures through repeated lookups', () => {
     expect.soft((await layer.execute({ measures }, {})).data).toEqual([expected])
     expect((await layer.execute({ measures, dimensions: ['Parties.category'] }, {})).data)
       .toEqual([{ 'Parties.category': 0, ...expected }])
+  }))
+
+  it('refuses to compare SQLite child extrema after losing the declared collation', () => check('direct', async (layer, db) => {
+    expect(db.prepare('SELECT MIN(label), MAX(label) FROM docs').raw().get()).toEqual(['a', 'B'])
+    const measures = ['Visits.count', 'Documents.amount', 'Documents.first', 'Documents.last']
+    for (const dimensions of [[], ['Parties.category']]) {
+      await expect.soft(layer.execute({ measures, dimensions }, {}))
+        .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+    }
   }))
 
   it('refuses a helper join that can multiply documents before aggregation', () => check('duplicate', async layer => {
@@ -1156,6 +1169,35 @@ it.each([
   }
 })
 
+it('applies the same grain check and decision trace through the public planner', () => {
+  const builder = new LogicalPlanBuilder(new LogicalPlanner(), 'sqlite')
+  const query = { measures: ['PrimaryRecords.count', 'PartyTags.partyCount'] }
+  for (const alias of ['other', 'parties']) {
+    const database = new Database(':memory:')
+    try {
+      const { layer } = partyReporting(database, 'parties', alias)
+      const cubes = layer.getAllCubesMap({})
+      const context = { db: drizzle(database), securityContext: {}, ...testCastHelpers('sqlite') }
+      if (alias === 'parties') {
+        expect(() => builder.plan(cubes, query, context)).toThrow(/cannot preserve aggregate totals/i)
+      } else {
+        expect(builder.plan(cubes, query, context).source.type).toBe('fullKeyAggregate')
+        const filtered = { ...query, filters: [{ member: 'PartyTags.tagId', operator: 'equals' as const, values: [20] }] }
+        const removeFilter = builder.planWithAnalysis(cubes, filtered, context, plan => ({
+          plan: { ...plan, filters: [] }, query
+        }))
+        expect(removeFilter.plan.source.type).toBe('fullKeyAggregate')
+        expect(removeFilter.analysis.querySummary.cteCount).toBe(0)
+        expect(layer.analyzeQuery(query, {}).querySummary).toMatchObject({
+          cteCount: 0, hasPreAggregation: false, measureStrategy: 'multiFactMerge'
+        })
+      }
+    } finally {
+      database.close()
+    }
+  }
+})
+
 it('keeps the population separate from eligible assignments only for unfiltered totals', async () => {
   const database = new Database(':memory:')
   try {
@@ -1352,7 +1394,7 @@ it.skipIf(getTestDatabaseType() !== 'mysql').each([false, true])(
     joins: { Departments: { targetCube: parent, relationship: 'belongsTo', sqlJoinType: 'left',
       on: [{ source: employees.ref, target: budgets.code }] } }
   })
-  const database = await createConnection(process.env.MYSQL_TEST_DATABASE_URL ?? 'mysql://test:test@localhost:33077/drizzle_cube_test')
+  const { connection: database, close } = await createMySQLConnection()
   try {
     await database.query('CREATE TEMPORARY TABLE collation_departments (id INTEGER PRIMARY KEY)')
     await database.query(`CREATE TEMPORARY TABLE collation_budgets (id INTEGER PRIMARY KEY, departmentId INTEGER,
@@ -1409,7 +1451,7 @@ it.skipIf(getTestDatabaseType() !== 'mysql').each([false, true])(
       { [codeMember]: 'a', 'Departments.budgetId': 4, 'Employees.average': 60, 'Departments.maximum': 200, 'Codes.maximum': 20 }
     ])
   } finally {
-    await database.end()
+    await close()
   }
 })
 
@@ -1750,14 +1792,19 @@ it.each(['text key', 'text comparison', 'custom comparison'] as const)(
   }
 )
 
-it('combines multiple parent subtotals in a single-owner calculation and its HAVING filter', async () => {
+it.each([false, true])('combines multiple parent subtotals in a formula and HAVING (optional owner: %s)', async optional => {
   const parents = sqliteTable('parents', { id: integer().primaryKey(), budget: integer() })
   const children = sqliteTable('children', { id: integer().primaryKey(), parentId: integer('parent_id'), tag: text() })
   const parent = defineCube('Parents', {
     sql: () => ({ from: parents, where: sql`true` }),
-    dimensions: {},
+    dimensions: optional ? {
+      id: { name: 'id', type: 'number', sql: parents.id, primaryKey: true },
+      amount: { name: 'amount', type: 'number', sql: parents.budget }
+    } : {},
     measures: {
       budget: { name: 'budget', type: 'sum', sql: parents.budget },
+      people: { name: 'people', type: 'countDistinct', sql: parents.id },
+      mean: { name: 'mean', type: 'calculated', calculatedSql: '{budget} / NULLIF({people}, 0)' },
       double: { name: 'double', type: 'calculated', calculatedSql: '{budget} * 2' }
     }
   })
@@ -1765,7 +1812,7 @@ it('combines multiple parent subtotals in a single-owner calculation and its HAV
     sql: () => ({ from: children, where: sql`true` }),
     dimensions: { tag: { name: 'tag', type: 'string', sql: children.tag } },
     measures: {},
-    joins: { Parents: { targetCube: parent, relationship: 'belongsTo', on: [{ source: children.parentId, target: parents.id }] } }
+    joins: { Parents: { targetCube: parent, relationship: 'belongsTo', sqlJoinType: optional ? 'left' : undefined, on: [{ source: children.parentId, target: parents.id }] } }
   })
   const database = new Database(':memory:')
   try {
@@ -1784,21 +1831,46 @@ it('combines multiple parent subtotals in a single-owner calculation and its HAV
     expect((await layer.execute({
       ...query, filters: [{ member: 'Parents.double', operator: 'gt', values: [25] }]
     }, {})).data).toEqual(expected)
+    database.exec("INSERT INTO children VALUES (3, 1, 'a'), (4, 9, 'b')")
+    if (!optional) {
+      // Without an exposed owner key the two formula inputs cannot be reduced together.
+      await expect(layer.execute({ ...query, measures: ['Parents.mean'] }, {}))
+        .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
+      return
+    }
+    const meanQuery: SemanticQuery = {
+      dimensions: ['Children.tag', 'Parents.amount'], measures: ['Parents.mean'],
+      order: { 'Children.tag': 'asc', 'Parents.amount': 'asc' }
+    }
+    const averages = await layer.execute(meanQuery, {})
+    expect(averages.data).toEqual([
+      { 'Children.tag': 'a', 'Parents.amount': 7, 'Parents.mean': 7 },
+      { 'Children.tag': 'a', 'Parents.amount': 10, 'Parents.mean': 10 },
+      { 'Children.tag': 'b', 'Parents.amount': null, 'Parents.mean': null }
+    ])
+    const filtered = await layer.execute({
+      ...meanQuery, filters: [{ member: 'Parents.amount', operator: 'lt', values: [9] }]
+    }, {})
+    expect(filtered.data).toEqual([
+      { 'Children.tag': 'a', 'Parents.amount': null, 'Parents.mean': null },
+      { 'Children.tag': 'a', 'Parents.amount': 7, 'Parents.mean': 7 },
+      { 'Children.tag': 'b', 'Parents.amount': null, 'Parents.mean': null }
+    ])
   } finally {
     database.close()
   }
 })
 
-it('uses both parts of each related owner key in each group', async () => {
+it.each(['TEXT', 'INTEGER'])('uses both parts of each related owner key in each group (%s)', async affinity => {
   const branches = sqliteTable('branches', {
     region: integer().notNull(),
-    branch: text().notNull(),
+    branch: (affinity === 'INTEGER' ? integer() : text()).notNull(),
     budget: integer()
   }, table => [primaryKey({ columns: [table.region, table.branch] })])
   const staff = sqliteTable('staff', {
     region: integer().notNull(),
     staffId: integer('staff_id').notNull(),
-    branch: text().notNull(),
+    branch: (affinity === 'INTEGER' ? integer() : text()).notNull(),
     salary: integer()
   }, table => [primaryKey({ columns: [table.region, table.staffId] })])
   const tasks = sqliteTable('tasks', {
@@ -1809,10 +1881,10 @@ it('uses both parts of each related owner key in each group', async () => {
   const database = new Database(':memory:')
   try {
     database.exec(`
-      CREATE TABLE branches (region INTEGER NOT NULL, branch TEXT NOT NULL, budget INTEGER, PRIMARY KEY (region, branch));
-      CREATE TABLE staff (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, branch TEXT COLLATE NOCASE NOT NULL, salary INTEGER, PRIMARY KEY (region, staff_id));
+      CREATE TABLE branches (region INTEGER NOT NULL, branch ${affinity} NOT NULL, budget INTEGER, PRIMARY KEY (region, branch));
+      CREATE TABLE staff (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, branch ${affinity} COLLATE NOCASE NOT NULL, salary INTEGER, PRIMARY KEY (region, staff_id));
       CREATE TABLE tasks (region INTEGER NOT NULL, staff_id INTEGER NOT NULL, category TEXT NOT NULL);
-      INSERT INTO branches VALUES (1, 'a', 100), (2, 'a', 100), (3, 'A', 200), (3, 'a', NULL), (4, 'a', NULL);
+      INSERT INTO branches VALUES (1, 'a', 100), (2, 'a', 100), (3, 'A', 200), (3, 'a', 100), (4, 'a', NULL);
       INSERT INTO staff VALUES (1, 1, 'a', 10), (1, 2, 'a', 20), (2, 1, 'a', 30), (3, 1, 'a', 40), (4, 1, 'a', 50);
       INSERT INTO tasks VALUES (1, 1, 'A'), (1, 1, 'A'), (1, 2, 'A'), (2, 1, 'A'), (2, 1, 'B'), (3, 1, 'A'), (3, 1, 'C'), (4, 1, 'D');
     `)
@@ -1871,9 +1943,9 @@ it('uses both parts of each related owner key in each group', async () => {
       order: { 'Tasks.category': 'asc' }
     }, { organisationId: 1 })
     expect(data).toEqual([
-      { 'Tasks.category': 'A', 'Staff.salary': 100, 'Branches.budget': 400, 'Branches.countWithBudget': 3 },
+      { 'Tasks.category': 'A', 'Staff.salary': 100, 'Branches.budget': 500, 'Branches.countWithBudget': 4 },
       { 'Tasks.category': 'B', 'Staff.salary': 30, 'Branches.budget': 100, 'Branches.countWithBudget': 1 },
-      { 'Tasks.category': 'C', 'Staff.salary': 40, 'Branches.budget': 200, 'Branches.countWithBudget': 1 },
+      { 'Tasks.category': 'C', 'Staff.salary': 40, 'Branches.budget': 300, 'Branches.countWithBudget': 2 },
       { 'Tasks.category': 'D', 'Staff.salary': 50, 'Branches.budget': null, 'Branches.countWithBudget': 0 }
     ])
     const bucketQuery: SemanticQuery = {
@@ -1885,8 +1957,8 @@ it('uses both parts of each related owner key in each group', async () => {
     expect(params).toEqual(['A', 'first'])
     const buckets = await layer.execute(bucketQuery, { organisationId: 1 })
     expect(buckets.data).toEqual([
-      { 'Tasks.bucket': null, 'Staff.salary': 120, 'Branches.budget': 300 },
-      { 'Tasks.bucket': 'first', 'Staff.salary': 100, 'Branches.budget': 400 }
+      { 'Tasks.bucket': null, 'Staff.salary': 120, 'Branches.budget': 400 },
+      { 'Tasks.bucket': 'first', 'Staff.salary': 100, 'Branches.budget': 500 }
     ])
     await expect(layer.execute({
       ...bucketQuery, filters: [{ member: 'Staff.salary', operator: 'gt', values: [0] }]

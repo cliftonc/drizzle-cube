@@ -1,6 +1,7 @@
 import { is, max, sql, type Column, type SQL } from 'drizzle-orm'
 import { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { resolveSqlExpression } from '../../cube-utils.js'
+import { isRecordKey } from '../../logical-plan/table-primary-key.js'
 import type { QueryContext, RelatedAggregates, SemanticQuery } from '../../types/index.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
 import type { SelectionMap } from './shared.js'
@@ -38,18 +39,21 @@ export function buildMixedOwnerQuery(
     output[group.member] = matchedColumn(alias).as(group.member)
     return column
   })
+  function needsBinaryIdentity(keys: readonly Column[]) {
+    return is(keys[0], SQLiteColumn) && !isRecordKey(keys[0].table, keys, 'sqlite')
+  }
   function ownerKeys(owner: 'child' | 'parent', keys: readonly Column[]) {
+    const exact = needsBinaryIdentity(keys)
     return keys.map((key, index) => {
       const column = input(`${owner}_key_${index}`, key)
-      return is(key, SQLiteColumn) && key.dataType === 'string' ? sql`${column} COLLATE BINARY` : column
+      return exact ? sql`${column} COLLATE BINARY` : column
     })
   }
   const childKeys = ownerKeys('child', child.keys)
   const parentKeys = ownerKeys('parent', parent.keys)
-  // A text join can compare less strictly than the parent's unique key.
-  // Keep each matched pair, then choose one contribution for each owner.
-  // Integral joins identify one parent and need only the parent window.
-  const groupByPair = parent.keys.some(key => key.dataType === 'string')
+  // A text comparison can match several exact keys. SQLite can also
+  // store text in INTEGER columns outside an INTEGER PRIMARY KEY.
+  const groupByPair = needsBinaryIdentity(parent.keys) || parent.keys.some(key => key.dataType === 'string')
   const groupBy = [...groupKeys, ...childKeys]
   if (groupByPair) groupBy.push(...parentKeys)
   const parentPartition = sql.join([...groupKeys, ...(groupByPair ? parentKeys : parentKeys.map(key => max(key)))], sql`, `)

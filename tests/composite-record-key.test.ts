@@ -92,7 +92,7 @@ describe('aggregation by composite owner key', () => {
     })
     const witnessesCube = defineCube('Witnesses', {
       sql: () => ({ from: witnesses, where: sql`true` }),
-      measures: {},
+      measures: { count: { name: 'count', type: 'count', sql: witnesses.id } },
       ...(optionalOwner && {
         joins: {
           Items: {
@@ -322,6 +322,15 @@ describe('aggregation by composite owner key', () => {
     await expect(createLayer(false, { batchKey }).execute({ ...query, filters: undefined }, {})).rejects.toMatchObject({
       name: 'QueryValidationError',
       reasons: [{ code: 'server.errors.incompleteRecordKey', members: query.measures }]
+    })
+  })
+
+  it('identifies only the owner measures affected by an incomplete key', async () => {
+    await expect(createLayer(false, { optionalOwner: true }).execute({
+      measures: ['Items.totalPrice', 'Witnesses.count'],
+      dimensions: ['Witnesses.region']
+    }, {})).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.incompleteRecordKey', members: ['Items.totalPrice'] }]
     })
   })
 

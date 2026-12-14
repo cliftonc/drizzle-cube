@@ -74,7 +74,12 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
     ownerJoin?.joinDef.on.some(({ source, target }) => sqliteKeyCanMatchSeveralRows(source, target, true) &&
       !preAggregation.joinKeys.some(key => key.sourceColumnObj === source && key.targetColumnObj === target))
   let keepFilteredKeys = Boolean(comparesOwner || comparesSQLiteKey || preAggregation?.propagatingFilters?.length)
-  const groupsByOwner = groupMembers.some(member => member.startsWith(`${owner.name}.`))
+  const ownerGroups = groupMembers.filter(member => member.startsWith(`${owner.name}.`))
+  const directOwnerGroups = ownerGroups.every(member => {
+    const dimension = owner.dimensions[member.split('.')[1]]
+    return is(dimension?.sql, Column) && dimension.sql.table === ownerTable && !dimension.correlatesOn &&
+      !query.timeDimensions?.some(time => time.dimension === member)
+  })
   // Removing a CTE on the nullable side can move its row filters from inside
   // the joined relation into WHERE and discard a preserved output group.
   if (preAggregation && joins.some(join => join.target.cube === owner && join.joinType !== 'inner')) {
@@ -82,8 +87,9 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
       const [cube, field] = member.split('.')
       return cube === owner.name && Boolean(owner.dimensions[field])
     }
-    // The CTE group builder can group an unmatched owner by its source FK.
-    if (!comparesSQLiteKey && groupMembers.some(ownerDimension)) return
+    // A bare owner column can travel with the matched key. An unmatched
+    // owner contributes a NULL group and no record to either formula input.
+    if (!comparesSQLiteKey && !directOwnerGroups) return
     keepFilteredKeys ||= Boolean(filters.some(({ member }) => ownerDimension(member)) ||
         query.timeDimensions?.some(time => time.dateRange && ownerDimension(time.dimension)))
   }
@@ -123,7 +129,7 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
   if (preAggregation && keepFilteredKeys && (
     preAggregation.joinKeys.length !== keys.length ||
     !keys.every(({ column }) => preAggregation.joinKeys.some(join => join.targetColumnObj === column)) ||
-    groupsByOwner || intermediates.length > 0
+    (ownerGroups.length && (!directOwnerGroups || comparesSQLiteKey || comparesOwner)) || intermediates.length > 0
   )) {
     if (comparesSQLiteKey) {
       return {

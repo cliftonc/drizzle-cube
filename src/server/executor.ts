@@ -31,7 +31,6 @@ import { FilterCacheManager } from './filter-cache.js'
 import { DrizzleSqlBuilder } from './physical-plan/drizzle-sql-builder.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { listExistenceJoins } from './logical-plan/existence-joins.js'
-import { resolveAggregateFallback } from './logical-plan/related-aggregates.js'
 import { CTEBuilder } from './builders/cte-builder.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { buildAnnotations, withDimensionCategoryAnnotations } from './execution/annotation-builder.js'
@@ -47,7 +46,7 @@ import { FunnelQueryBuilder } from './builders/funnel-query-builder.js'
 import { FlowQueryBuilder } from './builders/flow-query-builder.js'
 import { RetentionQueryBuilder } from './builders/retention-query-builder.js'
 import { LogicalPlanBuilder, IdentityOptimiser } from './logical-plan/index.js'
-import type { PlanOptimiser, OptimiserEngineType, QueryNode } from './logical-plan/index.js'
+import type { LogicalPlanWithAnalysis, PlanOptimiser, OptimiserEngineType, QueryNode } from './logical-plan/index.js'
 import { DrizzlePlanBuilder } from './physical-plan/index.js'
 import { t } from '../i18n/runtime.js'
 import type { TranslationKey } from '../i18n/types.js'
@@ -225,7 +224,7 @@ export class QueryExecutor {
     const filterCache = new FilterCacheManager()
     const context = this.createQueryContext(securityContext, filterCache, query)
     this.filterCachePreloader.preload(query, filterCache, cubes, context)
-    return this.buildRegularQueryArtifacts(cubes, query, context).optimisedPlan
+    return this.buildRegularQueryArtifacts(cubes, query, context).plan
   }
 
   /**
@@ -546,7 +545,7 @@ export class QueryExecutor {
     this.filterCachePreloader.preload(query, filterCache, cubes, context)
 
     // Create unified query plan via shared logical pipeline
-    const { optimisedPlan } = this.buildRegularQueryArtifacts(cubes, query, context)
+    const { plan: optimisedPlan } = this.buildRegularQueryArtifacts(cubes, query, context)
     const physicalPlan = this.drizzlePlanBuilder.derivePhysicalPlanContext(optimisedPlan)
 
     // Derive the query the physical builder consumes from the OPTIMISED plan
@@ -663,23 +662,11 @@ export class QueryExecutor {
     cubes: Map<string, Cube>,
     query: SemanticQuery,
     context: QueryContext
-  ): {
-    logicalPlan: QueryNode
-    analysis: QueryAnalysis
-    optimisedPlan: QueryNode
-  } {
-    const planning = this.logicalPlanBuilder.planWithAnalysis(cubes, query, context)
-    const optimised = this.planOptimiser.optimise(planning.plan, {
-      engineType: this.getOptimiserEngineType()
-    }) as QueryNode
-    const optimisedPlan = optimised === planning.plan ? optimised : this.logicalPlanBuilder.rebindAggregateSource(
-      planning.plan, optimised, this.drizzlePlanBuilder.toSemanticQuery(optimised), cubes, context
-    )
-    return {
-      logicalPlan: planning.plan,
-      analysis: planning.analysis,
-      optimisedPlan: resolveAggregateFallback(optimisedPlan, cubes, context, this.databaseAdapter.getEngineType())
-    }
+  ): LogicalPlanWithAnalysis {
+    return this.logicalPlanBuilder.planWithAnalysis(cubes, query, context, original => {
+      const plan = this.planOptimiser.optimise(original, { engineType: this.getOptimiserEngineType() }) as QueryNode
+      return plan === original ? undefined : { plan, query: this.drizzlePlanBuilder.toSemanticQuery(plan) }
+    })
   }
 
   /**
@@ -970,7 +957,7 @@ export class QueryExecutor {
     this.filterCachePreloader.preload(query, filterCache, cubes, context)
 
     // Create unified query plan from shared logical planning pipeline
-    const { optimisedPlan } = this.buildRegularQueryArtifacts(cubes, query, context)
+    const { plan: optimisedPlan } = this.buildRegularQueryArtifacts(cubes, query, context)
     const physicalPlan = this.drizzlePlanBuilder.derivePhysicalPlanContext(optimisedPlan)
 
     // Derive the query the physical builder consumes from the OPTIMISED plan

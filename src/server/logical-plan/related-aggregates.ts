@@ -379,6 +379,13 @@ function splitsSubtotal(filter: Filter, owner: string): boolean {
   return filter.and?.some(child => splitsSubtotal(child, owner)) ?? false
 }
 
+// A SQLite aggregate result loses the argument's collation. Only an
+// INTEGER PRIMARY KEY rules out stored text regardless of column affinity.
+function canMergeExtrema(measure: Measure, engine?: OptimiserEngineType) {
+  return (measure.type === 'min' || measure.type === 'max') &&
+    (engine !== 'sqlite' || (is(measure.sql, Column) && isRecordKey(measure.sql.table, [measure.sql], engine)))
+}
+
 /** Match one subtotal per complete key in each output group. Every other
  * lookup must preserve primary rows, including joins traversed in reverse.
  */
@@ -441,7 +448,7 @@ function planSubtotalRollup(
       return is(measure.sql, Column) && ['count', 'countDistinct', 'sum', 'avg', 'min', 'max'].includes(measure.type)
     }
     if (!cte.measures.includes(name)) return false
-    if (measure.type === 'min' || measure.type === 'max') return true
+    if (measure.type === 'min' || measure.type === 'max') return fixed || canMergeExtrema(measure, engine)
     if (measure.type === 'countDistinct') return fixed || Boolean(distinctSubtotalKey(measure, cte))
     if (measure.type === 'avg') return fixed && is(measure.sql, Column) && measuredOnce(measure.sql)
     if (measure.type !== 'count' && measure.type !== 'sum') return false
@@ -525,6 +532,7 @@ export function resolveAggregateFallback(
   const legacyKeys = plannedSource.type === 'keysDeduplication' && !plannedSource.joinBack
   const source = legacyKeys ? deduplicationRowSource(plannedSource) : plannedSource
   if (source.type !== 'simpleSource' || source.relatedAggregates) return plan
+  if (!engine && is(resolveCubeBase(source.primaryCube.cube, context).from, SQLiteTable)) engine = 'sqlite'
   const cteCubes = new Set(source.ctes.map(cte => cte.cube.name))
   const dimensions = plan.dimensions.map(dimension => dimension.name)
   const retainsMultiplyingJoin = source.joins.some(join =>
@@ -596,6 +604,7 @@ export function resolveAggregateFallback(
     selectedOwners.has(repeated.cube.name) && planSubtotalRollup(plan, source, repeated, context, engine)
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
+  const inconsistentInputs = new Set<string>()
   const multiplied: string[] = []
   const related: string[] = []
   for (const member of requestedMembers) {
@@ -603,6 +612,8 @@ export function resolveAggregateFallback(
     if (!cubes.get(cubeName)?.measures[field]) continue
     let readsMultipliedPrimary = false
     let readsRelated = false
+    let countsDistinctKeys = false
+    let repeatsValues = false
     for (const dependency of measureDependencies(cubes, [member])) {
       const [owner, measureName] = dependency.split('.')
       const measure = cubes.get(owner)?.measures[measureName]
@@ -611,7 +622,7 @@ export function resolveAggregateFallback(
       // Only extrema tolerate repeated subtotals. Check a selected formula
       // through its dependencies, including opaque SQL and nested subtotals.
       if (!rollup && repeatedSubtotals.some(cte => cte.measures.includes(dependency)) &&
-          measure.type !== 'min' && measure.type !== 'max' && !(measure.type === 'calculated' && dependency === member)) {
+          !canMergeExtrema(measure, engine) && !(measure.type === 'calculated' && dependency === member)) {
         unsafeSubtotals.add(member)
       }
       const parentJoin = parentJoins.get(owner)
@@ -622,6 +633,10 @@ export function resolveAggregateFallback(
         // for another member. Only a projected subtotal uses the shared rollup.
         const projected = !executesKeys && subtotal?.measures.includes(dependency) ? subtotal : undefined
         const countsKey = projected && distinctSubtotalKey(measure, projected)
+        if (projected && !oneParent) {
+          countsDistinctKeys ||= Boolean(countsKey)
+          repeatsValues ||= multiplicitySensitiveMeasures.has(measure.type)
+        }
         const safeHaving = (projected && (oneParent || countsKey)) ||
           (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
           (measure.type === 'countDistinct' && !subtotal?.measures.includes(dependency))
@@ -641,6 +656,9 @@ export function resolveAggregateFallback(
         readsRelated = true
       }
     }
+    // Even a single-owner formula cannot pair repeated values with a
+    // distinct denominator when no common record reduction was possible.
+    if (countsDistinctKeys && repeatsValues) inconsistentInputs.add(member)
     if (readsMultipliedPrimary) multiplied.push(member)
     if (readsRelated) related.push(member)
   }
@@ -658,7 +676,7 @@ export function resolveAggregateFallback(
     join.relationship === 'belongsTo' && !fixedParents.has(join.target.name) && join.joinDef.on.some(key =>
       key.as || (engine === 'sqlite' && sqliteKeyCanMatchSeveralRows(key.source, key.target, true))))
   // Mixed owners require both fixed parent subtotals and non-repeating additive inputs.
-  const members = new Set(mixedOwners ? unsafeSubtotals : [])
+  const members = mixedOwners ? unsafeSubtotals : inconsistentInputs
   if (changesJoinMatches || (!members.size && (legacyKeyMergesRecords || legacyJoinRepeatsRecords))) {
     for (const member of requestedMembers) members.add(member)
   }
