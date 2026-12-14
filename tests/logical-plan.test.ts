@@ -308,7 +308,7 @@ describe(`Logical Plan Pipeline (${dbType})`, () => {
       expect(limitApplied).toBe(true)
     })
 
-    it('replans legacy keys when an optimiser substitutes a distinct measure', async () => {
+    it.each([false, true])('replans legacy keys when replacing a measure (copied source: %s)', async copy => {
       const query = {
         measures: ['Productivity.recordCount', 'Employees.totalSalary'],
         dimensions: ['Productivity.happinessLevel']
@@ -320,7 +320,7 @@ describe(`Logical Plan Pipeline (${dbType})`, () => {
             throw new Error('Expected legacy keys')
           }
           const [count, salary] = node.measures
-          return { ...node, measures: [count, { ...salary, name: 'Employees.count', localName: 'count' }] }
+          return { ...node, source: copy ? { ...node.source } : node.source, measures: [count, { ...salary, name: 'Employees.count', localName: 'count' }] }
         }
       }
       const expected = await new QueryExecutor(dbExecutor).execute(cubes, {
@@ -330,6 +330,26 @@ describe(`Logical Plan Pipeline (${dbType})`, () => {
       expect(expected.data.length).toBeGreaterThan(1)
       expect(actual.data).toHaveLength(expected.data.length)
       expect(actual.data).toEqual(expect.arrayContaining(expected.data))
+    })
+
+    it('removes a dropped measure from a copied keys source', async () => {
+      const optimiser: PlanOptimiser = {
+        name: 'only-salary',
+        optimise(node) {
+          if (node.type !== 'query' || node.source.type !== 'keysDeduplication') throw new Error('Expected keys')
+          return { ...node, source: { ...node.source }, measures: node.measures.slice(1) }
+        }
+      }
+      const executor = new QueryExecutor(dbExecutor, undefined, undefined, optimiser)
+      const query = {
+        measures: ['Productivity.recordCount', 'Employees.totalSalary'],
+        dimensions: ['Productivity.happinessLevel']
+      }
+      const { sql } = await executor.generateMultiCubeSQL(cubes, query, securityContext)
+      expect(sql).not.toContain('Productivity.recordCount')
+      const { data } = await executor.execute(cubes, query, securityContext)
+      expect(data.length).toBeGreaterThan(1)
+      expect(Object.keys(data[0]).sort()).toEqual(['Employees.totalSalary', 'Productivity.happinessLevel'])
     })
 
     it('rechecks the aggregate grain when an optimiser changes only the join', () => {

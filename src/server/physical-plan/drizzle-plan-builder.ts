@@ -33,6 +33,7 @@ import {
   getCubesFromPlan
 } from './processors/index.js'
 import { materializeCTEKeys } from './processors/cte-processor.js'
+import { isCountStar } from '../count-measure.js'
 import { buildRecordKeyQuery } from './processors/record-key-processor.js'
 import { buildMixedOwnerQuery } from './processors/mixed-owner-processor.js'
 import { buildGroupedCountQuery, buildSubtotalQuery } from './processors/grouped-count-processor.js'
@@ -280,7 +281,9 @@ export class DrizzlePlanBuilder {
 
     if (source.joinBack && source.joinOn.every(key => !key.alias)) {
       return {
-        multipliedCubeName: deduplicationRowSource(source).primaryCube.name,
+        // A hidden physical key belongs to the sole measured cube, which
+        // can be a lookup from the primary FROM relation.
+        multipliedCubeName: source.schema.measures[0].cube.name,
         primaryKeyDimensions: [],
         primaryKeyColumns: source.joinOn.map(key => key.column),
         joinBack: true
@@ -356,6 +359,19 @@ export class DrizzlePlanBuilder {
       return buildSubtotalQuery(queryPlan.primaryCube, subtotal, query, context, groups, cteState, selectFiltered, this.queryBuilder)
     }
 
+    // The join back preserves groups without a match. Count matched records
+    // in selections, formulas and HAVING using the same non-null column.
+    const keys = queryPlan.keysDeduplication
+    if (keys?.joinBack) {
+      const owner = allCubes.get(keys.multipliedCubeName)!
+      const key = keys.primaryKeyColumns?.[0] ?? owner.dimensions[keys.primaryKeyDimensions[0]].sql
+      const counts = Object.entries(owner.measures).filter(([, measure]) => isCountStar(measure))
+      if (counts.length) {
+        const measures = { ...owner.measures }
+        for (const [name, measure] of counts) measures[name] = { ...measure, sql: key }
+        allCubes.set(owner.name, { ...owner, measures })
+      }
+    }
     const modifiedSelections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)
     const recordQuery = buildRecordKeyQuery(queryPlan, query, context, allCubes, modifiedSelections, selectFiltered, this.queryBuilder)
     if (recordQuery) return recordQuery

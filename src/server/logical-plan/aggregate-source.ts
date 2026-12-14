@@ -23,7 +23,7 @@ type AggregateSourceResult =
 export function buildOwnerAggregateSource(
   source: SimpleSource, input: OwnerAggregateInput, legacyKeys: boolean, hasExistenceJoins: boolean
 ): AggregateSourceResult | undefined {
-  if (!legacyKeys) {
+  if (!legacyKeys || input.preAggregations.some(cte => cte.cteReason === 'hasMany')) {
     const relatedAggregates = planRelatedAggregates(input)
     if (relatedAggregates) {
       return { source: { ...source, ctes: [], relatedAggregates }, strategy: 'keysDeduplication', preAggregationCTEs: [] }

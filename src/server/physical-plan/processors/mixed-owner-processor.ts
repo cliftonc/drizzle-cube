@@ -78,7 +78,10 @@ export function buildMixedOwnerQuery(
       // comparisons, so carry the column directly through both reductions.
       const preserveComparison = is(value, SQLiteColumn) && ['countDistinct', 'min', 'max'].includes(measure.type)
       if (preserveComparison) groupBy.push(column)
-      keyFields[alias] = (preserveComparison ? sql`${column}` : max(column)).as(alias)
+      // COUNT needs only presence. Some column types (e.g. UUID) have no MAX.
+      const argumentValue = measure.type === 'count' && value.dataType === 'string'
+        ? sql`case when ${column} is not null then 1 end` : column
+      keyFields[alias] = (preserveComparison ? sql`${column}` : max(argumentValue)).as(alias)
       const argument = rank && !preserveComparison
         ? sql`case when ${matchedColumn(`${role}_position`)} = 1 then ${projected} end`
         : projected

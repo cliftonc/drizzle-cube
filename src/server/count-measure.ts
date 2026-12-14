@@ -17,3 +17,10 @@ export function getCountColumn(measure: Pick<Measure, 'type' | 'sql' | 'filters'
 export function isCountMeasure(measure: Pick<Measure, 'type' | 'sql' | 'filters'>): boolean {
   return measure.type === 'count' || measure.type === 'countDistinct' || getCountColumn(measure) !== undefined
 }
+
+/** The unfiltered star counts records, including those with nullable values. */
+export function isCountStar(measure: Pick<Measure, 'type' | 'sql' | 'filters'>): boolean {
+  if (measure.type !== 'count' || measure.filters?.length || !is(measure.sql, SQL)) return false
+  const [star] = measure.sql.queryChunks
+  return measure.sql.queryChunks.length === 1 && is(star, StringChunk) && star.value.join('').trim() === '*'
+}

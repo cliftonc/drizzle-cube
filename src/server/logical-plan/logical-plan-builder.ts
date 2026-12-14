@@ -117,7 +117,11 @@ export class LogicalPlanBuilder {
     const source = optimised.source
     const carriesRecordGrain = (source.type === 'keysDeduplication' && source.joinBack) ||
       (source.type === 'simpleSource' && source.relatedAggregates)
-    if (source !== original.source && !carriesRecordGrain) return
+    // A shallow copy still carries the previous measure classification.
+    // Leave replacements of the underlying row sources to the optimiser.
+    const copiedKeys = source.type === 'keysDeduplication' && original.source.type === 'keysDeduplication' &&
+      source.keysSource === original.source.keysSource && source.measureSource === original.source.measureSource
+    if (source !== original.source && !carriesRecordGrain && !copiedKeys) return
     const rows = source.type === 'keysDeduplication' ? deduplicationRowSource(source) : source
     if (rows.type !== 'simpleSource' || (!rows.joins.length && !carriesRecordGrain)) return
     const primary = rows.primaryCube.cube

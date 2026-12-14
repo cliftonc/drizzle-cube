@@ -2,6 +2,7 @@ import type { OwnerAggregateInput } from './aggregate-source.js'
 import { Column, Param, SQL, StringChunk, Table, getTableName, is } from 'drizzle-orm'
 import { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { projectedColumnDimension, resolveCubeBase, resolveSqlExpression, sameColumn, sameTable } from '../cube-utils.js'
+import { isCountStar } from '../count-measure.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measureDependencies } from '../measure-classification.js'
 import { bindsValue, filterReadsOnly } from '../predicate-inspection.js'
@@ -44,7 +45,7 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
     if (!measure || !supportedMeasures.has(measure.type) || measure.filters?.length || measure.rollingWindow) return
     const value = measure.sql
     if (!is(value, Column) || value.table !== table) return
-    if (!integral(value) && !/^(?:real|double(?: precision)?|float(?:4|8)?|numeric|decimal)(?:\(|$)/i.test(value.getSQLType())) return
+    if (!(measure.type === 'count' && value.dataType === 'string') && !integral(value) && !/^(?:real|double(?: precision)?|float(?:4|8)?|numeric|decimal)(?:\(|$)/i.test(value.getSQLType())) return
     measures.push({ member, measure, value })
   }
   return { keys: declaredKeys, measures }
@@ -81,8 +82,8 @@ function relatedMembers(members: string[], having: string[]) {
 /** A propagated predicate is already applied by the original join only
  * when it follows that same edge from the same parent.
  */
-function canReadJoinedRows(cte: PreAggregationCTEInfo, link: JoinRef, childFilter: boolean) {
-  const child = childFilter && cte.cube.name === link.target.name
+function canReadJoinedRows(cte: PreAggregationCTEInfo, link: JoinRef) {
+  const child = link.relationship === 'hasMany' && cte.cube.name === link.target.name
   if (cte.cteReason !== (child ? 'hasMany' : 'fanOutPrevention') || cte.intermediateJoins?.length) return false
   const edges = link.joinDef.on
   return !cte.propagatingFilters?.some(filter =>
@@ -95,21 +96,20 @@ function relatedLink(
   membersByOwner: Map<string, string[]>,
   having: string[]
 ) {
-  // A LEFT JOIN to a filtered subtotal cannot distinguish an absent child
-  // from a child removed by WHERE. For child HAVING keep the filtered join,
-  // including the parent key even where all child columns are NULL.
+  // A filtered child subtotal cannot distinguish missing children from
+  // children removed by WHERE. Averages and distinct values also need the
+  // individual records, whether or not a HAVING clause uses them.
   const link = joins.find(join => join.sourceCubeName && membersByOwner.has(join.sourceCubeName) &&
-    membersByOwner.has(join.target.name) && (having.length
-      ? join.relationship === 'hasMany' && having.some(member => member.startsWith(join.target.name + '.'))
-      : join.joinType === 'inner' && join.joinDef.relationship === 'belongsTo'))
+    membersByOwner.has(join.target.name) && (join.relationship === 'hasMany'
+      ? isParentChildPath(joins, join, primaryCube.name)
+      : !having.length && join.joinType === 'inner' && join.joinDef.relationship === 'belongsTo'))
   if (!link?.sourceCubeName) return
-  if (having.length && !isParentChildPath(joins, link, primaryCube.name)) return
   const edges = link.joinDef.on
   if (!edges.length || edges.some(edge => edge.as || !(integral(edge.source) && integral(edge.target) ||
     edge.source.dataType === 'string' && edge.target.dataType === 'string'))) return
 
   if (preAggregations.some(cte => !membersByOwner.has(cte.cube.name) ||
-      !canReadJoinedRows(cte, link, having.length > 0) ||
+      !canReadJoinedRows(cte, link) ||
       !joins.some(join => join.target.name === cte.cube.name && (join === link || join.joinType === 'inner') &&
         directEqualityJoin(join)))) return
   return link
@@ -141,6 +141,14 @@ export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggreg
   const first = owner(firstMembers, cubes.get(firstName), tables.get(firstName), engine)
   const second = owner(secondMembers, cubes.get(secondName), tables.get(secondName), engine)
   if (!first || !second) return
+  // Keep the ordinary additive child CTE when it has one subtotal per
+  // parent and no child predicate can remove a parent from the group.
+  if (link.relationship === 'hasMany' && joins.length === 1 && !having.length &&
+      edges.every(edge => integral(edge.source) && integral(edge.target)) &&
+      !flattenFilters(query.filters ?? []).some(({ member }) => member.startsWith(link.target.name + '.')) &&
+      !query.timeDimensions?.some(time => time.dimension.startsWith(link.target.name + '.') && time.dateRange) &&
+      (firstName === link.target.name ? first : second).measures.every(({ measure }) =>
+        measure.type === 'sum' || measure.type === 'count')) return
   const coversKey = (keys: readonly Column[], columns: readonly (Column | undefined)[]) =>
     keys.length === columns.length && keys.every(key => columns.includes(key))
   const declaredFromParent = link.joinDef.relationship === 'hasMany'
@@ -148,7 +156,7 @@ export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggreg
   const [child, parent] = coversKey(first.keys, targetColumns) ? [second, first] : [first, second]
   if (!coversKey(parent.keys, targetColumns) || edges.some(edge =>
     (declaredFromParent ? edge.target : edge.source).table !== child.keys[0].table)) return
-  if (having.length) {
+  if (link.relationship === 'hasMany') {
     if (parent.keys[0].table !== tables.get(link.sourceCubeName)) return
   } else if (preAggregations.some(cte => {
     const { keys } = cte.cube.name === firstName ? first : second
@@ -560,9 +568,7 @@ function planSubtotalRollup(
     // Arbitrary SQL can include DISTINCT. Its per-key results are not additive.
     if (is(measure.sql, Column)) return measuredOnce(measure.sql)
     if (fixed && !rows.joins?.length && is(measure.sql, SQL)) return true
-    if (!keepsBase || measure.type !== 'count' || measure.filters?.length || !is(measure.sql, SQL)) return false
-    const [star] = measure.sql.queryChunks
-    return measure.sql.queryChunks.length === 1 && is(star, StringChunk) && star.value.join('').trim() === '*'
+    return keepsBase && isCountStar(measure)
   })
   if (!supported) return
   if (fixed) return 'fixed'
@@ -787,16 +793,20 @@ export function resolveAggregateFallback(
   )
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
-  const filteredChildren = source.ctes.filter(cte =>
-    cte.cteReason === 'hasMany' && cte.measures.some(member => filteredMembers.has(member)))
-  for (const child of filteredChildren) {
+  const contributingChildren = executesKeys ? [] : source.ctes.filter(cte => cte.cteReason === 'hasMany' &&
+    (cte.measures.some(member => filteredMembers.has(member)) ||
+      (source.joins.length === 1 && selectedOwners.has(primary) && selectedOwners.has(cte.cube.name) &&
+        cte.measures.some(member => requestedMembers.has(member)))))
+  for (const child of contributingChildren) {
     if (filtersOptionalChild(plan, source, child.cube.name, filteredMembers)) {
-      for (const member of child.measures) if (filteredMembers.has(member)) unsafeSubtotals.add(member)
+      for (const member of child.measures) if (requestedMembers.has(member)) unsafeSubtotals.add(member)
     }
   }
-  const combinedChildren = filteredChildren.filter(cte =>
+  const combinedChildren = contributingChildren.filter(cte =>
     !(cte === repeated && rollup === 'fixed') && !(fixedChild && cte.joinKeys.every(key => key.sourceCubeName === fixedChild.role)))
   const inconsistentInputs = new Set<string>()
+  let hasDistinctKey = false
+  let hasRepeatedMeasure = false
   const multiplied: string[] = []
   const related: string[] = []
   for (const member of requestedMembers) {
@@ -805,14 +815,13 @@ export function resolveAggregateFallback(
     if (!requested) continue
     let readsMultipliedPrimary = false
     let readsRelated = false
-    let countsDistinctKeys = false
-    let repeatsValues = false
     for (const dependency of measureDependencies(cubes, [member])) {
       const [owner, measureName] = dependency.split('.')
       const measure = cubes.get(owner)?.measures[measureName]
       if (!measure) continue
       owners.add(owner)
-      if (filteredMembers.has(member) && combinedChildren.some(cte => cte.measures.includes(dependency)) && !canCombineChildFilter(measure, engine)) {
+      if ((filteredMembers.has(member) || (!rollup && (measure.type === 'avg' || measure.type === 'countDistinct'))) &&
+          combinedChildren.some(cte => cte.measures.includes(dependency)) && !canCombineChildFilter(measure, engine)) {
         unsafeSubtotals.add(member)
       }
       // Only extrema tolerate repeated subtotals. Check a selected formula
@@ -830,8 +839,8 @@ export function resolveAggregateFallback(
         const projected = !executesKeys && subtotal?.measures.includes(dependency) ? subtotal : undefined
         const countsKey = projected && distinctSubtotalKey(measure, projected)
         if (projected && !oneParent) {
-          countsDistinctKeys ||= Boolean(countsKey)
-          repeatsValues ||= multiplicitySensitiveMeasures.has(measure.type)
+          hasDistinctKey ||= Boolean(countsKey)
+          hasRepeatedMeasure ||= multiplicitySensitiveMeasures.has(measure.type)
         }
         const safeHaving = (projected && (oneParent || countsKey)) ||
           (measure.type === 'avg' && oneParent && is(measure.sql, Column) && !measure.filters?.length) ||
@@ -852,9 +861,6 @@ export function resolveAggregateFallback(
         readsRelated = true
       }
     }
-    // Even a single-owner formula cannot pair repeated values with a
-    // distinct denominator when no common record reduction was possible.
-    if (countsDistinctKeys && repeatsValues) inconsistentInputs.add(member)
     // A direct parent subtotal would be displayed as MAX but filtered by
     // SUM. Calculated members share their expression in SELECT and HAVING.
     if (requested.type !== 'calculated' && filteredMembers.has(member) &&
@@ -872,7 +878,10 @@ export function resolveAggregateFallback(
   // A complete parent group still cannot repair an already inflated regular
   // sum. Neither plain dimensions nor a scalar query imply join uniqueness.
   const unsafeRegularRows = executesKeys && mixedOwners && !canCombineByKey
-  const members = mixedOwners || (repeated && !groupedCount) ? unsafeSubtotals : inconsistentInputs
+  // Key counts and repeated values must agree across the whole selection,
+  // including when they are dependencies of a single calculated measure.
+  const checkSubtotals = mixedOwners || (hasDistinctKey && hasRepeatedMeasure) || (repeated && !groupedCount)
+  const members = checkSubtotals ? unsafeSubtotals : inconsistentInputs
   if (changesJoinMatches || (!members.size && (legacyKeyMergesRecords || unsafeRegularRows))) {
     for (const member of requestedMembers) members.add(member)
   }
@@ -915,7 +924,7 @@ function keysCombineOwnerMeasures(
     const measure = cube.cube.measures[localName]
     if (!measure || measure.rollingWindow) return false
     if (measure.type === 'avg') {
-      return cube.name === parent.target.name && Boolean(recordAverageArgument(measure, from))
+      return cube.name === parent.target.name && !measure.filters?.length && Boolean(recordAverageArgument(measure, from))
     }
     return measure.type === 'sum' || measure.type === 'count' || measure.type === 'min' || measure.type === 'max'
   })
@@ -923,7 +932,7 @@ function keysCombineOwnerMeasures(
 
 export function recordAverageArgument(measure: Measure, table: Table): Column | undefined {
   const value = measure.sql
-  if (measure.type === 'avg' && !measure.filters?.length && is(value, Column) && value.table === table &&
+  if (measure.type === 'avg' && is(value, Column) && value.table === table &&
     (integral(value) || /^(?:real|double(?: precision)?|float(?:4|8)?|numeric|decimal)(?:\(|$)/i.test(value.getSQLType()))) {
     return value
   }

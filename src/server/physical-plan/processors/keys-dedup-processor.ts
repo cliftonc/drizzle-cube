@@ -2,11 +2,9 @@ import {
   and,
   eq,
   is,
-  max,
   sql,
   SQL,
-  Table,
-  type Column
+  Table
 } from 'drizzle-orm'
 
 import type {
@@ -105,7 +103,6 @@ export function buildKeysDeduplicationQuery(
     multipliedCube,
     pkDimensions,
     selectionState.multipliedMeasures,
-    regularMeasureNames.length > 0,
     aggAlias
   )
   if (!aggregate) {
@@ -351,18 +348,17 @@ function buildAggCte(
   multipliedCube: Cube,
   pkDimensions: string[],
   multipliedMeasures: string[],
-  mixedOwners: boolean,
   aggAlias: string
 ): { aggCte: any; recordAverages: Set<string> } | null {
   const multipliedBase = resolveCubeBase(multipliedCube, context)
   const { from, joins } = multipliedBase
-  const recordAverages = new Map<string, Column>()
-  if (mixedOwners && is(from, Table) && !joins?.length && isRecordKey(from, pkDimensions.map(name => multipliedCube.dimensions[name]?.sql),
+  const recordAverages = new Set<string>()
+  if (is(from, Table) && !joins?.length && isRecordKey(from, pkDimensions.map(name => multipliedCube.dimensions[name]?.sql),
     deps.databaseAdapter.getEngineType())) {
     for (const member of multipliedMeasures) {
       const [, localName] = member.split('.')
       const value = recordAverageArgument(multipliedCube.measures[localName], from)
-      if (value) recordAverages.set(localName, value)
+      if (value) recordAverages.add(localName)
     }
   }
 
@@ -401,7 +397,7 @@ function buildAggCte(
     aggQuery = aggQuery.groupBy(...aggState.aggGroupBy)
   }
 
-  return { aggCte: context.db.$with(aggAlias).as(aggQuery), recordAverages: new Set(recordAverages.keys()) }
+  return { aggCte: context.db.$with(aggAlias).as(aggQuery), recordAverages }
 }
 
 /**
@@ -415,7 +411,7 @@ function buildAggSelections(
   multipliedCube: Cube,
   pkDimensions: string[],
   multipliedMeasures: string[],
-  recordAverages: ReadonlyMap<string, Column>
+  recordAverages: ReadonlySet<string>
 ): { aggSelections: Record<string, any>; aggGroupBy: SQL[] } | null {
   const aggSelections: Record<string, any> = {}
   const aggGroupBy: SQL[] = []
@@ -471,19 +467,17 @@ function buildAggSelections(
     const measure = multipliedCube.measures?.[localName]
     if (!measure?.sql) return null
 
-    const recordValue = recordAverages.get(localName)
-    if (recordValue) {
+    if (recordAverages.has(localName)) {
       // The key identifies one input row. Preserve its value and let native
       // AVG choose the accumulator and handle NULL in the outer query.
-      aggSelections[localName] = max(recordValue).as(localName)
+      aggSelections[localName] = deps.queryBuilder.buildMeasureExpression({ ...measure, type: 'max' }, context).as(localName)
       continue
     }
 
-    const baseExpr = resolveSqlExpression(measure.sql, context)
     const sumAlias = `__avg_sum__${localName}`
     const countAlias = `__avg_count__${localName}`
-    aggSelections[sumAlias] = sql`sum(${baseExpr})`.as(sumAlias)
-    aggSelections[countAlias] = sql`count(${baseExpr})`.as(countAlias)
+    aggSelections[sumAlias] = deps.queryBuilder.buildMeasureExpression({ ...measure, type: 'sum' }, context).as(sumAlias)
+    aggSelections[countAlias] = deps.queryBuilder.buildMeasureExpression({ ...measure, type: 'count' }, context).as(countAlias)
   }
 
   return { aggSelections, aggGroupBy }

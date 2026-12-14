@@ -4,6 +4,7 @@ import { resolveCubeBase } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measureDependencies } from '../measure-classification.js'
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
+import { isCountStar } from '../count-measure.js'
 import { filterReadsOnly } from '../predicate-inspection.js'
 import type { Cube, Measure, QueryContext } from '../types/index.js'
 import type { ValidationDiagnostic } from '../validation-diagnostic.js'
@@ -50,7 +51,10 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
 
   // A multiplying join can start at the measured table even when the
   // cube exposes no key dimension. Its physical identity is still available.
-  const keys = recordKeys(owner, ownerTable, engine, !preAggregation)
+  const [edge] = ownerJoin?.joinDef.on ?? []
+  const directOwner = joins.length === 1 && ownerJoin && !ownerJoin.junctionTable && !comparesOwner &&
+    ownerJoin.joinDef.on.length === 1 && getDeclaredPrimaryKey(ownerTable).some(key => key === edge.source || key === edge.target)
+  const keys = recordKeys(owner, ownerTable, engine, !preAggregation || directOwner)
   if (!keys || (keys !== 'invalidComposite' && keys.length === 1 &&
     isNumericKey(keys[0].column) && preferLegacyKeys)) return
   const filters = flattenFilters(query.filters ?? [])
@@ -111,8 +115,12 @@ export function planRecordDeduplication({ primaryCube, joins, preAggregations, c
       continue
     }
     if (!recordMeasureTypes.has(measure.type) || !measure.sql) return
-    // An unmatched LEFT JOIN has no owner record. A direct column stays NULL
-    // there, while count(*) or an expression returning a constant could count it.
+    // COUNT(*) will use a non-null owner key so a missing match counts zero.
+    if (isCountStar(measure)) {
+      hasRecordMeasure = true
+      needsOwnerRows = true
+      continue
+    }
     const value = typeof measure.sql === 'function' ? measure.sql(context) : measure.sql
     if (!is(value, Column) || value.table !== ownerTable) return
     if (measure.filters?.some(filter => !filterReadsOnly(filter(context), [ownerTable]))) return

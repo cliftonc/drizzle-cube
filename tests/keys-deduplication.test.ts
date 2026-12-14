@@ -185,7 +185,7 @@ describe(`Keys Deduplication (${dbType})`, () => {
   })
 
   // -----------------------------------------------------------------------
-  // C. AVG decomposition (weighted average, not average-of-averages)
+  // C. AVG over individual contributing records
   // -----------------------------------------------------------------------
   it('AVG: returns correct weighted average budget per team', async () => {
     const result = await semanticLayer.execute(
@@ -197,8 +197,7 @@ describe(`Keys Deduplication (${dbType})`, () => {
       testSecurityContexts.org1
     )
 
-    // AVG is decomposed into sum(col)/count(col) in the agg CTE, then
-    // recombined as sum(sums)/sum(counts) in the outer query.
+    // Each contributing department has one budget, however many employees match.
     const expected: Record<string, number> = {
       'Frontend Team': 375000,  // (500k + 250k) / 2
       'Backend Team': 375000,   // (500k + 250k) / 2
@@ -311,7 +310,7 @@ describe(`Keys Deduplication (${dbType})`, () => {
     expect(generatedSql).toContain('departments_pk_agg')
   })
 
-  it('AVG dry-run SQL contains decomposed sum/count columns', async () => {
+  it('AVG dry-run uses the native average for one budget per department', async () => {
     const query = {
       measures: ['Departments.avgBudget'],
       dimensions: ['Teams.name'],
@@ -323,8 +322,6 @@ describe(`Keys Deduplication (${dbType})`, () => {
       ? dryRun.sql.sql[0]
       : (dryRun.sql?.sql ?? '')
 
-    // The agg CTE should contain decomposed avg columns
-    expect(generatedSql).toContain('__avg_sum__avgBudget')
-    expect(generatedSql).toContain('__avg_count__avgBudget')
+    expect(generatedSql).toMatch(/avg\(\s*["`]?departments_pk_agg["`]?\.["`]?avgBudget/i)
   })
 })
