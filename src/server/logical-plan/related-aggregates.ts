@@ -50,37 +50,83 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
   return { keys: declaredKeys, measures }
 }
 
-/** Use original joins and row predicates when aggregates have two distinct record owners. */
-export function planRelatedAggregates({ primaryCube, joins, preAggregations, cubes, query, context, engine }: OwnerAggregateInput): RelatedAggregateOwners | undefined {
-  if (query.ungrouped || !query.measures?.length || !preAggregations.length ||
-      joins.some(join => join.joinType === 'right' || join.joinType === 'full' || join.junctionTable)) return
+/** The parent is either the primary cube or an inner lookup from it.
+ * Several primary rows may witness the same parent and child pair.
+ */
+function isParentChildPath(joins: JoinRef[], child: JoinRef, primary: string) {
+  if (joins.length === 1) return child.sourceCubeName === primary
+  const [lookup] = joins
+  return joins.length === 2 && lookup.sourceCubeName === primary && lookup.target.name === child.sourceCubeName &&
+    lookup.relationship === 'belongsTo' && lookup.joinType === 'inner' && directEqualityJoin(lookup)
+}
+
+function measureFilterMembers(filters: Filter[], cubes: Map<string, Cube>) {
+  return flattenFilters(filters).map(({ member }) => member).filter(member => {
+    const [cube, field] = member.split('.')
+    return cubes.get(cube)?.measures[field] !== undefined
+  })
+}
+
+function relatedMembers(members: string[], having: string[]) {
   const membersByOwner = new Map<string, string[]>()
-  for (const member of query.measures) {
+  for (const member of new Set([...members, ...having])) {
     const [name] = member.split('.')
     const members = membersByOwner.get(name) ?? []
     members.push(member)
     membersByOwner.set(name, members)
   }
-  if (membersByOwner.size !== 2) return
-  const [[firstName, firstMembers], [secondName, secondMembers]] = membersByOwner
-  const link = joins.find(join => join.joinType === 'inner' && join.sourceCubeName &&
-    membersByOwner.has(join.sourceCubeName) && membersByOwner.has(join.target.name))
-  if (!link || link.joinDef.relationship !== 'belongsTo') return
+  return membersByOwner
+}
+
+/** A propagated predicate is already applied by the original join only
+ * when it follows that same edge from the same parent.
+ */
+function canReadJoinedRows(cte: PreAggregationCTEInfo, link: JoinRef, childFilter: boolean) {
+  const child = childFilter && cte.cube.name === link.target.name
+  if (cte.cteReason !== (child ? 'hasMany' : 'fanOutPrevention') || cte.intermediateJoins?.length) return false
+  const edges = link.joinDef.on
+  return !cte.propagatingFilters?.some(filter =>
+    !child || filter.sourceCube.name !== link.sourceCubeName || filter.joinConditions.length !== edges.length ||
+    filter.joinConditions.some(key => !edges.some(edge => key.source === edge.source && key.target === edge.target)))
+}
+
+function relatedLink(
+  { joins, primaryCube, preAggregations }: OwnerAggregateInput,
+  membersByOwner: Map<string, string[]>,
+  having: string[]
+) {
+  // A LEFT JOIN to a filtered subtotal cannot distinguish an absent child
+  // from a child removed by WHERE. For child HAVING keep the filtered join,
+  // including the parent key even where all child columns are NULL.
+  const link = joins.find(join => join.sourceCubeName && membersByOwner.has(join.sourceCubeName) &&
+    membersByOwner.has(join.target.name) && (having.length
+      ? join.relationship === 'hasMany' && having.some(member => member.startsWith(join.target.name + '.'))
+      : join.joinType === 'inner' && join.joinDef.relationship === 'belongsTo'))
+  if (!link?.sourceCubeName) return
+  if (having.length && !isParentChildPath(joins, link, primaryCube.name)) return
   const edges = link.joinDef.on
   if (!edges.length || edges.some(edge => edge.as || !(integral(edge.source) && integral(edge.target) ||
     edge.source.dataType === 'string' && edge.target.dataType === 'string'))) return
 
-  // Replacing CTEs can change the matching rows if a CTE absorbs another
-  // relation or applies its own propagated filters, or if the join is optional.
-  if (preAggregations.some(cte => !membersByOwner.has(cte.cube.name) || cte.cteReason !== 'fanOutPrevention' ||
-      cte.intermediateJoins?.length || cte.propagatingFilters?.length ||
-      !joins.some(join => join.target.name === cte.cube.name && join.joinType === 'inner' &&
-        join.joinDef.on.every(key => !key.as)))) return
-  if (flattenFilters(query.filters ?? []).some(({ member }) => {
-    const [cube, field] = member.split('.')
-    return cubes.get(cube)?.measures[field] !== undefined
-  })) return
+  if (preAggregations.some(cte => !membersByOwner.has(cte.cube.name) ||
+      !canReadJoinedRows(cte, link, having.length > 0) ||
+      !joins.some(join => join.target.name === cte.cube.name && (join === link || join.joinType === 'inner') &&
+        directEqualityJoin(join)))) return
+  return link
+}
 
+/** Use original joins and row predicates when aggregates have two distinct record owners. */
+export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggregateOwners | undefined {
+  const { primaryCube, joins, preAggregations, cubes, query, context, engine } = input
+  if (query.ungrouped || !query.measures?.length || !preAggregations.length ||
+      joins.some(join => join.joinType === 'right' || join.joinType === 'full' || join.junctionTable)) return
+  const having = measureFilterMembers(query.filters ?? [], cubes)
+  const membersByOwner = relatedMembers(query.measures, having)
+  if (membersByOwner.size !== 2) return
+  const link = relatedLink(input, membersByOwner, having)
+  if (!link?.sourceCubeName) return
+  const edges = link.joinDef.on
+  const [[firstName, firstMembers], [secondName, secondMembers]] = membersByOwner
   const tables = new Map<string, Table>()
   const tableNames = new Set<string>()
   for (const cube of [primaryCube, ...joins.map(join => join.target.cube)]) {
@@ -97,10 +143,14 @@ export function planRelatedAggregates({ primaryCube, joins, preAggregations, cub
   if (!first || !second) return
   const coversKey = (keys: readonly Column[], columns: readonly (Column | undefined)[]) =>
     keys.length === columns.length && keys.every(key => columns.includes(key))
-  const targetColumns = edges.map(edge => edge.target)
+  const declaredFromParent = link.joinDef.relationship === 'hasMany'
+  const targetColumns = edges.map(edge => declaredFromParent ? edge.source : edge.target)
   const [child, parent] = coversKey(first.keys, targetColumns) ? [second, first] : [first, second]
-  if (!coversKey(parent.keys, targetColumns) || edges.some(edge => edge.source.table !== child.keys[0].table)) return
-  if (preAggregations.some(cte => {
+  if (!coversKey(parent.keys, targetColumns) || edges.some(edge =>
+    (declaredFromParent ? edge.target : edge.source).table !== child.keys[0].table)) return
+  if (having.length) {
+    if (parent.keys[0].table !== tables.get(link.sourceCubeName)) return
+  } else if (preAggregations.some(cte => {
     const { keys } = cte.cube.name === firstName ? first : second
     if (!coversKey(keys, cte.joinKeys.map(key => key.targetColumnObj))) return true
     // Reversing a SQLite text comparison can change which rows qualify.
@@ -653,6 +703,14 @@ function unprojectedGroups(plan: QueryNode, executesKeys: boolean, cteCubes: Set
     cteCubes.has(cube.name) && cube.cube.dimensions[localName]?.correlatesOn).map(({ name }) => name)
 }
 
+// WHERE inside an optional subtotal alone cannot exclude parents whose
+// children all failed the filter. Never silently admit them to HAVING.
+function filtersOptionalChild(plan: QueryNode, source: SimpleSource, name: string, measures: Set<string>) {
+  if (!source.joins.some(join => join.target.name === name && join.joinType === 'left')) return false
+  return flattenFilters(plan.filters).some(({ member }) => member.startsWith(name + '.') && !measures.has(member)) ||
+    plan.timeDimensions.some(time => time.cube.name === name && time.dateRange)
+}
+
 /** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
 export function resolveAggregateFallback(
   plan: QueryNode,
@@ -682,10 +740,7 @@ export function resolveAggregateFallback(
     .map(join => [join.target.name, join]))
   if (!parentJoins.size && !source.ctes.length && (!legacyKeys || !plannedSource.regularMeasures?.length)) return plan
 
-  const filteredMembers = new Set(flattenFilters(plan.filters).map(({ member }) => member).filter(member => {
-    const [cube, field] = member.split('.')
-    return cubes.get(cube)?.measures[field] !== undefined
-  }))
+  const filteredMembers = new Set(measureFilterMembers(plan.filters, cubes))
   // The keys CTE aggregates regular measures after the joins. A child can
   // contribute once there only when every join matches at most one parent.
   const keyedCube = legacyKeyOwner(plan, cubes)
@@ -732,8 +787,14 @@ export function resolveAggregateFallback(
   )
   const owners = new Set<string>()
   const unsafeSubtotals = new Set<string>()
-  const filterOnlyChildren = source.ctes.filter(cte =>
-    cte.cteReason === 'hasMany' && !selectedOwners.has(cte.cube.name) &&
+  const filteredChildren = source.ctes.filter(cte =>
+    cte.cteReason === 'hasMany' && cte.measures.some(member => filteredMembers.has(member)))
+  for (const child of filteredChildren) {
+    if (filtersOptionalChild(plan, source, child.cube.name, filteredMembers)) {
+      for (const member of child.measures) if (filteredMembers.has(member)) unsafeSubtotals.add(member)
+    }
+  }
+  const combinedChildren = filteredChildren.filter(cte =>
     !(cte === repeated && rollup === 'fixed') && !(fixedChild && cte.joinKeys.every(key => key.sourceCubeName === fixedChild.role)))
   const inconsistentInputs = new Set<string>()
   const multiplied: string[] = []
@@ -751,7 +812,7 @@ export function resolveAggregateFallback(
       const measure = cubes.get(owner)?.measures[measureName]
       if (!measure) continue
       owners.add(owner)
-      if (filterOnlyChildren.some(cte => cte.measures.includes(dependency)) && !canCombineChildFilter(measure, engine)) {
+      if (filteredMembers.has(member) && combinedChildren.some(cte => cte.measures.includes(dependency)) && !canCombineChildFilter(measure, engine)) {
         unsafeSubtotals.add(member)
       }
       // Only extrema tolerate repeated subtotals. Check a selected formula

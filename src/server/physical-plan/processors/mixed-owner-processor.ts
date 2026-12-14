@@ -1,8 +1,8 @@
-import { is, max, sql, type Column, type SQL } from 'drizzle-orm'
+import { and, is, max, sql, type Column, type SQL } from 'drizzle-orm'
 import { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { resolveSqlExpression } from '../../cube-utils.js'
 import { isRecordKey } from '../../logical-plan/table-primary-key.js'
-import type { QueryContext, RelatedAggregates, SemanticQuery } from '../../types/index.js'
+import type { Cube, PhysicalQueryPlan, QueryContext, RelatedAggregates, SemanticQuery } from '../../types/index.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
 import type { SelectionMap } from './shared.js'
 
@@ -16,7 +16,9 @@ export function buildMixedOwnerQuery(
   query: SemanticQuery,
   context: QueryContext,
   selectFiltered: (fields: SelectionMap) => ReturnType<QueryContext['db']['select']>,
-  builder: DrizzleSqlBuilder
+  builder: DrizzleSqlBuilder,
+  cubes: Map<string, Cube>,
+  plan: PhysicalQueryPlan
 ) {
   const keyFields: SelectionMap = {}
   const output: SelectionMap = {}
@@ -53,39 +55,49 @@ export function buildMixedOwnerQuery(
   const parentKeys = ownerKeys('parent', parent.keys)
   // A text comparison can match several exact keys. SQLite can also
   // store text in INTEGER columns outside an INTEGER PRIMARY KEY.
-  const groupByPair = needsBinaryIdentity(parent.keys) || parent.keys.some(key => key.dataType === 'string')
+  // Optional children share a NULL key. Keep each unmatched parent separate.
+  const optionalChild = plan.joinCubes.some(join => join.relationship === 'hasMany' && join.joinType === 'left')
+  const rankChild = needsBinaryIdentity(parent.keys) || parent.keys.some(key => key.dataType === 'string')
+  const groupByPair = optionalChild || rankChild
   const groupBy = [...groupKeys, ...childKeys]
   if (groupByPair) groupBy.push(...parentKeys)
   const parentPartition = sql.join([...groupKeys, ...(groupByPair ? parentKeys : parentKeys.map(key => max(key)))], sql`, `)
   const childOrder = sql.join(childKeys, sql`, `)
-  if (groupByPair) {
+  if (rankChild) {
     const childPartition = sql.join([...groupKeys, ...childKeys], sql`, `)
     keyFields.child_position = sql`row_number() over (partition by ${childPartition} order by ${sql.join(parentKeys, sql`, `)})`.as('child_position')
   }
-  const totals: SelectionMap = {}
-  for (const [index, { member, measure, value }] of child.measures.entries()) {
-    const alias = `child_value_${index}`
-    keyFields[alias] = max(input(alias, value)).as(alias)
-    const childValue = groupByPair
-      ? sql`case when ${matchedColumn('child_position')} = 1 then ${matchedColumn(alias)} end`
-      : matchedColumn(alias)
-    totals[member] = builder.buildMeasureExpression({ ...measure, sql: childValue }, context).as(member)
+  const totals = new Map<string, SQL>()
+  function projectMeasures(role: 'parent' | 'child', owner: RelatedAggregates['child'], rank: boolean) {
+    for (const [index, { member, measure, value }] of owner.measures.entries()) {
+      const alias = `${role}_value_${index}`
+      const column = input(alias, value)
+      const projected = matchedColumn(alias)
+      // A complete key determines this value. SQLite loses its declared
+      // collation through both MAX and CASE. Duplicates cannot affect these
+      // comparisons, so carry the column directly through both reductions.
+      const preserveComparison = is(value, SQLiteColumn) && ['countDistinct', 'min', 'max'].includes(measure.type)
+      if (preserveComparison) groupBy.push(column)
+      keyFields[alias] = (preserveComparison ? sql`${column}` : max(column)).as(alias)
+      const argument = rank && !preserveComparison
+        ? sql`case when ${matchedColumn(`${role}_position`)} = 1 then ${projected} end`
+        : projected
+      totals.set(member, builder.buildMeasureExpression({ ...measure, sql: argument }, context))
+    }
   }
-  for (const [index, { member, measure, value }] of parent.measures.entries()) {
-    const alias = `parent_value_${index}`
-    keyFields[alias] = max(input(alias, value)).as(alias)
-    const parentValue = sql`case when ${matchedColumn('parent_position')} = 1 then ${matchedColumn(alias)} end`
-    totals[member] = builder.buildMeasureExpression({ ...measure, sql: parentValue }, context).as(member)
-  }
+  projectMeasures('child', child, rankChild)
+  projectMeasures('parent', parent, true)
   keyFields.parent_position = sql`row_number() over (partition by ${parentPartition} order by ${childOrder})`.as('parent_position')
   const rows = projectInputs
     ? context.db.select(keyFields).from(selectFiltered(inputs).as('aggregate_inputs'))
     : selectFiltered(keyFields)
   const records = rows.groupBy(...groupBy).as('matched_records')
 
-  for (const member of query.measures ?? []) output[member] = totals[member]
+  for (const member of query.measures ?? []) output[member] = totals.get(member)!.as(member)
   let result = context.db.select(output).from(records)
   if (groups.length) result = result.groupBy(...groups.map((_, index) => matchedColumn(`group_${index}`)))
+  const having = builder.buildHavingConditions(cubes, query, context, plan, totals)
+  if (having.length) result = result.having(and(...having))
   const order = builder.buildOrderBy(query, Object.keys(output))
   if (order.length) result = result.orderBy(...order)
   return builder.applyLimitAndOffset(result, query)

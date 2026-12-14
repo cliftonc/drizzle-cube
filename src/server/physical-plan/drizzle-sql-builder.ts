@@ -360,7 +360,8 @@ export class DrizzleSqlBuilder {
     cubes: Map<string, Cube> | Cube, 
     query: SemanticQuery, 
     context: QueryContext,
-    queryPlan?: PhysicalQueryPlan
+    queryPlan?: PhysicalQueryPlan,
+    aggregates?: ReadonlyMap<string, SQL>
   ): SQL[] {
     const conditions: SQL[] = []
     
@@ -370,7 +371,7 @@ export class DrizzleSqlBuilder {
     // Process regular filters (measures only for HAVING clause)
     if (query.filters && query.filters.length > 0) {
       for (const filter of query.filters) {
-        const condition = this.processFilter(filter, cubeMap, context, 'having', queryPlan)
+        const condition = this.processFilter(filter, cubeMap, context, 'having', queryPlan, aggregates)
         if (condition) {
           conditions.push(condition)
         }
@@ -389,7 +390,8 @@ export class DrizzleSqlBuilder {
     cubes: Map<string, Cube>,
     context: QueryContext,
     filterType: 'where' | 'having',
-    queryPlan?: PhysicalQueryPlan
+    queryPlan?: PhysicalQueryPlan,
+    aggregates?: ReadonlyMap<string, SQL>
   ): SQL | null {
     // Handle logical filters (AND/OR)
     // NOTE: We do NOT cache logical filters because they can contain mixed cube references.
@@ -400,7 +402,7 @@ export class DrizzleSqlBuilder {
 
       if (logicalFilter.and) {
         const conditions = logicalFilter.and
-          .map(f => this.processFilter(f, cubes, context, filterType, queryPlan))
+          .map(f => this.processFilter(f, cubes, context, filterType, queryPlan, aggregates))
           .filter((condition): condition is SQL => condition !== null)
         return conditions.length > 0 ? and(...conditions) as SQL : null
       }
@@ -413,7 +415,7 @@ export class DrizzleSqlBuilder {
           return this.buildFilterWithSemiJoins(logicalFilter, cubes, context, queryPlan)
         }
         const conditions = logicalFilter.or
-          .map(f => this.processFilter(f, cubes, context, filterType, queryPlan))
+          .map(f => this.processFilter(f, cubes, context, filterType, queryPlan, aggregates))
           .filter((condition): condition is SQL => condition !== null)
         return conditions.length > 0 ? or(...conditions) as SQL : null
       }
@@ -444,7 +446,8 @@ export class DrizzleSqlBuilder {
       // HAVING clause: use aggregated measure expression.
       // HAVING filters are NOT cached because they use aggregated expressions
       // which may differ depending on the query context (CTE vs main query).
-      const measureExpr = this.buildHavingMeasureExpression(cubeName, fieldKey, measure, context, queryPlan)
+      const measureExpr = aggregates?.get(filterCondition.member) ??
+        this.buildHavingMeasureExpression(cubeName, fieldKey, measure, context, queryPlan)
       return this.buildFilterCondition(
         measureExpr,
         filterCondition.operator,

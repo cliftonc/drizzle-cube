@@ -388,7 +388,8 @@ it.each(['TEXT', 'INTEGER'])('uses both parts of each related owner key in each 
 
 async function withWorkEntries(
   lookup: 'id' | 'team',
-  check: (layer: SemanticLayerCompiler, db: Database.Database, scope: { team: number; employee: number }) => Promise<void>
+  check: (layer: SemanticLayerCompiler, db: Database.Database, scope: { team: number; employee: number }) => Promise<void>,
+  declareEntryKey = true
 ) {
   const work = sqliteTable('work', { id: integer().primaryKey(), employee: integer(), team: integer(), lines: integer() })
   const people = sqliteTable('people', { id: integer().primaryKey(), team: integer(), salary: integer() })
@@ -397,8 +398,8 @@ async function withWorkEntries(
   try {
     db.exec(`
       CREATE TABLE work (id INTEGER PRIMARY KEY, employee INTEGER, team INTEGER, lines INTEGER);
-      CREATE TABLE people (id INTEGER PRIMARY KEY, team INTEGER, salary INTEGER);
-      CREATE TABLE entries (id INTEGER PRIMARY KEY, employee INTEGER, hours INTEGER);
+      CREATE TABLE people (id INTEGER PRIMARY KEY, team INTEGER, salary INTEGER COLLATE NOCASE);
+      CREATE TABLE entries (id INTEGER PRIMARY KEY, employee INTEGER, hours INTEGER COLLATE NOCASE);
       INSERT INTO work VALUES (1,1,10,50),(2,1,10,60);
       INSERT INTO people VALUES (1,10,100),(2,10,200);
       INSERT INTO entries VALUES (1,1,10),(2,1,20),(3,1,30);
@@ -423,6 +424,7 @@ async function withWorkEntries(
       measures: {
         salary: { name: 'salary', type: 'sum', sql: people.salary },
         headcount: { name: 'headcount', type: 'countDistinct', sql: people.id },
+        lowest: { name: 'lowest', type: 'min', sql: people.salary },
         highest: { name: 'highest', type: 'max', sql: people.salary }
       },
       joins: { entries: { targetCube: 'TimeEntries', relationship: 'hasMany',
@@ -430,10 +432,11 @@ async function withWorkEntries(
     }))
     layer.registerCube(defineCube('TimeEntries', {
       sql: ctx => ({ from: entries, where: lte(entries.employee, Number(ctx.securityContext.employee)) }),
-      dimensions: { id: { name: 'id', type: 'number', sql: entries.id, primaryKey: true } },
+      dimensions: { id: { name: 'id', type: 'number', sql: entries.id, primaryKey: declareEntryKey } },
       measures: {
         hours: { name: 'hours', type: 'sum', sql: entries.hours },
         avgHours: { name: 'avgHours', type: 'avg', sql: entries.hours },
+        uniqueHours: { name: 'uniqueHours', type: 'countDistinct', sql: entries.hours },
         lastId: { name: 'lastId', type: 'max', sql: entries.id }
       }
     }))
@@ -505,4 +508,123 @@ it.each([false, true])('keeps salary and the hours cutoff when hours are shown o
       await expect.soft(byHours(50)).resolves.toEqual([{ ...group, ...totals }])
       await expect.soft(byHours(60)).resolves.toEqual([])
     }
+  }))
+
+it.each([false, true])('restricts salary to employees with matching entries before HAVING (hours shown: %s)', shown =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    db.exec('INSERT INTO entries VALUES (4,2,60)')
+    const measures = shown ? ['Employees.salary', 'TimeEntries.hours'] : ['Employees.salary']
+    const result = await layer.execute({
+      measures,
+      filters: [
+        { member: 'TimeEntries.id', operator: 'equals', values: [1] },
+        { member: 'TimeEntries.hours', operator: 'gt', values: [0] }
+      ]
+    }, { ...scope, employee: 2 })
+    expect(result.data).toEqual([{ 'Employees.salary': 100, ...(shown && { 'TimeEntries.hours': 10 }) }])
+  }))
+
+it('uses the same eligible parents for nested HAVING and the returned salary', () =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    db.exec('INSERT INTO entries VALUES (4,2,60)')
+    const query = (limit: number) => layer.execute({
+      measures: ['Employees.salary'],
+      filters: [
+        { member: 'TimeEntries.id', operator: 'equals', values: [1] },
+        { and: [
+          { member: 'TimeEntries.hours', operator: 'gt', values: [0] },
+          { member: 'Employees.salary', operator: 'lt', values: [limit] }
+        ] }
+      ]
+    }, { ...scope, employee: 2 })
+    expect((await query(101)).data).toEqual([{ 'Employees.salary': 100 }])
+    expect((await query(100)).data).toEqual([])
+  }))
+
+it('keeps SQLite comparison rules for distinct inputs and extrema across both owners', () =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    // SQLite permits text in an INTEGER column. The declared NOCASE comparison still applies.
+    db.exec(`
+      UPDATE entries SET hours = CASE id WHEN 1 THEN 'a' ELSE 'A' END;
+      UPDATE people SET salary = CASE id WHEN 1 THEN 'a' ELSE 'B' END;
+    `)
+    const measures = ['Employees.lowest', 'Employees.highest']
+    const distinct = 'TimeEntries.uniqueHours'
+    const filters = [{ member: distinct, operator: 'gt' as const, values: [0] }]
+    const visible = await layer.execute({ measures: [...measures, distinct], filters }, scope)
+    expect.soft(visible.data).toEqual([{ 'Employees.lowest': 'a', 'Employees.highest': 'B', [distinct]: 1 }])
+    const hidden = await layer.execute({
+      measures, dimensions: ['Employees.id'], filters: [{ ...filters[0], values: [1] }]
+    }, scope)
+    expect(hidden.data).toEqual([])
+  }))
+
+it('keeps the empty average at zero when several work rows reach the same employee', () =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    db.exec('DELETE FROM entries')
+    for (const shown of [false, true]) {
+      const result = await layer.execute({
+        measures: shown ? ['Employees.salary', 'TimeEntries.avgHours'] : ['Employees.salary'],
+        dimensions: ['Productivity.employee'],
+        filters: [{ member: 'TimeEntries.avgHours', operator: 'equals', values: [0] }]
+      }, scope)
+      expect.soft(result.data).toEqual([{
+        'Productivity.employee': 1, 'Employees.salary': 100, ...(shown && { 'TimeEntries.avgHours': 0 })
+      }])
+    }
+  }))
+
+it('uses a fixed subtotal without a declared entry key but refuses an ambiguous filtered join', () =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    const measures = ['Employees.salary', 'TimeEntries.avgHours']
+    const filters = [{ member: 'TimeEntries.avgHours', operator: 'equals' as const, values: [0] }]
+    const entry = { member: 'TimeEntries.id', operator: 'equals' as const, values: [1] }
+    await expect(layer.execute({ measures, filters: [entry, ...filters] }, scope)).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.mixedAggregateGrain' }]
+    })
+    db.exec('DELETE FROM entries')
+    for (const dimension of ['Employees.id', 'Productivity.employee']) {
+      const result = await layer.execute({ measures, dimensions: [dimension], filters }, scope)
+      expect(result.data).toContainEqual({ [dimension]: 1, 'Employees.salary': 100, 'TimeEntries.avgHours': 0 })
+    }
+  }, false))
+
+it('applies a hidden average at the complete entry key', () =>
+  withWorkEntries('id', async (layer, _db, scope) => {
+    const result = await layer.execute({
+      measures: ['Employees.salary'],
+      dimensions: ['TimeEntries.id'],
+      filters: [{ member: 'TimeEntries.avgHours', operator: 'gt', values: [15] }]
+    }, scope)
+    expect(result.data).toHaveLength(2)
+    expect(result.data).toEqual(expect.arrayContaining([
+      { 'TimeEntries.id': 2, 'Employees.salary': 100 },
+      { 'TimeEntries.id': 3, 'Employees.salary': 100 }
+    ]))
+  }))
+
+it('distinguishes missing entries from entries that fail WHERE before evaluating the average', () =>
+  withWorkEntries('id', async (layer, db, scope) => {
+    db.exec('INSERT INTO people VALUES (3,10,200); INSERT INTO work VALUES (3,2,10,40),(4,3,10,50)')
+    const measures = ['Employees.salary', 'TimeEntries.avgHours']
+    const missing = { member: 'TimeEntries.id', operator: 'notSet' as const, values: [] }
+    const zero = { member: 'TimeEntries.avgHours', operator: 'equals' as const, values: [0] }
+    const filtered = await layer.execute({ measures, filters: [missing, zero] }, scope)
+    expect(filtered.data).toEqual([{ 'Employees.salary': 400, 'TimeEntries.avgHours': 0 }])
+    const entry = { member: 'TimeEntries.id', operator: 'equals' as const, values: [1, 2] }
+    const result = await layer.execute({
+      measures,
+      dimensions: ['Productivity.employee'],
+      filters: [entry, zero]
+    }, scope)
+    expect(result.data).toEqual([])
+    const all = await layer.execute({
+      measures,
+      filters: [
+        { or: [missing, entry] },
+        { member: 'Employees.id', operator: 'gt', values: [0] },
+        { member: 'TimeEntries.avgHours', operator: 'gt', values: [14] }
+      ]
+    }, scope)
+    expect(all.data).toEqual([{ 'Employees.salary': 500, 'TimeEntries.avgHours': 15 }])
   }))

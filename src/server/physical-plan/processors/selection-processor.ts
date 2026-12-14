@@ -123,8 +123,9 @@ function buildCteMeasureAggregate(
     case 'sum':
       return useMax ? max(cteColumn) : sum(cteColumn)
     case 'avg':
-      // For hasMany this is an average of averages (matches current behavior).
-      return useMax ? max(cteColumn) : deps.databaseAdapter.buildAvg(cteColumn)
+      if (!useMax) return deps.databaseAdapter.buildAvg(cteColumn)
+      // An optional child can be absent even when the group fixes its parent.
+      return cteInfo.cteReason === 'hasMany' ? sql`coalesce(${max(cteColumn)}, 0)` : max(cteColumn)
     case 'min':
       return min(cteColumn)
     case 'max':

@@ -348,7 +348,7 @@ export class DrizzlePlanBuilder {
     }
 
     if (queryPlan.relatedAggregates) {
-      return buildMixedOwnerQuery(queryPlan.relatedAggregates, query, context, selectFiltered, this.queryBuilder)
+      return buildMixedOwnerQuery(queryPlan.relatedAggregates, query, context, selectFiltered, this.queryBuilder, allCubes, queryPlan)
     }
 
     if (subtotal?.subtotalRollup) {

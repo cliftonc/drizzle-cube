@@ -645,7 +645,7 @@ export interface RelatedAggregateOwner {
   measures: Array<{ member: string; measure: Measure; value: AnyColumn }>
 }
 
-/** Record owners on the two sides of an inner join. */
+/** Record owners on the two sides of a foreign-key join. */
 export interface RelatedAggregateOwners {
   child: RelatedAggregateOwner
   parent: RelatedAggregateOwner

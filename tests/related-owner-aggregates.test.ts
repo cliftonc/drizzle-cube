@@ -109,11 +109,22 @@ describe('aggregates from related record owners', () => {
 
   it('does not average employee averages for a filter on all productivity', async () => {
     const member = 'Productivity.avgLinesOfCode'
-    const query = { measures: [salary], filters: [{ member, operator: 'gt' as const, values: [0] }] }
-    await expect(executor.executeQuery(query)).rejects.toMatchObject({
-      reasons: [{ code: 'server.errors.mixedAggregateGrain', members: [member] }]
+    const { data: values } = await executor.executeQuery({ measures: [member] })
+    const { data: salaries } = await executor.executeQuery({ measures: [salary] })
+    const average = Number(values[0][member])
+    expect(average).toBeGreaterThan(0)
+    for (const measures of [[salary], [salary, member]]) {
+      const above = (minimum: number) => executor.executeQuery({
+        measures, filters: [{ member, operator: 'gt', values: [minimum] }]
+      })
+      const { data } = await above(average - 0.01)
+      expect(data).toMatchObject(salaries)
+      if (measures.includes(member)) expect(Number(data[0][member])).toBeCloseTo(average)
+      expect((await above(average + 0.01)).data).toEqual([])
+    }
+    const { data } = await executor.executeQuery({
+      measures: [salary], dimensions: ['Employees.id'], filters: [{ member, operator: 'gt', values: [0] }]
     })
-    const { data } = await executor.executeQuery({ ...query, dimensions: ['Employees.id'] })
     expect(data.length).toBeGreaterThan(0)
   })
 

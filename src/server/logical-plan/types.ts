@@ -201,7 +201,7 @@ export interface SimpleSource extends LogicalNodeBase {
   joins: JoinRef[]
   /** Pre-aggregation CTEs attached to this source */
   ctes: CTEPreAggregate[]
-  /** Aggregate the child and parent records of one inner foreign-key join. */
+  /** Aggregate the child and parent records of one foreign-key join. */
   relatedAggregates?: RelatedAggregateOwners
 }
 

@@ -57,7 +57,11 @@ export function fanOutSubtotalAggregate(measure: Measure, column: SQL, cte: Subt
     const distinct = countDistinct(sql`${sql.identifier(cte.cteAlias)}.${sql.identifier(key)}`)
     return sql`case when count(${column}) > 0 then ${distinct} end`
   }
-  if (cte.fixedParentSubtotal) return measure.type === 'min' ? min(column) : max(column)
+  if (cte.fixedParentSubtotal) {
+    // An absent child has no CTE row to carry the adapter's empty AVG default.
+    if (cte.cteReason === 'hasMany' && measure.type === 'avg') return sql`coalesce(${max(column)}, 0)`
+    return measure.type === 'min' ? min(column) : max(column)
+  }
 }
 
 /** A left join can leave a group with no pre-aggregated count to roll up. */
