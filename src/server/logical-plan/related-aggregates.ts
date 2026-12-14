@@ -1,5 +1,5 @@
 import type { OwnerAggregateInput } from './aggregate-source.js'
-import { Column, Param, SQL, StringChunk, Table, and, getTableName, is } from 'drizzle-orm'
+import { Column, Param, SQL, StringChunk, Table, getTableName, is } from 'drizzle-orm'
 import { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { projectedColumnDimension, resolveCubeBase, resolveSqlExpression, sameColumn, sameTable } from '../cube-utils.js'
 import { isCountStar } from '../count-measure.js'
@@ -32,6 +32,16 @@ function directEqualityJoin(join: JoinRef) {
 
 const supportedMeasures = new Set<Measure['type']>(['sum', 'avg', 'min', 'max', 'count', 'countDistinct'])
 
+// A filter local to a counted record changes that count, not which
+// records contribute to neighbouring measures.
+function isPopulationCount(measure: Measure | undefined, context: QueryContext) {
+  if (!measure || (measure.type !== 'count' && measure.type !== 'countDistinct')) return false
+  const key = measure.sql
+  if (!is(key, Column) || !key.primary) return false
+  return !measure.filters?.length || (measure.type === 'countDistinct' && integral(key) &&
+    measure.filters.every(filter => filterReadsOnly(filter(context), [key.table])))
+}
+
 function owner(members: string[], cube: Cube | undefined, table: Table | undefined, engine: OptimiserEngineType | undefined, context: QueryContext) {
   if (!cube || !table) return
   const declaredKeys = getNonNullablePrimaryKey(table, engine)
@@ -46,15 +56,8 @@ function owner(members: string[], cube: Cube | undefined, table: Table | undefin
     const value = measure.sql
     if (!is(value, Column) || value.table !== table) return
     if (!(measure.type === 'count' && value.dataType === 'string') && !integral(value) && !/^(?:real|double(?: precision)?|float(?:4|8)?|numeric|decimal)(?:\(|$)/i.test(value.getSQLType())) return
-    if (measure.filters?.length) {
-      if (measure.type !== 'countDistinct' || !value.primary || !integral(value)) return
-      const predicate = and(...measure.filters.map(filter => filter(context)))
-      if (!predicate || !filterReadsOnly(predicate, [table])) return
-      // Lower exactly the predicate checked here, while the table is in scope.
-      measures.push({ member, measure: { ...measure, filters: undefined }, value, predicate })
-    } else {
-      measures.push({ member, measure, value })
-    }
+    if (measure.filters?.length && !isPopulationCount(measure, context)) return
+    measures.push({ member, measure, value })
   }
   return { keys: declaredKeys, measures }
 }
@@ -138,7 +141,7 @@ function distinctLookup(input: OwnerAggregateInput, members: Map<string, string[
   const count = owner(members.get(cube.name) ?? [], cube, table, engine, context)
   if (!count || count.keys.length !== 1 || !integral(count.keys[0]) ||
       !joinFixesOtherRole(lookup, false, count.keys[0].table, () => false, engine) ||
-      !count.measures.every(({ measure, value, predicate }) => measure.type === 'countDistinct' && !predicate && value === count.keys[0])) return
+      !count.measures.every(({ measure, value }) => measure.type === 'countDistinct' && !measure.filters?.length && value === count.keys[0])) return
   return { lookup, measures: count.measures }
 }
 
@@ -147,7 +150,7 @@ function distinctLookup(input: OwnerAggregateInput, members: Map<string, string[
  * run on the joined rows, before the planner reduces records or applies HAVING.
  */
 function childFilterNeedsRows(
-  query: SemanticQuery | QueryNode, parent: Cube, child: Cube, joins: JoinRef[], having: Set<string>
+  query: SemanticQuery | QueryNode, parent: Cube, child: Cube, joins: JoinRef[], having: Set<string>, context: QueryContext
 ) {
   const prefix = child.name + '.'
   const filtered = flattenFilters(query.filters ?? []).some(({ member }) =>
@@ -159,9 +162,7 @@ function childFilterNeedsRows(
   return !query.measures?.every(member => {
     const [name, field] = (typeof member === 'string' ? member : member.name).split('.')
     if (name === child.name) return ['sum', 'count'].includes(child.measures[field]?.type)
-    const measure = parent.measures[field]
-    return name === parent.name && measure && !measure.filters?.length &&
-      (measure.type === 'count' || measure.type === 'countDistinct') && is(measure.sql, Column) && measure.sql.primary
+    return name === parent.name && isPopulationCount(parent.measures[field], context)
   })
 }
 
@@ -197,7 +198,7 @@ export function planRelatedAggregates(input: OwnerAggregateInput): RelatedAggreg
   // parent and no child predicate can remove a parent from the group.
   if (link.relationship === 'hasMany' && joins.length === 1 && !having.size &&
       edges.every(edge => integral(edge.source) && integral(edge.target)) &&
-      !childFilterNeedsRows(query, primaryCube, link.target.cube, joins, having) &&
+      !childFilterNeedsRows(query, primaryCube, link.target.cube, joins, having, context) &&
       (firstName === link.target.name ? first : second).measures.every(({ measure }) =>
         measure.type === 'sum' || measure.type === 'count')) return
   const coversKey = (keys: readonly Column[], columns: readonly (Column | undefined)[]) =>
@@ -847,7 +848,7 @@ export function resolveAggregateFallback(
         cte.measures.some(member => requestedMembers.has(member)))))
   for (const child of contributingChildren) {
     if (source.joins.some(join => join.target.name === child.cube.name && join.joinType === 'left') &&
-        childFilterNeedsRows(plan, source.primaryCube.cube, child.cube.cube, source.joins, filteredMembers)) {
+        childFilterNeedsRows(plan, source.primaryCube.cube, child.cube.cube, source.joins, filteredMembers, context)) {
       for (const member of child.measures) if (requestedMembers.has(member)) unsafeSubtotals.add(member)
     }
   }

@@ -484,8 +484,8 @@ export class MeasureBuilder {
    * producing conditional aggregation. Returns the original expression when
    * there are no filters.
    */
-  private applyMeasureFilters(
-    measure: any,
+  applyMeasureFilters(
+    measure: Measure,
     baseExpr: SQL | AnyColumn,
     context: QueryContext
   ): SQL | AnyColumn {

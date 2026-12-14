@@ -16,6 +16,7 @@ import {
 
 import type {
   SemanticQuery,
+  Measure,
   FilterOperator,
   Filter,
   FilterCondition,
@@ -191,6 +192,10 @@ export class DrizzleSqlBuilder {
     context: QueryContext
   ): SQL {
     return this.measureBuilder.buildMeasureByName(measureName, cubeMap, context)
+  }
+
+  applyMeasureFilters(measure: Measure, value: AnyColumn, context: QueryContext) {
+    return this.measureBuilder.applyMeasureFilters(measure, value, context)
   }
 
   /**

@@ -526,8 +526,13 @@ it('weights every child equally with and without a child HAVING clause', () =>
 it('keeps unmatched people in a headcount and applies a filtered count before averaging entries', () =>
   withWorkEntries('id', async (layer, _db, scope) => {
     const filters = [{ member: 'TimeEntries.id', operator: 'equals' as const, values: [1] }]
-    const count = await layer.execute({ measures: ['Employees.headcount', 'TimeEntries.hours'], filters }, scope)
-    expect(count.data).toEqual([{ 'Employees.headcount': 2, 'TimeEntries.hours': 10 }])
+    const totals = (counts: string[]) => layer.execute({
+      measures: [...counts, 'TimeEntries.hours'], filters
+    }, scope).then(result => result.data)
+    expect(await totals(['Employees.headcount'])).toEqual([{ 'Employees.headcount': 2, 'TimeEntries.hours': 10 }])
+    expect(await totals(['Employees.headcount', 'Employees.higherPaid'])).toEqual([{
+      'Employees.headcount': 2, 'Employees.higherPaid': 1, 'TimeEntries.hours': 10
+    }])
 
     const measures = ['Employees.headcount', 'Employees.higherPaid', 'TimeEntries.avgHours']
     expect((await layer.execute({ measures }, scope)).data).toEqual([{
