@@ -29,6 +29,7 @@ import {
   getCubesFromPlan
 } from './processors/index.js'
 import { buildGroupedCountQuery } from './processors/grouped-count-processor.js'
+import { buildTimeJoinRollup } from './processors/time-join-rollup.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
 
 /**
@@ -349,6 +350,13 @@ export class DrizzlePlanBuilder {
     const selectFiltered = (selections: SelectionMap) => {
       const joins = applyJoins(queryPlan, context, primaryCubeBase, selections, cteState, deps)
       return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
+    }
+
+    if (cteState.timeJoins.length) {
+      const rollup = buildTimeJoinRollup(
+        cteState.timeJoins, queryPlan, query, context, allCubes, modifiedSelections, selectFiltered, this.queryBuilder
+      )
+      if (rollup) return rollup
     }
 
     return buildGroupedCountQuery(

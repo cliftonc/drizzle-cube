@@ -2,7 +2,7 @@ import type { SQL } from 'drizzle-orm'
 
 import type { DatabaseAdapter } from '../../adapters/base-adapter.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
-import type { CTEBuilder } from '../../builders/cte-builder.js'
+import type { CTEBuilder, TimeJoin } from '../../builders/cte-builder.js'
 import type {
   Cube,
   PhysicalQueryPlan
@@ -27,6 +27,7 @@ export interface DownstreamJoinState {
 }
 
 export interface CTEBuildState {
+  timeJoins: TimeJoin[]
   preBuiltFilterMap: Map<string, SQL[]>
   ctes: any[]
   cteAliasMap: Map<string, string>

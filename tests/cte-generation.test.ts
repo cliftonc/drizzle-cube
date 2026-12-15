@@ -198,6 +198,40 @@ describe('CTE Generation Tests', () => {
   })
 
   describe('CTE Join Key Handling', () => {
+    it('counts each side of a chained time join once per month', async () => {
+      const { employees, productivity, timeEntries } = await getTestSchema()
+      const chain = await getTestCubes(['Employees', 'Productivity', 'TimeEntries'])
+      const people = chain.get('Employees')!
+      people.measures.count = { name: 'count', type: 'count', sql: employees.id }
+      people.joins = {
+        Productivity: {
+          targetCube: 'Productivity', relationship: 'belongsTo',
+          on: [{ source: employees.organisationId, target: productivity.organisationId }]
+        }
+      }
+      chain.get('Productivity')!.joins = {
+        TimeEntries: {
+          targetCube: 'TimeEntries', relationship: 'belongsTo',
+          on: [{ source: productivity.date, target: timeEntries.date }]
+        }
+      }
+      chain.get('TimeEntries')!.joins = {}
+      delete chain.get('TimeEntries')!.dimensions.id
+
+      const run = new TestExecutor(executor, chain, testSecurityContexts.org1)
+      const measures = ['Employees.count', 'Productivity.recordCount', 'TimeEntries.count']
+      const period = { dimension: 'Productivity.date', dateRange: ['2024-01-02', '2024-01-05'], fillMissingDates: false }
+      const days = await run.executeQuery({ measures, timeDimensions: [{ ...period, granularity: 'day' }] })
+      const month = await run.executeQuery({ measures, timeDimensions: [{ ...period, granularity: 'month' }] })
+      expect(days.data.length).toBeGreaterThan(1)
+      expect(month.data).toHaveLength(1)
+      expect(month.data[0]['Employees.count']).toBe(days.data[0]['Employees.count'])
+      for (const member of ['Productivity.recordCount', 'TimeEntries.count']) {
+        const total = days.data.reduce((n, day) => n + Number(day[member]), 0)
+        expect(Number(month.data[0][member])).toBe(total)
+      }
+    })
+
     it('joins daily entries by date even when the CTE groups that date by month', async () => {
       const { productivity, timeEntries } = await getTestSchema()
       const dailyCubes = await getTestCubes(['Productivity', 'TimeEntries'])

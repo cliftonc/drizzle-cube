@@ -28,6 +28,14 @@ import { applyBaseJoins, buildSemiJoinCondition } from '../physical-plan/semi-jo
  */
 export type CTEInfo = NonNullable<PhysicalQueryPlan['preAggregationCTEs']>[0]
 
+export interface TimeJoin {
+  source: CTEInfo
+  target: CTEInfo
+  timeColumn: string
+  key: CTEInfo['joinKeys'][number]
+  canSplit: boolean
+}
+
 /**
  * CTEBuilder handles the construction of Common Table Expressions
  * for pre-aggregation in hasMany relationship queries.
@@ -53,14 +61,20 @@ export class CTEBuilder {
     query: SemanticQuery,
     context: QueryContext,
     queryPlan: PhysicalQueryPlan,
-    preBuiltFilterMap?: Map<string, SQL[]>
+    preBuiltFilterMap?: Map<string, SQL[]>,
+    timeJoins: readonly TimeJoin[] = this.findTimeJoins(queryPlan)
   ): any {
     const cube = cteInfo.cube
     const cubeBase = resolveCubeBase(cube, context) // Gets security filtering!
 
     // Build selections for CTE - include join keys, measures, and requested dimensions
     cteInfo.timeBucketAliases = new Map()
-    const projection = this.withTimeJoinSources(cteInfo, queryPlan)
+    // Keep projection-only keys out of downstream join routing and measure selection.
+    const extraKeys = timeJoins.filter(join => join.source.cteAlias === cteInfo.cteAlias).map(({ target, key, timeColumn }) => ({
+      targetCubeName: target.cube.name,
+      joinKeys: [{ ...key, sourceColumn: timeColumn }]
+    }))
+    const projection = { ...cteInfo, downstreamJoinKeys: [...(cteInfo.downstreamJoinKeys ?? []), ...extraKeys] }
     const cteSelections = this.buildCTESelections(projection, cube, query, context)
 
     // Ensure we have at least one selection
@@ -105,35 +119,26 @@ export class CTEBuilder {
     return context.db.$with(cteInfo.cteAlias).as(cteQuery)
   }
 
-  /**
-   * A measure-only CTE can also join on a time dimension. Only add keys to a
-   * one-row-per-key CTE. Extra grouping can split a hasMany subtotal.
-   */
-  private withTimeJoinSources(cteInfo: CTEInfo, plan: PhysicalQueryPlan): CTEInfo {
-    const ctes = plan.preAggregationCTEs
-    if (!ctes || ctes.length < 2) return cteInfo
+  findTimeJoins(plan: PhysicalQueryPlan): TimeJoin[] {
+    const ctes = plan.preAggregationCTEs ?? []
+    if (ctes.length < 2) return []
 
-    const downstreamJoinKeys = [...(cteInfo.downstreamJoinKeys ?? [])]
+    const joins: TimeJoin[] = []
     for (const target of ctes) {
       for (const key of target.joinKeys) {
         if (!key.sourceColumnObj) continue
         const source = this.findCTEJoinSource(key.sourceColumnObj, target, plan)
-        if (source?.cte.cube.name !== cteInfo.cube.name || source.type !== 'time') continue
-        if (!this.canGroupByJoinSource(cteInfo, key.sourceColumnObj)) continue
-        downstreamJoinKeys.push({
-          targetCubeName: target.cube.name,
-          joinKeys: [{ ...key, sourceColumn: source.name }]
-        })
+        if (source?.type !== 'time') continue
+        const canSplit = !this.joinKeyDeterminesTime(source.cte, key.sourceColumnObj)
+        if (canSplit && source.cte.cteReason !== 'fanOutPrevention') continue
+        joins.push({ source: source.cte, target, key, timeColumn: source.name, canSplit })
       }
     }
-    return { ...cteInfo, downstreamJoinKeys }
+    return joins
   }
 
-  private canGroupByJoinSource(cte: CTEInfo, column: AnyColumn): boolean {
-    if (cte.cteReason === 'fanOutPrevention') return true
-
-    // A belongsToMany target may already be grouped by a unique table key
-    // even when the cube omits that key or defines it through a callback.
+  private joinKeyDeterminesTime(cte: CTEInfo, column: AnyColumn): boolean {
+    if (cte.joinKeys.some(key => key.targetColumnObj === column)) return true
     if (cte.joinKeys.some(({ targetColumnObj: key }) =>
       key && key.table === column.table && (key.primary || key.isUnique)
     )) return true
