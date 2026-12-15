@@ -319,7 +319,8 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
         eagerLoad,
         title: portlet.title,
         colorPalette,
-        loadingComponent
+        loadingComponent,
+        onExported
       }
       onPortletExpand({
         portletId: portlet.id,
@@ -331,7 +332,7 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
   }, [
     onPortletExpand, isEditMode, isInSelectionMode, renderQuery, renderChartType,
     renderChartConfig, renderDisplayConfig, dashboardFilters, portlet.dashboardFilterMapping,
-    autoGranularity, dateRangeHint, eagerLoad, portlet.title, portlet.id, colorPalette, loadingComponent
+    autoGranularity, dateRangeHint, eagerLoad, portlet.title, portlet.id, colorPalette, loadingComponent, onExported
   ])
 
   const handleSetChartContainerRef = useCallback((el: HTMLDivElement | null) => {

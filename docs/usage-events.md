@@ -138,6 +138,10 @@ at most 50 events and 64 KiB. It checks the content type, then runs your
 `extractSecurityContext` before reading or validating the body. The adapters
 register it only when a sink is registered.
 
+In Fastify, the events route calls `extractSecurityContext` in `onRequest`.
+If the host's extractor reads a request decorator, populate it in an earlier
+`onRequest` hook. A decorator populated in `preHandler` is too late.
+
 | Status | When |
 | --- | --- |
 | `202 { "accepted": n }` | The batch passed validation and was admitted for dispatch. Delivery failures, including a saturated sink or a throwing `identify`, go to `onError`. |
@@ -278,23 +282,26 @@ One per export of a dashboard card's data.
 The card's built-in Download reports itself with format `xlsx`. A chart that
 runs its own export reports it through `ChartProps.onExported` (below). A failed
 export sends nothing. An export the chart runs inside the built-in Expand modal
-counts for its card. If you replace the Expand modal with your own view through
-`onPortletExpand`, exports from that view are not counted.
+counts for its card. If you use `onPortletExpand` to render your own view,
+pass the payload's `chartProps` to `AnalyticsPortlet`. It carries the export
+callback for the original dashboard card.
 
 ## Custom charts
 
 Two optional `ChartProps` callbacks let a custom chart take part.
 `onDataStateChange` is set only on a dashboard card whose dashboard has a
 `dashboardId`. `onExported` is set on that card, on its chart in the built-in
-Expand modal, and on the chart of an `AnalyticsPortlet` that receives an
-`onExported` prop.
+Expand modal, and in the chart props passed to a custom Expand view. An
+`AnalyticsPortlet` also forwards any `onExported` prop it receives to its chart.
 
 - **`onDataStateChange({ state })`**, for a chart whose config sets `fetchesOwnData`. Call it with `'usable'` once the chart shows a result for its current query, an empty result included, and with `'failed'` when loading fails. Call it again after the query changes. A self-loading chart that never calls it doesn't count toward the dashboard's view.
 - **`onExported({ format, rowCount })`**, for a chart that runs its own export, from the handler it registered with `onExportReady` or from its own control. Call it once per export, after the file is produced, never for an export that failed. `format` is a short code without whitespace, at most 128 characters, and `rowCount` a whole number of zero or more. A call with other values, and a chart that never calls it, isn't counted.
 
-`AnalyticsPortlet` also takes an `onExported` prop and passes it to its chart, so
-a host that renders a portlet outside a dashboard can learn about the chart's
-exports itself. drizzle-cube sends no event for those.
+A standalone `AnalyticsPortlet` can tell the host about chart exports through
+its `onExported` prop. To report an export from a custom Expand view against
+the source dashboard, pass the Expand payload's `chartProps` to the expanded
+chart. If the host sets its own `onExported` after spreading those props, call
+the original callback from the host callback to keep dashboard reporting.
 
 ## Versioning
 

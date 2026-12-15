@@ -20,7 +20,7 @@ import { server } from '../client-setup/msw-server'
 
 type ViewState = { page: number; pageSize: number }
 
-function StatefulChart({ initialViewState, onViewStateChange }: ChartProps) {
+function StatefulChart({ initialViewState, onViewStateChange, onExported }: ChartProps) {
   const [state, setState] = useState<ViewState>(
     () =>
       initialViewState && typeof initialViewState === 'object'
@@ -46,6 +46,9 @@ function StatefulChart({ initialViewState, onViewStateChange }: ChartProps) {
       </button>
       <button type="button" onClick={() => change({ page: 1, pageSize: 25 })}>
         Reset view
+      </button>
+      <button type="button" onClick={() => onExported?.({ format: 'xlsx', rowCount: 3 })}>
+        Export rows
       </button>
     </div>
   )
@@ -87,7 +90,7 @@ const config: DashboardConfig = {
   ],
 }
 
-function ExpandHarness() {
+function ExpandHarness({ dashboardId }: { dashboardId?: string } = {}) {
   const [expanded, setExpanded] = useState<PortletExpandPayload | null>(null)
   return (
     <CubeProvider
@@ -96,7 +99,7 @@ function ExpandHarness() {
       features={{ portletExpand: true }}
     >
       <section aria-label="Original">
-        <AnalyticsDashboard config={config} onPortletExpand={setExpanded} />
+        <AnalyticsDashboard config={config} dashboardId={dashboardId} onPortletExpand={setExpanded} />
       </section>
       {expanded && (
         <section aria-label="Expanded">
@@ -114,7 +117,10 @@ function ExpandHarness() {
   )
 }
 
-function installSyntheticApi(onQuery: () => void = () => {}) {
+function installSyntheticApi(
+  onQuery: () => void = () => {},
+  onEvent?: (event: unknown) => void,
+) {
   const member = { name: 'Records.name', title: 'Name', shortTitle: 'Name', type: 'string' }
   const result = (query: unknown) => ({
     query,
@@ -124,7 +130,13 @@ function installSyntheticApi(onQuery: () => void = () => {}) {
   server.use(
     http.get(`${apiUrl}/meta`, () => HttpResponse.json({
       cubes: [{ name: 'Records', title: 'Records', measures: [], dimensions: [member], segments: [] }],
+      ...(onEvent ? { usageEvents: { events: { 'dashboard.view': [1], 'portlet.export': [1] } } } : {}),
     })),
+    http.post(`${apiUrl}/events`, async ({ request }) => {
+      const { events } = await request.json() as { events: unknown[] }
+      events.forEach(event => onEvent?.(event))
+      return HttpResponse.json({ accepted: events.length }, { status: 202 })
+    }),
     http.get(`${apiUrl}/load`, ({ request }) => {
       onQuery()
       return HttpResponse.json(result(JSON.parse(new URL(request.url).searchParams.get('query') ?? '{}')))
@@ -280,4 +292,30 @@ test('retains previous results in manual-refresh mode until Refresh executes the
   expect(screen.queryByLabelText('Chart state')).toBeNull()
   release()
   await screen.findByLabelText('Chart state')
+})
+
+test('reports a custom expanded chart export against the dashboard visit', async () => {
+  const onEvent = vi.fn()
+  installSyntheticApi(undefined, onEvent)
+  render(<ExpandHarness dashboardId="dashboard-expanded" />)
+  const original = within(screen.getByRole('region', { name: 'Original' }))
+  await original.findByRole('button', { name: 'Export rows' })
+  await waitFor(() => expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'dashboard.view',
+  })))
+  const view = onEvent.mock.calls[0][0]
+  await userEvent.click(original.getByRole('button', { name: 'Expand' }))
+  const expanded = within(screen.getByRole('region', { name: 'Expanded' }))
+  await userEvent.click(await expanded.findByRole('button', { name: 'Export rows' }))
+  await waitFor(() => expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'portlet.export',
+    attributes: expect.objectContaining({
+      'drizzle_cube.dashboard.id': 'dashboard-expanded',
+      'drizzle_cube.visit.id': view.attributes['drizzle_cube.visit.id'],
+      'drizzle_cube.portlet.id': 'synthetic',
+      'drizzle_cube.export.format': 'xlsx',
+      'drizzle_cube.export.row_count': 3,
+    }),
+  })))
+  expect(onEvent).toHaveBeenCalledTimes(2)
 })

@@ -885,7 +885,7 @@ export interface PortletViewState {
 export interface PortletExpandPayload {
   portletId: string
   title: string
-  /** The resolved properties that the card gives to `AnalyticsPortlet`. */
+  /** The resolved card properties, including export reporting for its dashboard visit. */
   chartProps: AnalyticsPortletProps
   /** The view state of the card chart when the user clicked Expand. */
   viewState: PortletViewState
@@ -1040,7 +1040,8 @@ export interface ChartProps {
   onDataStateChange?: (change: { state: ChartDataState }) => void
   /**
    * Set on a card of a dashboard that has a `dashboardId`, and on the chart of
-   * its built-in Expand modal. Call it once for every export the chart runs,
+   * its built-in Expand modal or a host view rendered from the Expand
+   * payload's chart props. Call it once for every export the chart runs,
    * whether the card's Download started it through the handler the chart
    * registered with `onExportReady` or the chart's own control did. Call it
    * after the file is produced, never for an export that failed. `format` is a
