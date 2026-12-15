@@ -86,7 +86,11 @@ interface CubeProviderProps {
   dashboardModes?: DashboardLayoutMode[]
   enableBatching?: boolean
   batchDelayMs?: number  // Delay in ms to collect queries before batching (default: 100)
-  /** Keep this instance stable within a workspace. Replacing it remounts the children. */
+  /**
+   * Keep this instance stable within a workspace. Replacing it remounts the
+   * children and clears updateApiConfig overrides. Pass the current apiOptions
+   * and token with the new client.
+   */
   queryClient?: QueryClient
   /** Custom chart definitions to register. Overrides built-in charts when `type` matches. */
   customCharts?: ChartDefinition[]

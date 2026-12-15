@@ -1189,6 +1189,7 @@ describe('CompactFilterBar', () => {
         renderDashboard()
 
         await user.click((await screen.findAllByTestId('preset-30d'))[0])
+        await passSettleTime()
         await settle()
 
         expect(screen.getAllByTestId('preset-30d')[0]).toHaveAttribute('data-active', 'true')

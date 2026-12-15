@@ -214,7 +214,9 @@ happen before `/meta` loads wait for it, up to one batch, and go out together.
 
 Keep a stable `queryClient` for each workspace. Passing a different client to
 `CubeProvider` remounts its children, resetting local state and starting a new
-dashboard visit. The new client uses its own `/meta` cache. If you use the
+dashboard visit. This clears any `updateApiConfig` override. Pass the current
+`apiOptions` and `token` with the new client in the same render. The new
+client uses its own `/meta` cache. If you use the
 provider's internal client, key `CubeProvider` by workspace to get a fresh
 cache on a switch.
 
@@ -237,7 +239,7 @@ captured just before the switch to the new tenant.
 
 | Response | What the browser does |
 | --- | --- |
-| `404` | Stops sending events until the `CubeProvider` remounts. |
+| `404` | Stops sending events until `CubeProvider` remounts or receives a different `queryClient`. |
 | `401`, `403`, `429` | Drops the batch. |
 | Network error | Retries once with the same event IDs, then drops the batch if the retry fails. |
 | `5xx` | Waits one to two seconds before retrying once with the same event IDs. Drops the batch if the retry fails. |

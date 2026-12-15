@@ -5,6 +5,8 @@
  * and applies one response policy without logging errors.
  */
 
+import { CUBE_META_QUERY_KEY } from '../../../src/client/hooks/queries/useCubeMetaQuery'
+import { useCubeApi } from '../../../src/client/providers/CubeApiProvider'
 import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
@@ -66,11 +68,13 @@ interface ProviderProps {
 }
 
 /** Renders CubeProvider with a probe that hands back the emitter and whether `/meta` has loaded. */
-function renderEmitter(initial: ProviderProps = {}) {
+function renderEmitter(initial: ProviderProps = {}, strict = false) {
   const queryClient = createTestQueryClient()
   const probe: { emitter: UsageEventEmitter | null; metaLoaded: boolean } = { emitter: null, metaLoaded: false }
 
+  let updateApiConfig: ReturnType<typeof useCubeApi>['updateApiConfig']
   function Probe() {
+    updateApiConfig = useCubeApi().updateApiConfig
     probe.emitter = useUsageEvents()
     probe.metaLoaded = useCubeMeta().meta !== null
     return null
@@ -84,9 +88,10 @@ function renderEmitter(initial: ProviderProps = {}) {
     )
   }
 
-  const view = render(tree(initial))
+  const view = render(tree(initial), { reactStrictMode: strict })
   return {
     unmount: view.unmount,
+    updateToken: (token: string) => act(() => updateApiConfig({ apiUrl: API_URL }, token)),
     cancel: () => queryClient.cancelQueries(),
     bind: () => probe.emitter?.bind(),
     rerender: (next: ProviderProps) => view.rerender(tree(next)),
@@ -212,6 +217,42 @@ describe('UsageEventsProvider', () => {
       authorization: firstEnabled ? 'token-a' : 'token-b',
       events: [{ attributes: firstEnabled ? VIEW : nextView }]
     }])
+  })
+
+  it.each(['token-a', 'token-b'])('clears updateApiConfig and uses the %s prop on client replacement', async token => {
+    const events = createUsageEventsHandler()
+    serveMeta(metaWithSink)
+    server.use(events.handler)
+    const apiOptions = { apiUrl: API_URL }
+    const provider = renderEmitter({ apiOptions, token: 'token-a' })
+    await provider.metaLoaded()
+    provider.updateToken('override')
+    provider.emit('dashboard.view', VIEW)
+    await waitFor(() => expect(events.requests).toHaveLength(1))
+
+    provider.rerender({ apiOptions, token, queryClient: createTestQueryClient() })
+    await provider.metaLoaded()
+    provider.emit('dashboard.view', VIEW)
+    await waitFor(() => expect(events.requests.map(r => r.authorization)).toEqual(['override', token]))
+  })
+
+  it.each([true, false])('ignores replay cleanup if the host replaces the first metadata result (sink: %s)', async enabled => {
+    const queryClient = createTestQueryClient()
+    const first = createHeldMetaHandler(enabled ? metaWithSink : baseMeta)
+    server.use(first.handler)
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents').mockResolvedValue(undefined)
+    // Change the cache before React observes the network result. A StrictMode
+    // cleanup listening to the old promise must not decide this queued view.
+    const unsubscribe = queryClient.getQueryCache().subscribe(event => {
+      if (event.type !== 'updated' || event.action.type !== 'success') return
+      unsubscribe()
+      queryClient.setQueryData(CUBE_META_QUERY_KEY, { meta: enabled ? baseMeta : metaWithSink, labelMap: {} })
+    })
+    const provider = renderEmitter({ queryClient }, true)
+    provider.emit('dashboard.view', VIEW)
+    first.release()
+    await provider.metaLoaded()
+    expect(send).toHaveBeenCalledTimes(enabled ? 0 : 1)
   })
 
   it('stops using already loaded metadata as soon as queryClient changes', async () => {
@@ -460,18 +501,16 @@ describe('UsageEventsProvider', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
-  it('drops a batch refused with 429 without retrying it', async () => {
+  it.each([401, 403, 429])('never schedules a delayed retry after a %i refusal', async status => {
     serveMeta(metaWithSink)
-    const events = createUsageEventsHandler([429, 202])
-    server.use(events.handler)
     const { emit, metaLoaded } = renderEmitter()
     await metaLoaded()
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents').mockRejectedValue(new CubeQueryError('Refused', status))
+    vi.useFakeTimers()
 
     emit('dashboard.view', VIEW)
-    await waitFor(() => expect(events.requests).toHaveLength(1))
-    await settle()
-
-    expect(events.requests).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(send).toHaveBeenCalledTimes(1)
   })
 
   it('takes client context when the event is captured, not when it is sent', async () => {
