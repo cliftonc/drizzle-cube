@@ -60,6 +60,7 @@ export function buildCTEState(
 
   // Build pre-aggregation CTEs if needed
   const ctes: any[] = []
+  const timeJoins = deps.cteBuilder.findTimeJoins(queryPlan)
   const cteAliasMap = new Map<string, string>()
   // Map downstream cubes to their CTE info (for cubes that join THROUGH a CTE)
   const downstreamCubeMap: CTEBuildState['downstreamCubeMap'] = new Map()
@@ -71,7 +72,8 @@ export function buildCTEState(
         query,
         context,
         queryPlan,
-        preBuiltFilterMap
+        preBuiltFilterMap,
+        timeJoins
       )
 
       if (cte) {
@@ -82,12 +84,18 @@ export function buildCTEState(
     }
   }
 
+  const projectedDimensions = query.dimensions?.filter(member =>
+    !query.timeDimensions?.some(time => time.dimension === member)) ?? []
+  for (const { source, timeColumn } of timeJoins) {
+    projectedDimensions.push(`${source.cube.name}.${timeColumn}`)
+  }
   return {
+    timeJoins,
     preBuiltFilterMap,
     ctes,
     cteAliasMap,
     downstreamCubeMap,
-    projectedDimensions: query.dimensions?.filter(member => !query.timeDimensions?.some(time => time.dimension === member))
+    projectedDimensions
   }
 }
 

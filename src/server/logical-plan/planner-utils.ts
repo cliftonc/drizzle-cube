@@ -8,7 +8,7 @@
  * re-instantiating JoinPathResolver.
  */
 
-import type { Cube, SemanticQuery } from '../types/index.js'
+import type { Cube, Filter, SemanticQuery } from '../types/index.js'
 import type { KeysDeduplication, SimpleSource } from './types.js'
 import { JoinPathResolver } from '../resolvers/join-path-resolver.js'
 
@@ -115,4 +115,15 @@ export function extractCubeNamesFromFilter(filter: any, cubesUsed: Set<string>):
       cubesUsed.add(cubeName)
     }
   }
+}
+
+/** An OR across cubes can change which rows contribute to a subtotal for each joined row. */
+export function splitsSubtotal(filter: Filter, owner?: string): boolean {
+  if ('member' in filter) return false
+  if (filter.or) {
+    const cubes = new Set<string>()
+    extractCubeNamesFromFilter(filter, cubes)
+    return cubes.size > 1 && (owner === undefined || cubes.has(owner))
+  }
+  return filter.and?.some(child => splitsSubtotal(child, owner)) ?? false
 }

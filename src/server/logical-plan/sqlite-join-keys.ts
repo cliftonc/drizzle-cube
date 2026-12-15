@@ -11,5 +11,10 @@ export function sqliteKeyCanMatchSeveralRows(source: AnyColumn, target: AnyColum
   const [sourceType, targetType] = [source, target].map(column =>
     column.getSQLType().toLowerCase().replace(/^text\(\d+\)$/, 'text')
   )
-  return sourceType !== targetType || (comparesText && (source.dataType !== 'number' || target.dataType !== 'number'))
+  if (sourceType !== targetType) return true
+  // Drizzle exposes SQLite integer timestamps as dates. Their stored keys
+  // compare numerically, regardless of the text collation on either column.
+  const numeric = (column: AnyColumn) =>
+    column.dataType === 'number' || (sourceType === 'integer' && column.dataType === 'date')
+  return comparesText && (!numeric(source) || !numeric(target))
 }

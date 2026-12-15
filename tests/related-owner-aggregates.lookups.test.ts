@@ -10,7 +10,7 @@ describe('mixed measures through repeated lookups', () => {
   const visits = sqliteTable('visits', {
     id: integer().primaryKey(), party: integer(), tag: integer(), day: integer({ mode: 'timestamp' }), label: text()
   })
-  const parties = sqliteTable('parties', { id: integer().primaryKey(), branch: integer(), code: integer() })
+  const parties = sqliteTable('parties', { id: integer().primaryKey(), branch: integer(), code: integer(), day: integer({ mode: 'timestamp' }) })
   const branches = sqliteTable('branches', { id: integer().primaryKey() })
   const docs = sqliteTable('docs', { id: integer().primaryKey(), owner: integer(), amount: integer(), code: integer(), label: text() })
   const measures = ['Visits.count', 'Documents.owner', 'Documents.amount']
@@ -19,19 +19,19 @@ describe('mixed measures through repeated lookups', () => {
     ({ 'Visits.count': count, 'Documents.owner': documents, 'Documents.amount': amount })
 
   const helpers = sqliteTable('helpers', { id: integer().primaryKey(), doc: integer() })
-  type Path = 'direct' | 'extra' | 'reverse' | 'code' | 'nocase' | 'lookup' | 'duplicate'
+  type Path = 'time' | 'direct' | 'extra' | 'reverse' | 'code' | 'nocase' | 'lookup' | 'duplicate'
   async function check(path: Path, test: (layer: SemanticLayerCompiler, db: Database.Database) => Promise<void>) {
     const db = new Database(':memory:')
     try {
       db.exec(`
         CREATE TABLE visits(id INTEGER PRIMARY KEY, party INTEGER, tag INTEGER, day INTEGER, label TEXT COLLATE NOCASE);
-        CREATE TABLE parties(id INTEGER PRIMARY KEY, branch INTEGER, code INTEGER COLLATE NOCASE);
+        CREATE TABLE parties(id INTEGER PRIMARY KEY, branch INTEGER, code INTEGER COLLATE NOCASE, day INTEGER);
         CREATE TABLE branches(id INTEGER PRIMARY KEY);
         CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER, amount INTEGER, code INTEGER COLLATE ${path === 'nocase' ? 'NOCASE' : 'BINARY'}, label TEXT COLLATE NOCASE);
         CREATE TABLE helpers(id INTEGER PRIMARY KEY, doc INTEGER);
         INSERT INTO helpers VALUES(101,101),(102,102),(103,103),(104,101);
         INSERT INTO visits VALUES(1,10,1,0,'X'),(2,10,2,86400,'x'),(3,20,1,0,'Z');
-        INSERT INTO parties VALUES(10,1,'A'),(20,2,'B');
+        INSERT INTO parties VALUES(10,1,'A',10),(20,2,'B',20);
         INSERT INTO branches VALUES(1),(2);
         INSERT INTO docs VALUES(101,10,5,'A','a'),(102,10,0,'a',NULL),(103,20,5,'B','B');
       `)
@@ -56,11 +56,14 @@ describe('mixed measures through repeated lookups', () => {
         sql: () => ({ from: parties, where: sql`true` }),
         dimensions: {
           id: { name: 'id', type: 'number', sql: parties.id },
+          day: { name: 'day', type: 'time', sql: parties.day },
           code: { name: 'code', type: 'number', sql: parties.code },
           category: { name: 'category', type: 'number', sql: sql`${parties.id} % ${10}` }
         },
-        measures: {},
-        joins: path === 'extra' ? { branch: { targetCube: 'Branches', relationship: 'belongsTo',
+        measures: { count: { name: 'count', type: 'count', sql: parties.id } },
+        joins: path === 'time' ? {
+          docs: { targetCube: 'Documents', relationship: 'belongsTo', on: [{ source: parties.day, target: docs.owner }] }
+        } : path === 'extra' ? { branch: { targetCube: 'Branches', relationship: 'belongsTo',
           on: [{ source: parties.branch, target: branches.id }] } } : {
           ...(path === 'reverse' && { visits: { targetCube: 'Visits', relationship: 'hasMany' as const,
             on: [{ source: parties.id, target: visits.party }] } }),
@@ -140,6 +143,16 @@ describe('mixed measures through repeated lookups', () => {
     expect.soft((await layer.execute({ measures }, {})).data).toEqual([expected])
     expect((await layer.execute({ measures, dimensions: ['Parties.category'] }, {})).data)
       .toEqual([{ 'Parties.category': 0, ...expected }])
+  }))
+
+  it('keeps integer timestamps but refuses to merge NOCASE extrema by time', () => check('time', async (layer, db) => {
+    const measures = ['Visits.count', 'Parties.count', 'Documents.amount']
+    expect((await layer.execute({ measures }, {})).data).toEqual([
+      { 'Visits.count': 3, 'Parties.count': 2, 'Documents.amount': 10 }
+    ])
+    expect(db.prepare('SELECT MIN(label), MAX(label) FROM docs').raw().get()).toEqual(['a', 'B'])
+    await expect(layer.execute({ measures: [...measures, 'Documents.first', 'Documents.last'] }, {}))
+      .rejects.toMatchObject({ reasons: [{ code: 'server.errors.mixedAggregateGrain' }] })
   }))
 
   it('refuses to compare SQLite child extrema after losing the declared collation', () => check('direct', async (layer, db) => {

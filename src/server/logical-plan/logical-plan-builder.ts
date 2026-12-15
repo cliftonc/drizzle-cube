@@ -179,7 +179,9 @@ export class LogicalPlanBuilder {
     const rebound = optimised && this.rebindAggregateSource(selected.plan, optimised.plan, effectiveQuery, cubes, ctx)
     if (rebound?.diagnostic) throw refusal(rebound.diagnostic)
     const input = optimised?.plan ?? selected.plan
-    const resolved = resolveAggregateFallback(rebound ? { ...input, source: rebound.source } : input, cubes, ctx, this.engine)
+    const resolved = resolveAggregateFallback(
+      rebound ? { ...input, source: rebound.source } : input, effectiveQuery, cubes, ctx, this.engine
+    )
     const sourceBuild = rebound ?? selected.sourceBuild
     const merged = resolved.source.type === 'fullKeyAggregate'
     const preAggregationCTEs = merged ? [] : sourceBuild.preAggregationCTEs

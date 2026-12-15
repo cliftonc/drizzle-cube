@@ -3,7 +3,7 @@
  * Covers buildDrillOptions, buildDrillQuery, and helper functions
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   buildDrillOptions,
   buildDrillQuery,
@@ -352,6 +352,87 @@ describe('drillQueryBuilder', () => {
     const meta = createTestMeta()
 
     describe('time drill down', () => {
+      it.each([
+        ['2026-03-30', '2026-03-30', '2026-04-05'],
+        ['2026-03-31', '2026-03-31', '2026-04-06'],
+        ['2026-03-02 00:00:00', '2026-03-02', '2026-03-08'],
+        ['2026-03-29T17:00:00-07:00', '2026-03-30', '2026-04-05'],
+        ['0099-12-28', '0099-12-28', '0100-01-03'],
+        ['unavailable', 'unavailable', 'unavailable']
+      ])('opens the seven-day bucket starting at %s', (label, start, end) => {
+        const query: CubeQuery = {
+          measures: ['Sales.revenue'],
+          timeDimensions: [{ dimension: 'Sales.orderDate', granularity: 'week' }]
+        }
+        const option: DrillOption = {
+          id: 'time-down-day', label: 'Drill to Day', type: 'drillDown',
+          icon: 'time', targetGranularity: 'day', scope: 'portlet'
+        }
+        const result = buildDrillQuery(option, createClickEvent('Sales.revenue', label), query, meta)
+
+        expect(result.query.timeDimensions?.[0].dateRange).toEqual([start, end])
+      })
+
+      it.each([
+        ['month', '2026-04-01T00:00:00.000Z', '2026-04-01', '2026-04-30'],
+        ['quarter', '2026-04-01T00:00:00.000Z', '2026-04-01', '2026-06-30'],
+        ['year', '2026-01-01T00:00:00.000Z', '2026-01-01', '2026-12-31'],
+        ['month', '2024-02', '2024-02-01', '2024-02-29'],
+        ['month', '0000-02-01', '0000-02-01', '0000-02-29'],
+        ['month', '2026-12-01 00:00:00', '2026-12-01', '2026-12-31'],
+        ['month', '2026-04-01 00:00:00+00', '2026-04-01', '2026-04-30'],
+        ['month', 'Tue Mar 31 2026 17:00:00 GMT-0700 (Pacific Daylight Time)', '2026-04-01', '2026-04-30'],
+        ['quarter', '2026-Q4', '2026-10-01', '2026-12-31'],
+        ['year', '2026', '2026-01-01', '2026-12-31'],
+        ['month', new Date('2026-04-01T00:00:00Z'), '2026-04-01', '2026-04-30'],
+        ['quarter', new Date('2026-04-01T00:00:00Z'), '2026-04-01', '2026-06-30'],
+        ['year', new Date('2026-01-01T00:00:00Z'), '2026-01-01', '2026-12-31'],
+        ['week', new Date('2026-03-30T00:00:00Z'), '2026-03-30', '2026-04-05']
+      ])('opens the inclusive UTC %s for %s from a western time zone', (granularity, label, start, end) => {
+        vi.stubEnv('TZ', 'America/Los_Angeles')
+        try {
+          expect(new Date('2026-04-01T00:00:00.000Z').getTimezoneOffset()).toBe(420)
+          const query: CubeQuery = {
+            measures: ['Sales.revenue'],
+            timeDimensions: [{ dimension: 'Sales.orderDate', granularity }]
+          }
+          const option: DrillOption = {
+            id: 'time-down-day', label: 'Drill to Day', type: 'drillDown',
+            icon: 'time', targetGranularity: 'day', scope: 'portlet'
+          }
+          const result = buildDrillQuery(option, createClickEvent('Sales.revenue', label), query, meta)
+
+          expect(result.query.timeDimensions?.[0].dateRange).toEqual([start, end])
+        } finally {
+          vi.unstubAllEnvs()
+        }
+      })
+
+      it.each([
+        ['America/Los_Angeles', 'hour', 'minute', '2026-04-15 23:00'],
+        ['Pacific/Auckland', 'hour', 'minute', '2026-04-15 01:00'],
+        ['Pacific/Auckland', 'day', 'hour', '2026-04-15 00:00:00'],
+        ['America/Los_Angeles', 'minute', 'second', '0099-12-31 23:59']
+      ] as const)('keeps the UTC date in %s when drilling from %s to %s', (zone, granularity, targetGranularity, label) => {
+        vi.stubEnv('TZ', zone)
+        try {
+          const query: CubeQuery = {
+            measures: ['Sales.revenue'],
+            timeDimensions: [{ dimension: 'Sales.orderDate', granularity }]
+          }
+          const option: DrillOption = {
+            id: 'time-down', label: 'Drill down', type: 'drillDown',
+            icon: 'time', targetGranularity, scope: 'portlet'
+          }
+          const result = buildDrillQuery(option, createClickEvent('Sales.revenue', label), query, meta)
+
+          const day = label.slice(0, 10)
+          expect(result.query.timeDimensions?.[0].dateRange).toEqual([day, day])
+        } finally {
+          vi.unstubAllEnvs()
+        }
+      })
+
       it('should change granularity and add date range filter', () => {
         const query: CubeQuery = {
           measures: ['Sales.revenue'],
@@ -507,7 +588,11 @@ describe('drillQueryBuilder', () => {
         ['quarter', '2026-Q2', '2026-04-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z'],
         ['month', '2024-02', '2024-02-01T00:00:00.000Z', '2024-03-01T00:00:00.000Z'],
         ['month', '2026-12', '2026-12-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z'],
+        ['month', new Date('2026-04-01T00:00:00Z'), '2026-04-01T00:00:00.000Z', '2026-05-01T00:00:00.000Z'],
+        ['quarter', new Date('2026-04-01T00:00:00Z'), '2026-04-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z'],
+        ['year', new Date('2026-01-01T00:00:00Z'), '2026-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z'],
         ['week', '2026-03-30', '2026-03-30T00:00:00.000Z', '2026-04-06T00:00:00.000Z'],
+        ['week', new Date('2026-03-30T00:00:00Z'), '2026-03-30T00:00:00.000Z', '2026-04-06T00:00:00.000Z'],
         ['day', '2026-04-15', '2026-04-15T00:00:00.000Z', '2026-04-16T00:00:00.000Z'],
         ['hour', '2026-04-15 23:00', '2026-04-15T23:00:00.000Z', '2026-04-16T00:00:00.000Z'],
         ['minute', '2026-04-15 12:59', '2026-04-15T12:59:00.000Z', '2026-04-15T13:00:00.000Z'],

@@ -37,6 +37,7 @@ import { isCountStar } from '../count-measure.js'
 import { buildRecordKeyQuery } from './processors/record-key-processor.js'
 import { buildMixedOwnerQuery } from './processors/mixed-owner-processor.js'
 import { buildGroupedCountQuery, buildSubtotalQuery } from './processors/grouped-count-processor.js'
+import { buildTimeJoinRollup } from './processors/time-join-rollup.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
 
 function materializeRelatedGroups(plan: QueryNode): RelatedAggregates['groups'] {
@@ -375,6 +376,13 @@ export class DrizzlePlanBuilder {
     const modifiedSelections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)
     const recordQuery = buildRecordKeyQuery(queryPlan, query, context, allCubes, modifiedSelections, selectFiltered, this.queryBuilder)
     if (recordQuery) return recordQuery
+
+    if (cteState.timeJoins.length) {
+      const rollup = buildTimeJoinRollup(
+        cteState.timeJoins, queryPlan, query, context, allCubes, primaryCubeBase, modifiedSelections, selectFiltered, this.queryBuilder
+      )
+      if (rollup) return rollup
+    }
 
     return buildGroupedCountQuery(
       queryPlan, query, context, allCubes, primaryCubeBase, modifiedSelections, selectFiltered, this.queryBuilder

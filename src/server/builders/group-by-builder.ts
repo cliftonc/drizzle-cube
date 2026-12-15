@@ -229,8 +229,9 @@ export class GroupByBuilder {
 
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
+      const timeBucketAlias = cteInfo.timeBucketAliases?.get(fieldName)
       const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (cteInfo.cteReason !== 'fanOutPrevention' && !cteInfo.subtotalRollup && matchingJoinKey?.sourceColumnObj) {
+      if (!timeBucketAlias && cteInfo.cteReason !== 'fanOutPrevention' && !cteInfo.subtotalRollup && matchingJoinKey?.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY with time granularity
         return this.dateTimeBuilder.buildTimeDimensionExpression(
           matchingJoinKey.sourceColumnObj,
@@ -240,7 +241,7 @@ export class GroupByBuilder {
       }
       // Parent and ranked subtotals use the projected bucket even on a join
       // key. SELECT and GROUP BY must agree for unmatched outer rows.
-      return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`
+      return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(timeBucketAlias ?? fieldName)}`
     }
 
     // Regular time dimension from non-CTE cube

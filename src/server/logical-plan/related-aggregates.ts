@@ -10,9 +10,10 @@ import type { Cube, Filter, Measure, PreAggregationCTEInfo, QueryContext, Relate
 import type { OptimiserEngineType } from './optimiser.js'
 import { getNonNullablePrimaryKey, isRecordKey } from './table-primary-key.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
+import { findTimeJoins, canRollUpTimePath, canMergeExtrema, type TimeJoin } from './time-join.js'
 import { refusal } from '../validation-diagnostic.js'
 import { hasDistinctRelationNames, multipliesRows } from './existence-joins.js'
-import { deduplicationRowSource } from './planner-utils.js'
+import { deduplicationRowSource, splitsSubtotal } from './planner-utils.js'
 import type { CTEPreAggregate, JoinRef, KeysDeduplication, MeasureRef, QueryNode, SimpleSource } from './types.js'
 import { canGroupChildCounts } from './grouped-count.js'
 import {
@@ -310,13 +311,14 @@ export function subtotalRequiresCte(
 
 /** The grouping inside the CTE must preserve every value the outer joins can distinguish. */
 function subtotalCanMergeJoinValues(
-  cte: CTEPreAggregate, plan: QueryNode, source: SimpleSource, engine?: OptimiserEngineType
+  cte: CTEPreAggregate, plan: QueryNode, source: SimpleSource, timeJoins: TimeJoin[], engine?: OptimiserEngineType
 ): boolean {
   const members = plan.dimensions.map(({ name }) => name).filter(name =>
     !plan.timeDimensions.some(time => time.name === name))
   const cteGroupsBy = (column: Column) =>
     cte.joinKeys.some(key => sameColumn(key.targetColumnObj, column)) ||
     Boolean(cte.downstreamJoinKeys?.some(edge => edge.joinKeys.some(key => sameColumn(key.sourceColumnObj, column)))) ||
+    timeJoins.some(join => join.source.cube.name === cte.cube.name && sameColumn(join.key.sourceColumnObj, column)) ||
     Boolean(projectedColumnDimension(cte.cube.cube, column, members))
   const mergesJoinValues = (groupedKey?: Column, joinedKey?: Column, groupedKeyOnLeft = false) => {
     if (!groupedKey || !joinedKey) return false
@@ -395,23 +397,6 @@ function groupFixesParent(
   )
   return !cte || (cte.joinKeys.every(({ targetColumnObj }) => fixed(targetColumnObj)) &&
     !cte.downstreamJoinKeys?.some(edge => edge.joinKeys.some(({ sourceColumnObj }) => !fixed(sourceColumnObj))))
-}
-
-/** A cross-owner OR can make the child population different for each primary row. */
-function splitsSubtotal(filter: Filter, owner: string): boolean {
-  if ('member' in filter) return false
-  if (filter.or) {
-    const sides = new Set(flattenFilters(filter.or).map(({ member }) => member.split('.')[0] === owner))
-    return sides.size > 1
-  }
-  return filter.and?.some(child => splitsSubtotal(child, owner)) ?? false
-}
-
-// A SQLite aggregate result loses the argument's collation. Only an
-// INTEGER PRIMARY KEY rules out stored text regardless of column affinity.
-function canMergeExtrema(measure: Measure, engine?: OptimiserEngineType) {
-  return (measure.type === 'min' || measure.type === 'max') &&
-    (engine !== 'sqlite' || (is(measure.sql, Column) && isRecordKey(measure.sql.table, [measure.sql], engine)))
 }
 
 // The lookup comparison can match multiple separately grouped child keys.
@@ -673,6 +658,7 @@ function unprojectedGroups(plan: QueryNode, executesKeys: boolean, cteCubes: Set
 
 interface FallbackQuery {
   plan: QueryNode
+  effectiveQuery: SemanticQuery
   source: SimpleSource
   legacyKeys?: KeysDeduplication
   cubes: Map<string, Cube>
@@ -901,14 +887,21 @@ function unsafeAggregateMembers(analysis: FallbackAnalysis, children: ChildSubto
   const { executesKeys, requestedMembers, legacyKeyMergesRecords, canCombineByKey, downstreamMayRepeatPrimary } = selection
   const { repeatedSubtotals, rollup } = children
   const { members, mixedOwners, multiplied, related } = inspectAggregateInputs(analysis, children)
+  const timeJoins = source.ctes.length < 2 ? [] :
+    findTimeJoins(source.ctes.map(cte => ({ ...cte, cube: cte.cube.cube })))
   const changesJoinMatches = !executesKeys && source.ctes.some(cte =>
     (mixedOwners || cte.cteReason === 'fanOutPrevention' || repeatedSubtotals.includes(cte)) &&
-    (subtotalCanMergeJoinValues(cte, plan, source, engine) ||
+    (subtotalCanMergeJoinValues(cte, plan, source, timeJoins, engine) ||
       usesCustomParentComparison(cte, parentJoins.get(cte.cube.name), primary)))
+  if (!changesJoinMatches && !query.legacyKeys && canRollUpTimePath(query, timeJoins)) return new Set<string>()
+  // Ordinary grouping can count a primary row once per timestamp or
+  // junction link even when both parent measures are duplicate-insensitive.
+  const needsTimeRollup = !query.legacyKeys && mixedOwners && timeJoins.length > 0 &&
+    (timeJoins.some(join => join.canSplit) || source.joins.some(join => join.junctionTable))
   // A complete parent group still cannot repair an already inflated regular
   // sum. Neither plain dimensions nor a scalar query imply join uniqueness.
   const unsafeRegularRows = executesKeys && mixedOwners && !canCombineByKey
-  if (changesJoinMatches || (!members.size && (legacyKeyMergesRecords || unsafeRegularRows))) {
+  if (changesJoinMatches || (!members.size && (legacyKeyMergesRecords || unsafeRegularRows || needsTimeRollup))) {
     for (const member of requestedMembers) members.add(member)
   }
   // A correlated expression refers to the original table, which has been
@@ -929,6 +922,7 @@ function unsafeAggregateMembers(analysis: FallbackAnalysis, children: ChildSubto
 /** Bind fixed-parent subtotals to the final grouping and refuse unsafe mixed-owner rollups. */
 export function resolveAggregateFallback(
   plan: QueryNode,
+  effectiveQuery: SemanticQuery,
   cubes: Map<string, Cube>,
   context: QueryContext,
   engine?: OptimiserEngineType
@@ -939,7 +933,7 @@ export function resolveAggregateFallback(
   if (source.type !== 'simpleSource' || source.relatedAggregates) return plan
   if (!engine && is(resolveCubeBase(source.primaryCube.cube, context).from, SQLiteTable)) engine = 'sqlite'
 
-  const query = { plan, source, legacyKeys, cubes, context, engine }
+  const query = { plan, effectiveQuery, source, legacyKeys, cubes, context, engine }
   const grouping = fallbackGrouping(query)
   if (!grouping) return plan
   const analysis = { query, grouping, selection: fallbackSelection(query, grouping) }
