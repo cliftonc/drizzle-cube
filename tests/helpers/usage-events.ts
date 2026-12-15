@@ -44,6 +44,16 @@ export const oversizedBatch = {
   padding: 'x'.repeat(USAGE_EVENT_LIMITS.maxBatchBytes)
 }
 
+export const invalidEventBatches = [
+  ['an unknown event name', 400, unknownEventBatch],
+  ['a body over the byte bound', 413, oversizedBatch],
+  ['more events than the count bound', 413, tooManyEventsBatch]
+] as const
+
+// Whitespace counts on the wire but disappears when parsed. Without a
+// Content-Length, only the adapter's raw body limit can reject this batch.
+export const paddedEventBody = JSON.stringify({ events: [viewEvent()] }) + ' '.repeat(USAGE_EVENT_LIMITS.maxBatchBytes)
+
 /** Options with one sink that records every batch, identifying people by `userId` and tenants by `organisationId`. */
 export function recordingUsageEvents(overrides: Partial<UsageEventsOptions> = {}) {
   const batches: UsageEvent[][] = []

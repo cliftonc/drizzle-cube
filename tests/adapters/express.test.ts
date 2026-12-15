@@ -13,11 +13,10 @@ import { testSecurityContexts } from '../helpers/enhanced-test-data'
 import { createTestCubesForCurrentDatabase } from '../helpers/test-cubes'
 import {
   batchClaimingUser,
-  oversizedBatch,
+  invalidEventBatches,
+  paddedEventBody,
   recordedUserIds,
   recordingUsageEvents,
-  tooManyEventsBatch,
-  unknownEventBatch,
   viewEvent
 } from '../helpers/usage-events'
 
@@ -576,11 +575,16 @@ describe('Express Adapter', () => {
       await vi.waitFor(() => expect(recordedUserIds(batches)).toEqual(['1']))
     })
 
-    it.each([
-      ['an unknown event name', 400, unknownEventBatch],
-      ['a body over the byte bound', 413, oversizedBatch],
-      ['more events than the count bound', 413, tooManyEventsBatch]
-    ])('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
+    it('rejects an oversized raw batch with a small parsed body', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options }))
+      const req = request(eventsApp).post('/cubejs-api/v1/events').set('Content-Type', 'application/json')
+      req.write(paddedEventBody)
+      await req.expect(413)
+      expect(batches).toEqual([])
+    })
+
+    it.each(invalidEventBatches)('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
       const { options, batches } = recordingUsageEvents()
       const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options }))
 

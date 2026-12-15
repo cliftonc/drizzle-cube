@@ -14,11 +14,10 @@ import { testSecurityContexts } from '../helpers/enhanced-test-data'
 import { createTestCubesForCurrentDatabase } from '../helpers/test-cubes'
 import {
   batchClaimingUser,
-  oversizedBatch,
+  invalidEventBatches,
+  paddedEventBody,
   recordedUserIds,
   recordingUsageEvents,
-  tooManyEventsBatch,
-  unknownEventBatch,
   viewEvent
 } from '../helpers/usage-events'
 
@@ -641,11 +640,7 @@ describe('Fastify Adapter', () => {
       })
     })
 
-    it.each([
-      ['an unknown event name', 400, unknownEventBatch],
-      ['a body over the byte bound', 413, oversizedBatch],
-      ['more events than the count bound', 413, tooManyEventsBatch]
-    ])('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
+    it.each(invalidEventBatches)('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
       const { options, batches } = recordingUsageEvents()
       await withEventsApp({ usageEvents: options }, async (eventsApp) => {
         const response = await eventsApp.inject({ method: 'POST', url: '/cubejs-api/v1/events', payload: body })
@@ -656,7 +651,7 @@ describe('Fastify Adapter', () => {
 
     it.each([
       ['malformed JSON', 400, (): string => '{"events":'],
-      ['an oversized streamed body', 413, (): Readable => Readable.from([Buffer.alloc(70 * 1024, ' ')])]
+      ['an oversized streamed body', 413, (): Readable => Readable.from([Buffer.from(paddedEventBody)])]
     ] as const)('preserves the parser status for %s', async (_label, status, payload) => {
       const { options, batches } = recordingUsageEvents()
       await withEventsApp({ usageEvents: options }, async (eventsApp) => {
