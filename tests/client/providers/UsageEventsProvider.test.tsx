@@ -317,6 +317,25 @@ describe('UsageEventsProvider', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
+  it('cancels a delayed retry when a different batch gets a 404', async () => {
+    serveMeta(metaWithSink)
+    const { emit, metaLoaded } = renderEmitter()
+    await metaLoaded()
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents')
+      .mockRejectedValueOnce(new CubeQueryError('Queue full', 503))
+      .mockRejectedValueOnce(new CubeQueryError('Not found', 404))
+      .mockResolvedValue(undefined)
+    vi.useFakeTimers()
+
+    emit('dashboard.view', VIEW)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send).toHaveBeenCalledTimes(1)
+
+    emit('portlet.export', EXPORT)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
   it('drops a batch refused with 429 without retrying it', async () => {
     serveMeta(metaWithSink)
     const events = createUsageEventsHandler([429, 202])

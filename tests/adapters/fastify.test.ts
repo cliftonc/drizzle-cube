@@ -674,6 +674,28 @@ describe('Fastify Adapter', () => {
       })
     })
 
+    it('returns 500 when a host parsing hook throws a non-Error value', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const host = Fastify({ logger: false })
+      host.addHook('preParsing', async () => {
+        throw 'Host parsing hook failed'
+      })
+      try {
+        await host.register(cubePlugin, createPluginOptions({ usageEvents: options }))
+        const response = await host.inject({
+          method: 'POST',
+          url: '/cubejs-api/v1/events',
+          payload: { events: [viewEvent()] }
+        })
+
+        expect(response.statusCode).toBe(500)
+        expect(response.json()).toEqual({ error: 'Host parsing hook failed', status: 500 })
+        expect(batches).toEqual([])
+      } finally {
+        await host.close()
+      }
+    })
+
     it("leaves a host's own POST at the events path to the host when no sink is registered", async () => {
       const host = Fastify({ logger: false })
       host.post('/cubejs-api/v1/events', async () => ({ host: true }))

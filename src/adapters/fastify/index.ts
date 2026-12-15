@@ -321,6 +321,8 @@ export const cubePlugin: FastifyPluginCallback<FastifyAdapterOptions> = function
     fastify.post(`${basePath}/events`, {
       bodyLimit: Math.min(bodyLimit, USAGE_EVENT_LIMITS.maxBatchBytes),
       errorHandler: (error, _request, reply) => {
+        // Fastify sends rethrown non-Error values as successful replies.
+        if (!(error instanceof Error)) throw new Error(String(error))
         const status = error.statusCode
         if (status === undefined || status < 400 || status >= 500) throw error
         reply.status(status).send(formatErrorResponse(error, status))
