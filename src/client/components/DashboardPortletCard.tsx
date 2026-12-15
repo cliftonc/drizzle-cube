@@ -1,20 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AnalyticsPortletProps,
   AnalyticsPortletRef,
   ChartAxisConfig,
   ChartDisplayConfig,
   ChartExportHandler,
-  ChartProps,
-  ChartType,
-  DashboardFilter,
-  DashboardFilterMapping,
-  DateRangeHint,
   PortletFreshness
 } from '../types.js'
 import AnalyticsPortlet from './AnalyticsPortlet.js'
 import { useChartConfig } from '../charts/lazyChartConfigRegistry.js'
-import type { ColorPalette } from '../utils/colorPalettes.js'
 import { useDashboardStore, type PortletDebugDataEntry } from '../stores/dashboardStore.js'
 import { ensureAnalysisConfig } from '../utils/configMigration.js'
 import { mappingIncludesFilter, getUnreachableUniversalTimeFilters } from '../utils/filterUtils.js'
@@ -33,48 +27,24 @@ interface PortletChartBodyProps {
   isTransparent: boolean
   setChartContainerRef: (el: HTMLDivElement | null) => void
   setPortletComponentRef: (el: AnalyticsPortletRef | null) => void
-  renderQuery: string
-  renderChartType: ChartType
-  renderChartConfig: unknown
-  renderDisplayConfig: unknown
-  dashboardFilters?: DashboardFilter[]
-  dashboardFilterMapping?: DashboardFilterMapping
-  autoGranularity: boolean
-  dateRangeHint?: DateRangeHint
-  eagerLoad: boolean
+  chartProps: AnalyticsPortletProps
   hasIntervalRefresh: boolean
-  title: string
   isMarkdownAutoHeight: boolean
-  colorPalette?: ColorPalette
-  loadingComponent?: ReactNode
   onDebugDataReady: (data: PortletDebugDataEntry) => void
   onFreshnessChange?: (freshness: PortletFreshness) => void
   onExportReady?: (handler: ChartExportHandler | null) => void
-  onExported?: ChartProps['onExported']
 }
 
 const PortletChartBody = React.memo(function PortletChartBody({
   isTransparent,
   setChartContainerRef,
   setPortletComponentRef,
-  renderQuery,
-  renderChartType,
-  renderChartConfig,
-  renderDisplayConfig,
-  dashboardFilters,
-  dashboardFilterMapping,
-  autoGranularity,
-  dateRangeHint,
-  eagerLoad,
+  chartProps,
   hasIntervalRefresh,
-  title,
   isMarkdownAutoHeight,
-  colorPalette,
-  loadingComponent,
   onDebugDataReady,
   onFreshnessChange,
-  onExportReady,
-  onExported,
+  onExportReady
 }: PortletChartBodyProps) {
   return (
     <div
@@ -83,24 +53,12 @@ const PortletChartBody = React.memo(function PortletChartBody({
     >
       <AnalyticsPortlet
         ref={setPortletComponentRef}
-        query={renderQuery}
-        chartType={renderChartType}
-        chartConfig={renderChartConfig as Record<string, unknown> | undefined}
-        displayConfig={renderDisplayConfig as Record<string, unknown> | undefined}
-        dashboardFilters={dashboardFilters}
-        dashboardFilterMapping={dashboardFilterMapping}
-        autoGranularity={autoGranularity}
-        dateRangeHint={dateRangeHint}
-        eagerLoad={eagerLoad}
+        {...chartProps}
         hasIntervalRefresh={hasIntervalRefresh}
-        title={title}
         height={isMarkdownAutoHeight ? 'auto' : '100%'}
-        colorPalette={colorPalette}
-        loadingComponent={loadingComponent}
         onDebugDataReady={onDebugDataReady}
         onFreshnessChange={onFreshnessChange}
         onExportReady={onExportReady}
-        onExported={onExported}
       />
     </div>
   )
@@ -300,40 +258,36 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
       }
     : undefined
 
-  // Expand hands the host the exact properties this card gives AnalyticsPortlet,
-  // so a chart that the host renders from them shows the same data and shares
-  // the card's query cache entry. Only offered in view mode: edit mode and
-  // filter selection mode own the card actions.
+  // The card and its expanded copy share a query and export attribution.
+  const chartProps = useMemo<AnalyticsPortletProps>(() => ({
+    query: renderQuery,
+    chartType: renderChartType,
+    chartConfig: renderChartConfig as ChartAxisConfig | undefined,
+    displayConfig: renderDisplayConfig as ChartDisplayConfig | undefined,
+    dashboardFilters,
+    dashboardFilterMapping: portlet.dashboardFilterMapping,
+    autoGranularity,
+    dateRangeHint,
+    eagerLoad,
+    title: portlet.title,
+    colorPalette,
+    loadingComponent,
+    onExported
+  }), [
+    renderQuery, renderChartType, renderChartConfig, renderDisplayConfig, dashboardFilters,
+    portlet.dashboardFilterMapping, autoGranularity, dateRangeHint, eagerLoad, portlet.title,
+    colorPalette, loadingComponent, onExported
+  ])
+
   const handleExpand = useMemo(() => {
     if (!onPortletExpand || isEditMode || isInSelectionMode) return undefined
-    return () => {
-      const chartProps: AnalyticsPortletProps = {
-        query: renderQuery,
-        chartType: renderChartType,
-        chartConfig: renderChartConfig as ChartAxisConfig | undefined,
-        displayConfig: renderDisplayConfig as ChartDisplayConfig | undefined,
-        dashboardFilters,
-        dashboardFilterMapping: portlet.dashboardFilterMapping,
-        autoGranularity,
-        dateRangeHint,
-        eagerLoad,
-        title: portlet.title,
-        colorPalette,
-        loadingComponent,
-        onExported
-      }
-      onPortletExpand({
-        portletId: portlet.id,
-        title: portlet.title,
-        chartProps,
-        viewState: portletComponentRef.current?.getViewState() ?? {}
-      })
-    }
-  }, [
-    onPortletExpand, isEditMode, isInSelectionMode, renderQuery, renderChartType,
-    renderChartConfig, renderDisplayConfig, dashboardFilters, portlet.dashboardFilterMapping,
-    autoGranularity, dateRangeHint, eagerLoad, portlet.title, portlet.id, colorPalette, loadingComponent, onExported
-  ])
+    return () => onPortletExpand({
+      portletId: portlet.id,
+      title: portlet.title,
+      chartProps: { ...chartProps },
+      viewState: portletComponentRef.current?.getViewState() ?? {}
+    })
+  }, [onPortletExpand, isEditMode, isInSelectionMode, portlet.id, portlet.title, chartProps])
 
   const handleSetChartContainerRef = useCallback((el: HTMLDivElement | null) => {
     chartContainerRef.current = el
@@ -424,24 +378,12 @@ const DashboardPortletCard = React.memo(function DashboardPortletCard({
         isTransparent={isTransparentContent}
         setChartContainerRef={handleSetChartContainerRef}
         setPortletComponentRef={handleSetPortletComponentRef}
-        renderQuery={renderQuery}
-        renderChartType={renderChartType}
-        renderChartConfig={renderChartConfig}
-        renderDisplayConfig={renderDisplayConfig}
-        dashboardFilters={dashboardFilters}
-        dashboardFilterMapping={portlet.dashboardFilterMapping}
-        autoGranularity={autoGranularity}
-        dateRangeHint={dateRangeHint}
-        eagerLoad={eagerLoad}
+        chartProps={chartProps}
         hasIntervalRefresh={!!effectiveRefresh}
-        title={portlet.title}
         isMarkdownAutoHeight={isMarkdownAutoHeight}
-        colorPalette={colorPalette}
-        loadingComponent={loadingComponent}
         onDebugDataReady={handleDebugDataReady}
         onFreshnessChange={setFreshness}
         onExportReady={chartExportEnabled ? handleExportReady : undefined}
-        onExported={onExported}
       />
     </div>
   )

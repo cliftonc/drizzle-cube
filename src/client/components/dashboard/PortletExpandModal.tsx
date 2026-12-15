@@ -11,24 +11,7 @@
 import Modal from '../Modal.js'
 import AnalyticsPortlet from '../AnalyticsPortlet.js'
 import { useDashboardStore } from '../../stores/dashboardStore.js'
-import type { PortletExpandPayload } from '../../types.js'
 import { DashboardUsageProvider } from '../../usage-events/DashboardUsageContext.js'
-
-function ExpandedPortletChart({ expandedPortlet }: { expandedPortlet: PortletExpandPayload }) {
-  // eagerLoad: the modal is a fixed overlay, outside the dashboard scroll
-  // container that lazy loading observes, and it is visible at once. The
-  // expanded copy of a card never counts as a dashboard view.
-  return (
-    <DashboardUsageProvider value={null}>
-      <AnalyticsPortlet
-        {...expandedPortlet.chartProps}
-        eagerLoad
-        initialViewState={expandedPortlet.viewState}
-        height="100%"
-      />
-    </DashboardUsageProvider>
-  )
-}
 
 export default function PortletExpandModal() {
   const expandedPortlet = useDashboardStore(state => state.expandedPortlet)
@@ -46,7 +29,15 @@ export default function PortletExpandModal() {
     >
       <div className="dc:h-full dc:flex dc:flex-col">
         <div className="dc:flex-1 dc:min-h-0 dc:flex dc:flex-col dc:px-2 dc:py-3 dc:md:px-4 dc:md:py-4">
-          <ExpandedPortletChart expandedPortlet={expandedPortlet} />
+          {/* The overlay is visible immediately. Only the source card counts toward a view. */}
+          <DashboardUsageProvider value={null}>
+            <AnalyticsPortlet
+              {...expandedPortlet.chartProps}
+              eagerLoad
+              initialViewState={expandedPortlet.viewState}
+              height="100%"
+            />
+          </DashboardUsageProvider>
         </div>
       </div>
     </Modal>
