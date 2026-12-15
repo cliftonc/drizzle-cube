@@ -25,14 +25,9 @@ interface PendingFilterChange {
 }
 
 /**
- * The `dashboard.filter_change` attributes of a requested filter, or null for a
- * group filter, which the event can't describe. The universal time filter has
- * no cube member of its own, so its event leaves the member out. They hold the
- * number of values and the length of a date range in days, never the values or
- * dates themselves. The reached portlets
- * are those whose mapping includes the filter, in dashboard order; an ID the
- * catalog would refuse is left out, and so is any past its list limit, so the
- * event is never dropped for them.
+ * Report counts and range length without values or dates. Groups have no
+ * single member, and the universal time filter omits the member. Keep valid
+ * portlet IDs in dashboard order up to the catalog limit.
  */
 function filterChangeAttributes(changed: DashboardFilter, portlets: readonly PortletConfig[]): UsageEventAttributes | null {
   if (!('member' in changed.filter)) return null
