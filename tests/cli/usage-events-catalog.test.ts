@@ -19,9 +19,9 @@ const viewEvent = {
   timestamp: '2026-12-07T21:55:00.000Z',
   schemaVersion: 1,
   attributes: {
-    [A.dashboardId]: 'dash-42',
-    [A.visitId]: '9d1c2b7e-1111-4a2b-8c3d-444455556666',
-    [A.entryType]: 'automatic'
+    'drizzle_cube.dashboard.id': 'dash-42',
+    'drizzle_cube.visit.id': '9d1c2b7e-1111-4a2b-8c3d-444455556666',
+    'drizzle_cube.entry_type': 'automatic'
   }
 }
 
@@ -44,23 +44,23 @@ describe('usage-event catalog', () => {
     ['a filter change', {
       name: 'dashboard.filter_change',
       attributes: {
-        [A.dashboardId]: 'dash-42',
-        [A.visitId]: 'visit-1',
-        [A.filterMember]: 'Employees.createdAt',
-        [A.filterOperator]: 'inDateRange',
-        [A.filterValueCount]: 1,
-        [A.filterRangeDays]: 30,
-        [A.filterPortletIds]: ['portlet-1', 'portlet-2']
+        'drizzle_cube.dashboard.id': 'dash-42',
+        'drizzle_cube.visit.id': 'visit-1',
+        'drizzle_cube.filter.member': 'Employees.createdAt',
+        'drizzle_cube.filter.operator': 'inDateRange',
+        'drizzle_cube.filter.value_count': 1,
+        'drizzle_cube.filter.range_days': 30,
+        'drizzle_cube.filter.portlet_ids': ['portlet-1', 'portlet-2']
       }
     }],
     ['an export', {
       name: 'portlet.export',
       attributes: {
-        [A.dashboardId]: 'dash-42',
-        [A.visitId]: 'visit-1',
-        [A.portletId]: 'portlet-1',
-        [A.exportFormat]: 'xlsx',
-        [A.exportRowCount]: 120
+        'drizzle_cube.dashboard.id': 'dash-42',
+        'drizzle_cube.visit.id': 'visit-1',
+        'drizzle_cube.portlet.id': 'portlet-1',
+        'drizzle_cube.export.format': 'xlsx',
+        'drizzle_cube.export.row_count': 120
       }
     }]
   ])('accepts %s event at its first schema version', (_label, event) => {
