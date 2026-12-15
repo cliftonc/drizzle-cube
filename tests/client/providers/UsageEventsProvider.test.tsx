@@ -59,6 +59,7 @@ const baseMeta = {
 const metaWithSink = { ...baseMeta, usageEvents: mockUsageEventsMeta }
 
 interface ProviderProps {
+  queryClient?: ReturnType<typeof createTestQueryClient>
   token?: string
   apiOptions?: CubeApiOptions
   usageEvents?: UsageEventsClientOptions
@@ -75,9 +76,9 @@ function renderEmitter(initial: ProviderProps = {}) {
     return null
   }
 
-  function tree({ token, apiOptions = { apiUrl: API_URL }, usageEvents }: ProviderProps) {
+  function tree({ token, apiOptions = { apiUrl: API_URL }, usageEvents, queryClient: cache = queryClient }: ProviderProps) {
     return (
-      <CubeProvider apiOptions={apiOptions} token={token} usageEvents={usageEvents} queryClient={queryClient} enableBatching={false}>
+      <CubeProvider apiOptions={apiOptions} token={token} usageEvents={usageEvents} queryClient={cache} enableBatching={false}>
         <Probe />
       </CubeProvider>
     )
@@ -179,6 +180,21 @@ describe('UsageEventsProvider', () => {
       authorization: 'token-a',
       events: [{ name: 'dashboard.filter_change', attributes: FILTER_CHANGE }]
     }]))
+  })
+
+  it('ignores an old cache after replacing it and immediately unmounting', async () => {
+    const old = createHeldMetaHandler(metaWithSink)
+    const events = createUsageEventsHandler()
+    server.use(old.handler, events.handler)
+    const provider = renderEmitter({ token: 'token-a' })
+    await settle()
+    serveMeta(baseMeta)
+    provider.rerender({ token: 'token-b', queryClient: createTestQueryClient() })
+    provider.emit('dashboard.view', VIEW)
+    provider.unmount()
+    old.release()
+    await settle()
+    expect(events.requests).toHaveLength(0)
   })
 
   it('drops held events if the original metadata request is cancelled after unmount', async () => {

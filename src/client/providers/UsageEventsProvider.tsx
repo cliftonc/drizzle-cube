@@ -257,11 +257,12 @@ export function UsageEventsProvider({ getClientContext, children }: UsageEventsP
     queue.setSupportedEvents(meta ? parseSupportedEvents(meta.usageEvents) : undefined)
   }, [queue, meta])
 
-  const mounted = useRef(false)
+  const generation = useRef(0)
   useEffect(() => {
-    mounted.current = true
+    // Only the last effect may finish the queue. A cache replacement or
+    // StrictMode replay invalidates any earlier cleanup, even after unmount.
+    const current = ++generation.current
     return () => {
-      mounted.current = false
       // A workspace switch may unmount us before /meta resolves. Even an
       // empty queue may receive a filter change during child cleanup.
       if (!queue.awaitingMetadata) return
@@ -271,7 +272,7 @@ export function UsageEventsProvider({ getClientContext, children }: UsageEventsP
       if (!result) return
       void Promise.resolve(result).then(
         ({ meta: resolved }) => {
-          if (!mounted.current && queue.awaitingMetadata) {
+          if (generation.current === current && queue.awaitingMetadata) {
             queue.setSupportedEvents(parseSupportedEvents(resolved?.usageEvents))
           }
         },
