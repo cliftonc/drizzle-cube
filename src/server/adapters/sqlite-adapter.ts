@@ -112,9 +112,8 @@ export class SQLiteAdapter extends BaseDatabaseAdapter {
         // Start of month: 2023-05-01 00:00:00
         return sql`datetime(${fieldExpr}, 'unixepoch', 'start of month')`
       case 'week':
-        // Start of week (Monday): Use SQLite's weekday modifier
-        // weekday 1 = Monday, so go to Monday then back 6 days to get start of week
-        return sql`date(datetime(${fieldExpr}, 'unixepoch'), 'weekday 1', '-6 days')`
+        // SQLite advances to the next matching weekday, including the starting day.
+        return sql`date(datetime(${fieldExpr}, 'unixepoch'), '-6 days', 'weekday 1')`
       case 'day':
         // Start of day: 2023-05-15 00:00:00
         return sql`datetime(${fieldExpr}, 'unixepoch', 'start of day')`

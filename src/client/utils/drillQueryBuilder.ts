@@ -382,7 +382,7 @@ function buildDrillDownQuery(
       ...timeDim,
       granularity: option.targetGranularity,
       // Update date range to filter to the clicked period
-      dateRange: getDateRangeForPeriod(String(xValue), currentGranularity || 'month')
+      dateRange: getDateRangeForPeriod(xValue, currentGranularity || 'month')
     }]
 
     return {
@@ -591,7 +591,7 @@ function buildDetailsQuery(
   if (xAxisDimension && xValue !== undefined && xValue !== null && xValue !== '') {
     const timeDimension = query.timeDimensions?.find(td => td.dimension === xAxisDimension)
     const bucketRange = timeDimension?.granularity
-      ? getDetailsBucketRange(String(xValue), timeDimension.granularity)
+      ? getUtcBucketRange(xValue, timeDimension.granularity)
       : null
     if (bucketRange && !isTargetTimeDimension) {
       // The category axis must not include empty months from the original date range.
@@ -644,66 +644,65 @@ function buildDetailsQuery(
 }
 
 /**
- * Get UTC boundaries for the clicked Details bucket, with an exclusive end.
+ * Get UTC boundaries for the clicked time bucket, with an exclusive end.
  * @param periodValue - The clicked time bucket value.
  * @param granularity - The source time dimension's granularity.
  * @returns Bucket boundaries, or null when the bucket cannot be resolved.
  */
-function getDetailsBucketRange(periodValue: string, granularity: string): [string, string] | null {
-  const quarter = /^(\d{4})-Q([1-4])$/.exec(periodValue)
-  let normalizedValue = quarter
-    ? `${quarter[1]}-${String((Number(quarter[2]) - 1) * 3 + 1).padStart(2, '0')}-01`
-    : periodValue.replace(' ', 'T')
-  if (normalizedValue.includes('T') && !/(Z|[+-]\d{2}:?\d{2})$/i.test(normalizedValue)) {
-    normalizedValue += 'Z'
+function getUtcBucketRange(periodValue: unknown, granularity: string): [string, string] | null {
+  let value = periodValue instanceof Date ? periodValue.getTime() : String(periodValue)
+  if (typeof value === 'string') {
+    const quarter = /^(\d{4})-Q([1-4])$/.exec(value)
+    const timestamp = /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})[T ](.+)$/.exec(value)
+    if (quarter) {
+      const month = String((Number(quarter[2]) - 1) * 3 + 1).padStart(2, '0')
+      value = `${quarter[1]}-${month}-01`
+    } else if (timestamp) {
+      let time = timestamp[2]
+      if (/[+-]\d{2}$/.test(time)) {
+        time += ':00'
+      } else if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(time)) {
+        time += 'Z'
+      }
+      value = `${timestamp[1]}T${time}`
+    }
   }
-  const date = new Date(normalizedValue)
+  const date = new Date(value)
   if (isNaN(date.getTime())) return null
 
-  const year = date.getUTCFullYear()
   const month = date.getUTCMonth()
   const day = date.getUTCDate()
-  const hour = date.getUTCHours()
-  const minute = date.getUTCMinutes()
-  const second = date.getUTCSeconds()
   let start: number
   let end: number
 
   switch (granularity) {
     case 'year':
-      start = Date.UTC(year, 0, 1)
-      end = Date.UTC(year + 1, 0, 1)
-      break
-    case 'quarter': {
-      const firstMonth = Math.floor(month / 3) * 3
-      start = Date.UTC(year, firstMonth, 1)
-      end = Date.UTC(year, firstMonth + 3, 1)
+    case 'quarter':
+    case 'month': {
+      const monthsPerBucket = granularity === 'year' ? 12 : granularity === 'quarter' ? 3 : 1
+      const firstMonth = month - month % monthsPerBucket
+      date.setUTCHours(0, 0, 0, 0)
+      start = date.setUTCMonth(firstMonth, 1)
+      end = date.setUTCMonth(firstMonth + monthsPerBucket)
       break
     }
-    case 'month':
-      start = Date.UTC(year, month, 1)
-      end = Date.UTC(year, month + 1, 1)
-      break
     case 'week':
-      // Preserve the week boundary reported by the query engine.
-      start = Date.UTC(year, month, day)
-      end = Date.UTC(year, month, day + 7)
-      break
     case 'day':
-      start = Date.UTC(year, month, day)
-      end = Date.UTC(year, month, day + 1)
+      // Start on the UTC date returned by the query, even for non-Monday weeks.
+      start = date.setUTCHours(0, 0, 0, 0)
+      end = date.setUTCDate(day + (granularity === 'week' ? 7 : 1))
       break
     case 'hour':
-      start = Date.UTC(year, month, day, hour)
-      end = Date.UTC(year, month, day, hour + 1)
+      start = date.setUTCMinutes(0, 0, 0)
+      end = date.setUTCHours(date.getUTCHours() + 1)
       break
     case 'minute':
-      start = Date.UTC(year, month, day, hour, minute)
-      end = Date.UTC(year, month, day, hour, minute + 1)
+      start = date.setUTCSeconds(0, 0)
+      end = date.setUTCMinutes(date.getUTCMinutes() + 1)
       break
     case 'second':
-      start = Date.UTC(year, month, day, hour, minute, second)
-      end = Date.UTC(year, month, day, hour, minute, second + 1)
+      start = date.setUTCMilliseconds(0)
+      end = date.setUTCSeconds(date.getUTCSeconds() + 1)
       break
     default:
       return null
@@ -713,64 +712,18 @@ function getDetailsBucketRange(periodValue: string, granularity: string): [strin
 
 /**
  * Get a date range for a specific period value
- * @param periodValue - The period value (e.g., '2024-01', 'Q1 2024', '2024')
+ * @param periodValue - The period value (e.g., '2024-01', '2024-Q1', '2024')
  * @param granularity - The current granularity
  * @returns Date range as [startDate, endDate] strings
  */
 function getDateRangeForPeriod(
-  periodValue: string,
+  periodValue: unknown,
   granularity: string
 ): [string, string] {
-  // This is a simplified implementation
-  // In production, you'd want more robust date parsing
-  const date = new Date(periodValue)
+  const range = getUtcBucketRange(periodValue, granularity)
+  if (!range) return [String(periodValue), String(periodValue)]
 
-  if (isNaN(date.getTime())) {
-    // If we can't parse, return the value as-is (let the server handle it)
-    return [periodValue, periodValue]
-  }
-
-  switch (granularity) {
-    case 'year': {
-      const year = date.getFullYear()
-      return [`${year}-01-01`, `${year}-12-31`]
-    }
-    case 'quarter': {
-      const year = date.getFullYear()
-      const quarter = Math.floor(date.getMonth() / 3)
-      const startMonth = quarter * 3
-      const endMonth = startMonth + 2
-      return [
-        `${year}-${String(startMonth + 1).padStart(2, '0')}-01`,
-        `${year}-${String(endMonth + 1).padStart(2, '0')}-${new Date(year, endMonth + 1, 0).getDate()}`
-      ]
-    }
-    case 'month': {
-      const year = date.getFullYear()
-      const month = date.getMonth()
-      const lastDay = new Date(year, month + 1, 0).getDate()
-      return [
-        `${year}-${String(month + 1).padStart(2, '0')}-01`,
-        `${year}-${String(month + 1).padStart(2, '0')}-${lastDay}`
-      ]
-    }
-    case 'week': {
-      // Get the start of the week (Monday)
-      const dayOfWeek = date.getDay()
-      const diff = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
-      const weekStart = new Date(date)
-      weekStart.setDate(date.getDate() + diff)
-      const weekEnd = new Date(weekStart)
-      weekEnd.setDate(weekStart.getDate() + 6)
-      return [
-        weekStart.toISOString().split('T')[0],
-        weekEnd.toISOString().split('T')[0]
-      ]
-    }
-    case 'day':
-    default: {
-      const dateStr = date.toISOString().split('T')[0]
-      return [dateStr, dateStr]
-    }
-  }
+  // Drill filters use inclusive calendar dates. Details uses the exclusive end.
+  const lastDay = new Date(Date.parse(range[1]) - 1)
+  return [range[0].split('T')[0], lastDay.toISOString().split('T')[0]]
 }

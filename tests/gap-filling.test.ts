@@ -734,30 +734,26 @@ describe('Gap Filling', () => {
     })
 
     it('should handle weekly granularity gap filling', async () => {
+      const period = { dimension: 'Productivity.date', dateRange: ['2024-01-01', '2024-01-28'] }
       const query = TestQueryBuilder.create()
         .measures(['Productivity.recordCount'])
-        .timeDimensions([{
-          dimension: 'Productivity.date',
-          granularity: 'week',
-          dateRange: ['2024-01-01', '2024-01-28'],
-          fillMissingDates: true
-        }])
+        .timeDimensions([{ ...period, granularity: 'week', fillMissingDates: true }])
         .order({ 'Productivity.date': 'asc' })
         .build()
 
       const result = await testExecutor.executeQuery(query)
+      const total = await testExecutor.executeQuery({ measures: query.measures, timeDimensions: [period] })
 
-      // Should have 4 weeks
       expect(result.data).toHaveLength(4)
+      expect(total.data).toHaveLength(1)
 
-      // Real values must survive gap filling (issue #849). Before the fix, the
-      // MySQL/SingleStore week expression kept the time-of-day so no real row
-      // matched a week bucket and every value was replaced with the 0 fill.
+      // A nonzero sum can still miss Monday rows assigned to the preceding week.
       const totalRecords = result.data.reduce(
         (sum, row) => sum + Number(row['Productivity.recordCount'] ?? 0),
         0
       )
       expect(totalRecords).toBeGreaterThan(0)
+      expect(totalRecords).toBe(Number(total.data[0]['Productivity.recordCount']))
     })
 
     it('should handle yearly granularity gap filling', async () => {
