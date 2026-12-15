@@ -21,7 +21,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { CubeQueryError, type CubeClient } from '../client/CubeClient.js'
-import { CUBE_META_QUERY_KEY } from '../hooks/queries/useCubeMetaQuery.js'
+import { loadedOrPendingCubeMeta } from '../hooks/queries/useCubeMetaQuery.js'
 import {
   USAGE_EVENT_LIMITS,
   usageEventBodyBytes,
@@ -31,7 +31,7 @@ import {
 } from '../../shared/usage-events/catalog.js'
 import { hasUsageEventControlCharacter, validateUsageEvent } from '../../shared/usage-events/validate.js'
 import { randomUuid } from '../usage-events/randomUuid.js'
-import type { CubeMeta, UsageEventPayload, UsageEventsClientOptions } from '../types.js'
+import type { UsageEventPayload, UsageEventsClientOptions } from '../types.js'
 import { useCubeApi } from './CubeApiProvider.js'
 import { useCubeMeta } from './CubeMetaContext.js'
 
@@ -259,20 +259,16 @@ export function UsageEventsProvider({ getClientContext, children }: UsageEventsP
 
   const generation = useRef(0)
   useEffect(() => {
-    // Only the last effect may finish the queue. A cache replacement or
-    // StrictMode replay invalidates any earlier cleanup, even after unmount.
+    // After a StrictMode replay, the live observer must decide the queue.
+    // Its cache may already have superseded the first cleanup's response.
     const current = generation.current + 1
     generation.current = current
     return () => {
       // A workspace switch may unmount us before /meta resolves. Even an
       // empty queue may receive a filter change during child cleanup.
       if (!queue.awaitingMetadata) return
-      const query = queryClient.getQueryCache().find<{ meta: CubeMeta }>({ queryKey: CUBE_META_QUERY_KEY })
-      if (!query) return
-      const result = query.state.data ?? (query.state.fetchStatus === 'fetching' ? query.promise : undefined)
-      if (!result) return
-      void Promise.resolve(result).then(
-        ({ meta: resolved }) => {
+      void loadedOrPendingCubeMeta(queryClient)?.then(
+        resolved => {
           if (generation.current === current && queue.awaitingMetadata) {
             queue.setSupportedEvents(parseSupportedEvents(resolved?.usageEvents))
           }
