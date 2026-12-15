@@ -28,13 +28,15 @@ function createChartMock(testId: string) {
 
 vi.mock('@modelcontextprotocol/ext-apps/react', () => ({
   useApp: ({ onAppCreated }: { onAppCreated?: (app: typeof mockApp) => void }) => {
+    const [app, setApp] = React.useState<typeof mockApp | null>(null)
     React.useEffect(() => {
       onAppCreated?.(mockApp)
-    }, [onAppCreated])
+      setApp(mockApp)
+    }, [])
 
     return {
-      app: mockApp,
-      isConnected: true,
+      app,
+      isConnected: app !== null,
       error: null,
     }
   },
