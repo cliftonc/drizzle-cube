@@ -222,11 +222,14 @@ export function createMetaHandler(meta: typeof mockMeta) {
  * while metadata is still loading.
  */
 export function createHeldMetaHandler(body: object) {
+  let markStarted = () => {}
+  const started = new Promise<void>(resolve => { markStarted = resolve })
   let release = () => {}
   const released = new Promise<void>(resolve => { release = resolve })
   const handler = http.get('*/cubejs-api/v1/meta', async () => {
+    markStarted()
     await released
     return HttpResponse.json(body)
   })
-  return { handler, release }
+  return { handler, started, release }
 }

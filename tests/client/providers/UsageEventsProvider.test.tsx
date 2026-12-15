@@ -5,13 +5,13 @@
  * and applies one response policy without logging errors.
  */
 
-import { CUBE_META_QUERY_KEY } from '../../../src/client/hooks/queries/useCubeMetaQuery'
-import { useCubeApi } from '../../../src/client/providers/CubeApiProvider'
 import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 
 import { CubeClient, CubeQueryError } from '../../../src/client/client/CubeClient'
+import { CUBE_META_QUERY_KEY } from '../../../src/client/hooks/queries/useCubeMetaQuery'
+import { useCubeApi } from '../../../src/client/providers/CubeApiProvider'
 import { CubeProvider } from '../../../src/client/providers/CubeProvider'
 import { useCubeMeta } from '../../../src/client/providers/CubeMetaContext'
 import { useUsageEvents, type UsageEventAttributes, type UsageEventEmitter } from '../../../src/client/providers/UsageEventsProvider'
@@ -69,7 +69,7 @@ interface ProviderProps {
 
 /** Renders CubeProvider with a probe that hands back the emitter and whether `/meta` has loaded. */
 function renderEmitter(initial: ProviderProps = {}, strict = false) {
-  const queryClient = createTestQueryClient()
+  const queryClient = initial.queryClient ?? createTestQueryClient()
   const probe: { emitter: UsageEventEmitter | null; metaLoaded: boolean } = { emitter: null, metaLoaded: false }
 
   let updateApiConfig: ReturnType<typeof useCubeApi>['updateApiConfig']
@@ -102,6 +102,12 @@ function renderEmitter(initial: ProviderProps = {}, strict = false) {
   }
 }
 
+function pendingMeta(client: ReturnType<typeof createTestQueryClient>) {
+  const request = client.getQueryCache().find({ queryKey: CUBE_META_QUERY_KEY })?.promise
+  if (!request) throw new Error('Expected a pending metadata request')
+  return request
+}
+
 /** Lets in-flight event requests and their responses finish. */
 function settle() {
   return act(() => new Promise(resolve => setTimeout(resolve, 30)))
@@ -125,7 +131,7 @@ describe('UsageEventsProvider', () => {
 
     emit('dashboard.view', VIEW)
     emit('portlet.export', EXPORT)
-    await settle()
+    await meta.started
     expect(events.requests).toHaveLength(0)
 
     meta.release()
@@ -149,34 +155,37 @@ describe('UsageEventsProvider', () => {
     const first = createHeldMetaHandler(enabled ? metaWithSink : baseMeta)
     const events = createUsageEventsHandler()
     server.use(first.handler, events.handler)
-    const a = renderEmitter({ token: 'token-a' })
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents')
+    const queryClient = createTestQueryClient()
+    const a = renderEmitter({ token: 'token-a', queryClient })
     a.emit('dashboard.view', VIEW)
-    await settle()
+    await first.started
+    const request = pendingMeta(queryClient)
     a.unmount()
 
     serveMeta(enabled ? baseMeta : metaWithSink)
     const b = renderEmitter({ token: 'token-b' })
     await b.metaLoaded()
     b.emit('dashboard.view', { ...VIEW, [A.dashboardId]: 'dash-2' })
-    await settle()
-    expect(events.requests).toHaveLength(enabled ? 0 : 1)
+    expect(send).toHaveBeenCalledTimes(enabled ? 0 : 1)
 
     first.release()
+    await act(async () => { await request })
     await waitFor(() => expect(events.requests).toHaveLength(1))
-    await settle()
+    expect(send).toHaveBeenCalledTimes(1)
     expect(events.requests).toMatchObject([{
       authorization: enabled ? 'token-a' : 'token-b',
       events: [{ attributes: { [A.dashboardId]: enabled ? 'dash-1' : 'dash-2' } }]
     }])
   })
 
-  it('sends a filter first reported during child cleanup after the provider unmounts', async () => {
+  it('sends a filter first reported just after the provider unmounts', async () => {
     const meta = createHeldMetaHandler(metaWithSink)
     const events = createUsageEventsHandler()
     server.use(meta.handler, events.handler)
     const a = renderEmitter({ token: 'token-a' })
     const send = a.bind()
-    await settle()
+    await meta.started
     a.unmount()
     send?.('dashboard.filter_change', FILTER_CHANGE)
     expect(events.requests).toHaveLength(0)
@@ -201,17 +210,21 @@ describe('UsageEventsProvider', () => {
       return HttpResponse.json(enabled ? metaWithSink : baseMeta)
     }), events.handler)
 
-    const provider = renderEmitter({ token: 'token-a' })
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents')
+    const queryClient = createTestQueryClient()
+    const provider = renderEmitter({ token: 'token-a', queryClient })
     provider.emit('dashboard.view', VIEW)
     await waitFor(() => expect(tokens).toEqual(['token-a']))
+    const request = pendingMeta(queryClient)
     provider.rerender({ token: 'token-b', queryClient: createTestQueryClient() })
     const nextView = { ...VIEW, [A.dashboardId]: 'dash-2', [A.visitId]: 'visit-2' }
     provider.emit('dashboard.view', nextView)
     release()
 
+    await request
     await provider.metaLoaded()
     await waitFor(() => expect(events.requests).toHaveLength(1))
-    await settle()
+    expect(send).toHaveBeenCalledTimes(1)
     expect(tokens).toEqual(['token-a', 'token-b'])
     expect(events.requests).toMatchObject([{
       authorization: firstEnabled ? 'token-a' : 'token-b',
@@ -256,9 +269,8 @@ describe('UsageEventsProvider', () => {
   })
 
   it('stops using already loaded metadata as soon as queryClient changes', async () => {
-    const events = createUsageEventsHandler()
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents')
     serveMeta(metaWithSink)
-    server.use(events.handler)
     const provider = renderEmitter({ token: 'token-a' })
     await provider.metaLoaded()
 
@@ -266,39 +278,45 @@ describe('UsageEventsProvider', () => {
     server.use(next.handler)
     provider.rerender({ token: 'token-b', queryClient: createTestQueryClient() })
     provider.emit('dashboard.view', VIEW)
+    await next.started
     next.release()
     await provider.metaLoaded()
-    await settle()
-    expect(events.requests).toHaveLength(0)
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('ignores an old cache after replacing it and immediately unmounting', async () => {
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents')
     const old = createHeldMetaHandler(metaWithSink)
-    const events = createUsageEventsHandler()
-    server.use(old.handler, events.handler)
-    const provider = renderEmitter({ token: 'token-a' })
-    await settle()
+    server.use(old.handler)
+    const a = createTestQueryClient()
+    const b = createTestQueryClient()
+    const provider = renderEmitter({ token: 'token-a', queryClient: a })
+    await old.started
+    const first = pendingMeta(a)
     serveMeta(baseMeta)
-    provider.rerender({ token: 'token-b', queryClient: createTestQueryClient() })
+    provider.rerender({ token: 'token-b', queryClient: b })
     provider.emit('dashboard.view', VIEW)
+    const second = pendingMeta(b)
     provider.unmount()
     old.release()
-    await settle()
-    expect(events.requests).toHaveLength(0)
+    await act(async () => { await Promise.all([first, second]) })
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('drops held events if the original metadata request is cancelled after unmount', async () => {
     const first = createHeldMetaHandler(metaWithSink)
-    const events = createUsageEventsHandler()
-    server.use(first.handler, events.handler)
-    const a = renderEmitter({ token: 'token-a' })
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents')
+    server.use(first.handler)
+    const queryClient = createTestQueryClient()
+    const a = renderEmitter({ token: 'token-a', queryClient })
     a.emit('dashboard.view', VIEW)
-    await settle()
+    await first.started
+    const request = pendingMeta(queryClient)
     a.unmount()
     await a.cancel()
     first.release()
-    await settle()
-    expect(events.requests).toHaveLength(0)
+    await expect(request).rejects.toThrow('CancelledError')
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('sends nothing, before or after /meta loads, when /meta has no usageEvents field', async () => {
