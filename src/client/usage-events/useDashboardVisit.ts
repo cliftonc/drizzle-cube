@@ -35,6 +35,8 @@ class DashboardVisit implements DashboardUsage {
   private usableResults = 0
   /** Whether the dashboard is mounted and following the page. */
   private active = false
+  /** A persisted pagehide leaves the next visit to the matching pageshow. */
+  private awaitingRestore = false
   /** When the page was hidden, while it stays hidden. */
   private hiddenAt: number | null = null
   /** Whether the page was hidden since the visit started or sent its view. */
@@ -77,19 +79,24 @@ class DashboardVisit implements DashboardUsage {
    * second mount does not send the view again.
    */
   start(): () => void {
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      this.awaitingRestore = true
+      this.releaseHeldView()
+    }
     const onVisibilityChange = () => {
       if (!isPageVisible()) {
         this.hiddenAt ??= Date.now()
         this.hiddenSinceVisitActivity = true
         return
       }
+      if (this.awaitingRestore) return
       const hiddenFor = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt
       this.hiddenAt = null
       if (hiddenFor >= NEW_VISIT_AFTER_HIDDEN_MS) {
         this.startVisit(this.mountEntryType)
-        // A restore from the back-forward cache can report the return to
-        // visible before its `pageshow`. Hold the view until the current task
-        // ends, so a `pageshow` right after this can still mark it `navigated`.
+        // If we missed pagehide, allow an immediately following pageshow to
+        // mark this visit as navigated.
         this.heldView = setTimeout(() => {
           this.releaseHeldView()
           this.sendViewIfDue()
@@ -105,7 +112,8 @@ class DashboardVisit implements DashboardUsage {
         // The return to visible has just started this visit
         this.entryType = 'navigated'
         this.releaseHeldView()
-      } else if (event.persisted && this.hiddenSinceVisitActivity) {
+      } else if (event.persisted && (this.awaitingRestore || this.hiddenSinceVisitActivity)) {
+        this.awaitingRestore = false
         this.hiddenAt = null
         this.startVisit('navigated')
       }
@@ -115,15 +123,19 @@ class DashboardVisit implements DashboardUsage {
 
     document.addEventListener('visibilitychange', onVisibilityChange)
     document.addEventListener('prerenderingchange', onPrerenderingChange)
+    window.addEventListener('pagehide', onPageHide)
     window.addEventListener('pageshow', onPageShow)
     this.active = true
     this.sendViewIfDue()
 
     return () => {
       this.active = false
+      // The visit can miss pageshow while its listeners are stopped.
+      this.awaitingRestore = false
       this.releaseHeldView()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       document.removeEventListener('prerenderingchange', onPrerenderingChange)
+      window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('pageshow', onPageShow)
     }
   }
@@ -148,7 +160,7 @@ class DashboardVisit implements DashboardUsage {
   }
 
   private sendViewIfDue(): void {
-    if (!this.active || this.counted || this.heldView !== null || this.usableResults === 0) return
+    if (!this.active || this.awaitingRestore || this.counted || this.heldView !== null || this.usableResults === 0) return
     if (!isPageVisible() || isPrerendering()) return
     this.counted = true
     this.hiddenSinceVisitActivity = false

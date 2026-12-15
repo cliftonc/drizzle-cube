@@ -4,7 +4,7 @@
  * `POST /events`, at the first usable result while the page is visible.
  */
 
-import { StrictMode, useEffect, useState, type ReactNode } from 'react'
+import React, { StrictMode, useEffect, useState, type ReactNode } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
@@ -253,6 +253,12 @@ function setVisibility(state: 'visible' | 'hidden') {
   })
 }
 
+function enterBackForwardCache() {
+  act(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+  })
+}
+
 function restoreFromBackForwardCache() {
   act(() => {
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
@@ -492,6 +498,37 @@ describe('dashboard view event', () => {
   })
 
   it.each([
+    { timing: 'while hidden', resultWhileHidden: true, hiddenFor: 60_000 },
+    { timing: 'between visibilitychange and pageshow', resultWhileHidden: false, hiddenFor: 60_000 },
+    { timing: 'while hidden for 30 minutes', resultWhileHidden: true, hiddenFor: THIRTY_MINUTES_MS }
+  ])('counts the first result received $timing on the restored visit', async ({ resultWhileHidden, hiddenFor }) => {
+    const pending = heldAnswer(query => rows(query, ROWS))
+    const { events, loads } = serve({ [COUNT]: pending.answer })
+    renderDashboard({ config: dashboard(portlet('p1', COUNT)), dashboardId: 'dash-1', entryType: 'automatic' })
+    await waitFor(() => expect(loads).toEqual([COUNT]))
+
+    setVisibility('hidden')
+    if (resultWhileHidden) {
+      await pending.release()
+      await screen.findByText('3 rows')
+    }
+    enterBackForwardCache()
+    vi.setSystemTime(Date.now() + hiddenFor)
+    setVisibility('visible')
+    if (!resultWhileHidden) {
+      await pending.release()
+      await screen.findByText('3 rows')
+    }
+    await settle()
+    expect(views(events)).toEqual([])
+
+    restoreFromBackForwardCache()
+    await waitFor(() => expect(views(events)).toEqual([viewEvent('dash-1', 'navigated')]))
+    await settle()
+    expect(views(events)).toEqual([viewEvent('dash-1', 'navigated')])
+  })
+
+  it.each([
     { order: 'pageshow before visibilitychange', pageshowFirst: true },
     { order: 'visibilitychange before pageshow', pageshowFirst: false }
   ])('starts a navigated visit on a back-forward cache restore ($order)', async ({ pageshowFirst }) => {
@@ -499,6 +536,7 @@ describe('dashboard view event', () => {
     renderDashboard({ config: dashboard(portlet('p1', COUNT)), dashboardId: 'dash-1', entryType: 'automatic' })
     await waitFor(() => expect(views(events)).toHaveLength(1))
 
+    enterBackForwardCache()
     setVisibility('hidden')
     if (pageshowFirst) {
       restoreFromBackForwardCache()
@@ -513,6 +551,32 @@ describe('dashboard view event', () => {
     const [first, second] = views(events)
     expect(views(events)).toEqual([viewEvent('dash-1', 'automatic'), viewEvent('dash-1', 'navigated')])
     expect(attribute(second, A.visitId)).not.toBe(attribute(first, A.visitId))
+  })
+
+  it.skipIf(!React.Activity)('reports a view when the dashboard resumes after missing pageshow while inactive', async () => {
+    const pending = heldAnswer(query => rows(query, ROWS))
+    const { events, loads } = serve({ [COUNT]: pending.answer })
+    const config = dashboard(portlet('p1', COUNT))
+    const queryClient = createTestQueryClient()
+    const tree = (mode: 'visible' | 'hidden') => (
+      <Providers queryClient={queryClient}>
+        <React.Activity mode={mode}>
+          <AnalyticsDashboard config={config} dashboardId="dash-1" entryType="automatic" />
+        </React.Activity>
+      </Providers>
+    )
+    const view = render(tree('visible'))
+    await waitFor(() => expect(loads).toEqual([COUNT]))
+
+    enterBackForwardCache()
+    setVisibility('hidden')
+    view.rerender(tree('hidden'))
+    setVisibility('visible')
+    restoreFromBackForwardCache()
+    view.rerender(tree('visible'))
+    await pending.release()
+
+    await waitFor(() => expect(views(events)).toEqual([viewEvent('dash-1', 'automatic')]))
   })
 
   it('starts one new visit when the page returns visible after 30 minutes and then reports a back-forward cache restore', async () => {
