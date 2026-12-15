@@ -13,12 +13,8 @@ import AnalyticsPortlet from '../AnalyticsPortlet.js'
 import { useDashboardStore } from '../../stores/dashboardStore.js'
 import type { PortletExpandPayload } from '../../types.js'
 import { DashboardUsageProvider } from '../../usage-events/DashboardUsageContext.js'
-import { usePortletExported } from '../../usage-events/usePortletExported.js'
 
 function ExpandedPortletChart({ expandedPortlet }: { expandedPortlet: PortletExpandPayload }) {
-  // An export the expanded chart runs itself is an export of the card
-  const onExported = usePortletExported(expandedPortlet.portletId)?.onExported
-
   // eagerLoad: the modal is a fixed overlay, outside the dashboard scroll
   // container that lazy loading observes, and it is visible at once. The
   // expanded copy of a card never counts as a dashboard view.
@@ -29,7 +25,6 @@ function ExpandedPortletChart({ expandedPortlet }: { expandedPortlet: PortletExp
         eagerLoad
         initialViewState={expandedPortlet.viewState}
         height="100%"
-        onExported={onExported}
       />
     </DashboardUsageProvider>
   )

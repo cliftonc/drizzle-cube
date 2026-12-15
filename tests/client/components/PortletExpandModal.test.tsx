@@ -82,4 +82,16 @@ describe('PortletExpandModal', () => {
 
     expect(capturedPortletProps?.eagerLoad).toBe(true)
   })
+
+  it('uses the export reporter captured by the source card', () => {
+    const onExported = vi.fn()
+    render(
+      <DashboardStoreProvider>
+        <OpenExpandedPortlet expanded={{ ...payload, chartProps: { ...payload.chartProps, onExported } }} />
+        <PortletExpandModal />
+      </DashboardStoreProvider>
+    )
+
+    expect(capturedPortletProps?.onExported).toBe(onExported)
+  })
 })

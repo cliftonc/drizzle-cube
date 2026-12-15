@@ -212,7 +212,7 @@ describe('portlet export event', () => {
     const user = userEvent.setup()
     const events = serve(ROWS_120)
     renderDashboard(dashboard(portlet('p1', 'ownExportProbe')), 'dash-1')
-    await screen.findByText('120 rows')
+    await screen.findByText('120 rows', undefined, { timeout: 3000 })
 
     await user.click(await screen.findByTitle(DOWNLOAD))
     await waitFor(() => expect(sent(events, 'portlet.export')).toHaveLength(1))

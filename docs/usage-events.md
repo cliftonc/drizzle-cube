@@ -57,7 +57,10 @@ const app = createCubeApp({
   usageEvents: {
     sinks: [logSink, httpSink],
     // Leave userId out when there is none: sinks count each user.id as a person
-    identify: (ctx) => ({ userId: ctx.userId == null ? undefined : String(ctx.userId), tenantId: String(ctx.organisationId) }),
+    identify: (ctx) => ({
+      userId: ctx.userId == null ? undefined : String(ctx.userId),
+      tenantId: ctx.organisationId == null ? undefined : String(ctx.organisationId)
+    }),
     // Optional: your own rate limit. drizzle-cube keeps no limiter of its own.
     allowRequest: ({ securityContext }) => securityContext.userId != null && limiter.allow(String(securityContext.userId))
   }
@@ -223,7 +226,7 @@ captured just before the switch to the new tenant.
 
 | Response | What the browser does |
 | --- | --- |
-| `404` | Stops sending events for the rest of the page. |
+| `404` | Stops sending events until the `CubeProvider` remounts. |
 | `401`, `403`, `429` | Drops the batch. |
 | Network error | Retries once with the same event IDs, then drops the batch if the retry fails. |
 | `5xx` | Waits one to two seconds before retrying once with the same event IDs. Drops the batch if the retry fails. |

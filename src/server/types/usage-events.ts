@@ -95,8 +95,8 @@ export interface UsageEventRequestContext {
 /** The `usageEvents` option of {@link SemanticLayerCompiler}. */
 export interface UsageEventsOptions {
   /**
-   * Where events go. Every event reaches every sink. With no sinks,
-   * drizzle-cube emits nothing and serves no event traffic.
+   * Where events go. Each admitted batch goes to the sinks with capacity.
+   * With no sinks, drizzle-cube emits nothing and serves no event traffic.
    */
   sinks: readonly UsageEventSink[]
   /**
