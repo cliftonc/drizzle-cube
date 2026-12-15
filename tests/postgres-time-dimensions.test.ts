@@ -12,15 +12,19 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
   const events = pgTable('utc_bucket_events', {
     id: integer('id').primaryKey(),
     userId: integer('user_id'),
-    tenant: integer('tenant').notNull(),
+    tenantId: integer().notNull(),
     occurredAt: timestamp({ withTimezone: true }).notNull(),
     atString: timestamp('at_string', { withTimezone: true, mode: 'string' }).notNull(),
-    wallClock: timestamp('wall_clock').notNull(),
+    wallClock: timestamp().notNull(),
     calendarDate: date('calendar_date').notNull()
   })
   const tenants = pgTable('utc_bucket_tenants', { id: integer('id').primaryKey() })
+  const visits = pgTable('utc_bucket_visits', { id: integer('id').primaryKey(), eventId: integer('event_id').notNull() })
+  const links = pgTable('utc_bucket_links', { visitId: integer('visit_id'), eventId: integer('event_id') })
   const schedule = pgTable('utc_bucket_schedule', {
     occurredAt: timestamp({ withTimezone: true }).primaryKey(),
+    wallClock: timestamp().notNull(),
+    amount: integer('amount').notNull(),
     label: text('label').notNull()
   })
   const firstWeek = ['2026-12-07', '2026-12-13']
@@ -33,12 +37,13 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     client = postgres(process.env.TEST_DATABASE_URL || 'postgresql://test:test@localhost:54333/drizzle_cube_test', { max: 1 })
     compiler = new SemanticLayerCompiler({ drizzle: drizzle(client, { casing: 'snake_case' }), engineType: 'postgres' })
     compiler.registerCube(defineCube('Events', {
-      sql: ctx => ({ from: events, where: eq(events.tenant, Number(ctx.securityContext.organisationId)) }),
+      sql: ctx => ({ from: events, where: eq(events.tenantId, Number(ctx.securityContext.organisationId)) }),
       joins: {
-        Schedule: { targetCube: 'Schedule', relationship: 'belongsTo', on: [{ source: events.occurredAt, target: schedule.occurredAt }] }
+        Schedule: { targetCube: 'Schedule', relationship: 'belongsTo', on: [{ source: events.occurredAt, target: schedule.occurredAt }] },
+        WallSchedule: { targetCube: 'WallSchedule', relationship: 'belongsTo', on: [{ source: events.wallClock, target: schedule.wallClock }] }
       },
       dimensions: {
-        id: { name: 'id', type: 'number', primaryKey: true, sql: events.id },
+        id: { name: 'id', type: 'number', primaryKey: true, sql: () => events.id },
         userId: { name: 'userId', type: 'number', sql: events.userId },
         occurredAt: { name: 'occurredAt', type: 'time', sql: events.occurredAt },
         atString: { name: 'atString', type: 'time', sql: () => events.atString },
@@ -51,19 +56,40 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     compiler.registerCube(defineCube('EventTenants', {
       sql: ctx => ({ from: tenants, where: eq(tenants.id, Number(ctx.securityContext.organisationId)) }),
       joins: {
-        Events: { targetCube: 'Events', relationship: 'hasMany', on: [{ source: tenants.id, target: events.tenant }] }
+        Events: { targetCube: 'Events', relationship: 'hasMany', on: [{ source: tenants.id, target: events.tenantId }] }
       },
       dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: tenants.id } },
       measures: { count: { name: 'count', type: 'count', sql: tenants.id } }
     }))
-    compiler.registerCube(defineCube('Schedule', {
-      sql: () => ({ from: schedule, where: sql`true` }),
-      dimensions: { label: { name: 'label', type: 'string', sql: schedule.label } },
-      measures: {}
-    }))
+    for (const name of ['Visits', 'LinkedVisits']) {
+      compiler.registerCube(defineCube(name, {
+        sql: () => ({ from: visits, where: sql`true` }),
+        joins: {
+          Events: name === 'Visits'
+            ? { targetCube: 'Events', relationship: 'belongsTo', on: [{ source: visits.eventId, target: events.id }] }
+            : {
+                targetCube: 'Events', relationship: 'belongsToMany', on: [],
+                through: {
+                  table: links,
+                  sourceKey: [{ source: visits.id, target: links.visitId }],
+                  targetKey: [{ source: links.eventId, target: events.id }]
+                }
+              }
+        },
+        dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: visits.id } },
+        measures: { count: { name: 'count', type: 'count', sql: visits.id } }
+      }))
+    }
+    for (const name of ['Schedule', 'WallSchedule']) {
+      compiler.registerCube(defineCube(name, {
+        sql: () => ({ from: schedule, where: sql`true` }),
+        dimensions: { label: { name: 'label', type: 'string', sql: schedule.label } },
+        measures: { amount: { name: 'amount', type: 'sum', sql: schedule.amount } }
+      }))
+    }
 
     await client`CREATE TEMP TABLE utc_bucket_events (
-      id integer PRIMARY KEY, tenant integer NOT NULL, occurred_at timestamptz NOT NULL,
+      id integer PRIMARY KEY, tenant_id integer NOT NULL, occurred_at timestamptz NOT NULL,
       at_string timestamptz, wall_clock timestamp, calendar_date date, user_id integer
     )`
     await client`INSERT INTO utc_bucket_events VALUES
@@ -71,10 +97,10 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       (2, 1, '2026-12-20 23:30:00+00', NULL, NULL, NULL),
       (3, 1, '2026-12-06 23:30:00+00', NULL, NULL, NULL),
       (4, 2, '2026-12-07 00:30:00+00', NULL, NULL, NULL),
-      (5, 3, '2026-12-07 08:00:00+00', NULL, NULL, NULL),
-      (6, 3, '2026-12-07 08:30:00+00', NULL, NULL, NULL)`
+      (5, 3, '2026-12-07 08:00:00+00', NULL, '2026-12-07 08:00:00', NULL),
+      (6, 3, '2026-12-07 08:30:00+00', NULL, '2026-12-07 08:30:00', NULL)`
     // The last hour of this UTC week falls after the US daylight-saving transition.
-    await client`INSERT INTO utc_bucket_events (id, tenant, user_id, occurred_at) VALUES
+    await client`INSERT INTO utc_bucket_events (id, tenant_id, user_id, occurred_at) VALUES
       (7, 4, 1, '2026-03-02 00:30:00+00'),
       (8, 4, 2, '2026-03-08 23:30:00+00'),
       (9, 4, 1, '2026-03-09 00:30:00+00'),
@@ -82,9 +108,16 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       (11, 5, 4, '2026-03-05 12:00:00+00')`
     await client`CREATE TEMP TABLE utc_bucket_tenants (id integer PRIMARY KEY)`
     await client`INSERT INTO utc_bucket_tenants VALUES (3)`
-    await client`CREATE TEMP TABLE utc_bucket_schedule (occurred_at timestamptz PRIMARY KEY, label text NOT NULL)`
+    await client`CREATE TEMP TABLE utc_bucket_visits (id integer PRIMARY KEY, event_id integer NOT NULL)`
+    await client`INSERT INTO utc_bucket_visits VALUES (1, 5), (2, 6)`
+    await client`CREATE TEMP TABLE utc_bucket_links (visit_id integer, event_id integer)`
+    await client`INSERT INTO utc_bucket_links VALUES (1, 5), (2, 6)`
+    await client`CREATE TEMP TABLE utc_bucket_schedule (
+      occurred_at timestamptz PRIMARY KEY, wall_clock timestamp UNIQUE NOT NULL, amount integer NOT NULL, label text NOT NULL
+    )`
     await client`INSERT INTO utc_bucket_schedule VALUES
-      ('2026-12-07 08:00:00+00', 'exact'), ('2026-12-07 08:30:00+00', 'within hour')`
+      ('2026-12-07 08:00:00+00', '2026-12-07 08:00:00', 10, 'exact'),
+      ('2026-12-07 08:30:00+00', '2026-12-07 08:30:00', 20, 'within hour')`
   })
 
   afterAll(async () => { await client?.end() })
@@ -178,21 +211,52 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     expect(granular.sql).toMatch(/"utc_bucket_events"\."occurred_at" <= \$\d+/)
   })
 
-  it('keeps the timestamp join key when the CTE also projects a bucket for that member', async () => {
+  it.each([
+    ['Events.occurredAt', 'Schedule.label'],
+    ['Events.wallClock', 'WallSchedule.label']
+  ])('keeps the raw %s join key alongside its hourly bucket', async (dimension, label) => {
     await client`SET TIME ZONE 'America/Los_Angeles'`
     const query: SemanticQuery = {
       measures: ['EventTenants.count', 'Events.count'],
-      dimensions: ['Schedule.label'],
-      order: { 'Schedule.label': 'asc' },
-      timeDimensions: [{ dimension: 'Events.occurredAt', granularity: 'hour', fillMissingDates: false }]
+      dimensions: [label],
+      order: { [label]: 'asc' },
+      timeDimensions: [{ dimension, granularity: 'hour', fillMissingDates: false }]
     }
     const tenant = { organisationId: 3 }
     const { sql: querySql } = await compiler.dryRun(query, tenant)
     expect(querySql).toContain('"events_agg"')
     const result = await compiler.execute(query, tenant)
     expect(JSON.parse(JSON.stringify(result.data))).toMatchObject([
-      { 'Events.count': 1, 'Events.occurredAt': '2026-12-07T08:00:00.000Z', 'Schedule.label': 'exact' },
-      { 'Events.count': 1, 'Events.occurredAt': '2026-12-07T08:00:00.000Z', 'Schedule.label': 'within hour' }
+      { 'Events.count': 1, [dimension]: '2026-12-07T08:00:00.000Z', [label]: 'exact' },
+      { 'Events.count': 1, [dimension]: '2026-12-07T08:00:00.000Z', [label]: 'within hour' }
+    ])
+  })
+
+  describe.each(['Visits', 'LinkedVisits'])('%s', cube => {
+    it.each([true, false])('joins two CTEs on the original time when hourly grouping is %s', async hourly => {
+      const id = `${cube}.id`
+      const result = await compiler.execute({
+        measures: [`${cube}.count`, 'Events.count', 'WallSchedule.amount'],
+        dimensions: [id],
+        timeDimensions: hourly ? [{ dimension: 'Events.wallClock', granularity: 'hour' }] : [],
+        order: { [id]: 'asc' }
+      }, { organisationId: 3 })
+      expect(result.data).toMatchObject([
+        { [id]: 1, 'WallSchedule.amount': 10 },
+        { [id]: 2, 'WallSchedule.amount': 20 }
+      ])
+    })
+  })
+
+  it('preserves the CTE join key name under snake_case without a time bucket', async () => {
+    const result = await compiler.execute({
+      measures: ['EventTenants.count', 'Events.count'],
+      dimensions: ['Schedule.label'],
+      order: { 'Schedule.label': 'asc' }
+    }, { organisationId: 3 })
+    expect(result.data).toMatchObject([
+      { 'Events.count': 1, 'Schedule.label': 'exact' },
+      { 'Events.count': 1, 'Schedule.label': 'within hour' }
     ])
   })
 })

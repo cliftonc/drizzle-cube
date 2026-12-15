@@ -6,9 +6,8 @@
 
 import {
   and,
-  Column,
+  type AnyColumn,
   eq,
-  is,
   sql,
   SQL
 } from 'drizzle-orm'
@@ -21,7 +20,6 @@ import type {
 } from '../types/index.js'
 
 import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
-import { isPostgresTimestampWithTimezone } from '../adapters/postgres-adapter.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition } from '../physical-plan/semi-join.js'
 
@@ -61,7 +59,9 @@ export class CTEBuilder {
     const cubeBase = resolveCubeBase(cube, context) // Gets security filtering!
 
     // Build selections for CTE - include join keys, measures, and requested dimensions
-    const cteSelections = this.buildCTESelections(cteInfo, cube, query, context)
+    cteInfo.timeBucketAliases = new Map()
+    const projection = this.withTimeJoinSources(cteInfo, queryPlan)
+    const cteSelections = this.buildCTESelections(projection, cube, query, context)
 
     // Ensure we have at least one selection
     if (Object.keys(cteSelections).length === 0) {
@@ -96,13 +96,52 @@ export class CTEBuilder {
     }
 
     // All CTEs now use GROUP BY for pre-aggregation
-    const groupByFields = this.buildCTEGroupByFields(cteInfo, cube, query, context)
+    const groupByFields = this.buildCTEGroupByFields(projection, cube, query, context)
 
     if (groupByFields.length > 0) {
       cteQuery = cteQuery.groupBy(...groupByFields)
     }
 
     return context.db.$with(cteInfo.cteAlias).as(cteQuery)
+  }
+
+  /**
+   * A measure-only CTE can also join on a time dimension. Only add keys to a
+   * one-row-per-key CTE. Extra grouping can split a hasMany subtotal.
+   */
+  private withTimeJoinSources(cteInfo: CTEInfo, plan: PhysicalQueryPlan): CTEInfo {
+    const ctes = plan.preAggregationCTEs
+    if (!ctes || ctes.length < 2) return cteInfo
+
+    const downstreamJoinKeys = [...(cteInfo.downstreamJoinKeys ?? [])]
+    for (const target of ctes) {
+      for (const key of target.joinKeys) {
+        if (!key.sourceColumnObj) continue
+        const source = this.findCTEJoinSource(key.sourceColumnObj, target, plan)
+        if (source?.cte.cube.name !== cteInfo.cube.name || source.type !== 'time') continue
+        if (!this.canGroupByJoinSource(cteInfo, key.sourceColumnObj)) continue
+        downstreamJoinKeys.push({
+          targetCubeName: target.cube.name,
+          joinKeys: [{ ...key, sourceColumn: source.name }]
+        })
+      }
+    }
+    return { ...cteInfo, downstreamJoinKeys }
+  }
+
+  private canGroupByJoinSource(cte: CTEInfo, column: AnyColumn): boolean {
+    if (cte.cteReason === 'fanOutPrevention') return true
+
+    // A belongsToMany target may already be grouped by a unique table key
+    // even when the cube omits that key or defines it through a callback.
+    if (cte.joinKeys.some(({ targetColumnObj: key }) =>
+      key && key.table === column.table && (key.primary || key.isUnique)
+    )) return true
+
+    const primaryKey = Object.values(cte.cube.dimensions ?? {}).filter(d => d.primaryKey)
+    return primaryKey.length > 0 && primaryKey.every(d =>
+      cte.joinKeys.some(key => key.targetColumnObj && key.targetColumnObj === d.sql)
+    )
   }
 
   /**
@@ -120,7 +159,7 @@ export class CTEBuilder {
 
     this.addJoinKeySelections(cteSelections, cteInfo, cube)
     this.addDownstreamKeySelections(cteSelections, cteInfo)
-    const joinKeyAliases = cteInfo.timeBucketAliases && new Set(Object.keys(cteSelections))
+    const joinKeyAliases = new Set(Object.keys(cteSelections))
     this.addMeasureSelections(cteSelections, cteInfo, cube, context)
     this.addDimensionSelections(cteSelections, cteInfo, query, context, joinKeyAliases)
 
@@ -135,13 +174,14 @@ export class CTEBuilder {
   ): void {
     for (const joinKey of cteInfo.joinKeys) {
       if (!joinKey.targetColumnObj) continue
-      cteSelections[joinKey.targetColumn] = joinKey.targetColumnObj
+      // Outer joins reference the plan's key name even when Drizzle applies a casing convention.
+      cteSelections[joinKey.targetColumn] = sql`${joinKey.targetColumnObj}`.as(joinKey.targetColumn)
 
       // Also add an aliased version if there's a matching dimension with a different name
       // This allows the main query to reference it by dimension name
       for (const [dimName, dimension] of Object.entries(cube.dimensions || {}) as Array<[string, any]>) {
         if (dimension.sql === joinKey.targetColumnObj && dimName !== joinKey.targetColumn) {
-          cteSelections[dimName] = sql`${joinKey.targetColumnObj}`.as(dimName) as unknown as any
+          cteSelections[dimName] = sql`${joinKey.targetColumnObj}`.as(dimName)
         }
       }
     }
@@ -156,7 +196,7 @@ export class CTEBuilder {
     for (const downstream of cteInfo.downstreamJoinKeys) {
       for (const joinKey of downstream.joinKeys) {
         if (joinKey.sourceColumnObj) {
-          cteSelections[joinKey.sourceColumn] = joinKey.sourceColumnObj
+          cteSelections[joinKey.sourceColumn] = sql`${joinKey.sourceColumnObj}`.as(joinKey.sourceColumn)
         }
       }
     }
@@ -187,7 +227,7 @@ export class CTEBuilder {
     cteInfo: CTEInfo,
     query: SemanticQuery,
     context: QueryContext,
-    joinKeyAliases: Set<string> | undefined
+    joinKeyAliases: Set<string>
   ): void {
     const { cube, timeBucketAliases } = cteInfo
     const cubeName = cube.name
@@ -205,23 +245,17 @@ export class CTEBuilder {
     for (const timeDim of query.timeDimensions || []) {
       const [timeCubeName, fieldName] = timeDim.dimension.split('.')
       if (timeCubeName === cubeName && cube.dimensions?.[fieldName]) {
-        const dimensionSql = cube.dimensions[fieldName].sql
-        const field = typeof dimensionSql === 'function' ? dimensionSql(context) : dimensionSql
-        const timeExpr = this.queryBuilder.buildTimeDimensionExpression(field, timeDim.granularity, context)
+        const timeExpr = this.queryBuilder.buildTimeDimensionExpression(
+          cube.dimensions[fieldName].sql, timeDim.granularity, context
+        )
 
-        // Keep the original instant available to joins when the bucket uses the same name.
         let alias = fieldName
-        if (timeBucketAliases && timeDim.granularity && joinKeyAliases?.has(fieldName) && isPostgresTimestampWithTimezone(field)) {
-          const joinKey = cteSelections[fieldName]
-          if (is(joinKey, Column)) {
-            // Drizzle's casing can change the emitted name of an unaliased column.
-            cteSelections[fieldName] = sql`${joinKey}`.as(fieldName)
-          }
+        if (timeDim.granularity && joinKeyAliases.has(fieldName)) {
           let index = 0
           do {
             alias = `__time_bucket_${index++}`
           } while (Object.hasOwn(cteSelections, alias) || Object.hasOwn(cube.dimensions, alias))
-          timeBucketAliases.set(fieldName, alias)
+          timeBucketAliases?.set(fieldName, alias)
         }
         cteSelections[alias] = sql`${timeExpr}`.as(alias)
       }
@@ -480,27 +514,20 @@ export class CTEBuilder {
       )
     }
 
-    const defaultSource = joinKey.sourceColumnObj || sql.identifier(joinKey.sourceColumn)
-    if (!joinKey.sourceColumnObj || !queryPlan.preAggregationCTEs) {
-      return defaultSource
-    }
+    if (!joinKey.sourceColumnObj) return sql.identifier(joinKey.sourceColumn)
+    const source = this.findCTEJoinSource(joinKey.sourceColumnObj, currentCteInfo, queryPlan)
+    return source
+      ? sql`${sql.identifier(source.cte.cteAlias)}.${sql.identifier(source.name)}`
+      : joinKey.sourceColumnObj
+  }
 
-    for (const candidate of queryPlan.preAggregationCTEs) {
-      if (candidate.cube.name === currentCteInfo.cube.name) {
-        continue
-      }
-
-      for (const [dimensionName, dimension] of Object.entries(candidate.cube.dimensions || {}) as Array<[string, any]>) {
-        if (typeof dimension.sql === 'function') {
-          continue
-        }
-        if (dimension.sql === joinKey.sourceColumnObj) {
-          return sql`${sql.identifier(candidate.cteAlias)}.${sql.identifier(dimensionName)}`
-        }
+  private findCTEJoinSource(column: AnyColumn, target: CTEInfo, plan: PhysicalQueryPlan) {
+    for (const cte of plan.preAggregationCTEs ?? []) {
+      if (cte.cube.name === target.cube.name) continue
+      for (const [name, dimension] of Object.entries(cte.cube.dimensions ?? {})) {
+        if (dimension.sql === column) return { cte, name, type: dimension.type }
       }
     }
-
-    return defaultSource
   }
 
   /**

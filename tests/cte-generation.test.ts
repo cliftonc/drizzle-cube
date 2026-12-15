@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { createTestDatabaseExecutor } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { QueryExecutor } from '../src/server/executor'
 import type { Cube } from '../src/server/types'
@@ -21,13 +21,14 @@ import { TestQueryBuilder, TestExecutor } from './helpers/test-utilities'
 import { getTestCubes } from './helpers/test-cubes'
 
 describe('CTE Generation Tests', () => {
+  let executor: QueryExecutor
   let testExecutor: TestExecutor
   let cubes: Map<string, Cube>
   let close: () => void
 
   beforeAll(async () => {
     const { executor: dbExecutor, close: cleanup } = await createTestDatabaseExecutor()
-    const executor = new QueryExecutor(dbExecutor)
+    executor = new QueryExecutor(dbExecutor)
     close = cleanup
     cubes = await getTestCubes()
     testExecutor = new TestExecutor(executor, cubes, testSecurityContexts.org1)
@@ -197,6 +198,34 @@ describe('CTE Generation Tests', () => {
   })
 
   describe('CTE Join Key Handling', () => {
+    it('joins daily entries by date even when the CTE groups that date by month', async () => {
+      const { productivity, timeEntries } = await getTestSchema()
+      const dailyCubes = await getTestCubes(['Productivity', 'TimeEntries'])
+      dailyCubes.get('Productivity')!.joins = {
+        TimeEntries: {
+          targetCube: 'TimeEntries',
+          relationship: 'hasMany',
+          on: [
+            { source: productivity.employeeId, target: timeEntries.employeeId },
+            { source: productivity.date, target: timeEntries.date }
+          ]
+        }
+      }
+      const daily = new TestExecutor(executor, dailyCubes, testSecurityContexts.org1)
+      const dateRange = ['2024-01-02', '2024-01-05']
+      const measures = ['Productivity.recordCount', 'TimeEntries.count']
+      const days = { dimension: 'Productivity.date', dateRange }
+      const entries = { dimension: 'TimeEntries.date', dateRange }
+      const total = await daily.executeQuery({ measures, timeDimensions: [days, entries] })
+      const monthly = await daily.executeQuery({
+        measures,
+        timeDimensions: [days, { ...entries, granularity: 'month', fillMissingDates: false }]
+      })
+      const expected = total.data[0]['TimeEntries.count']
+      expect(expected).toBeGreaterThan(0)
+      expect(monthly.data.find(row => row['TimeEntries.date'])?.['TimeEntries.count']).toBe(expected)
+    })
+
     it('should handle single join key correctly', async () => {
       // Employees.id -> Productivity.employeeId is a single key join
       const query = TestQueryBuilder.create()
