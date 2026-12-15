@@ -225,7 +225,8 @@ captured just before the switch to the new tenant.
 | --- | --- |
 | `404` | Stops sending events for the rest of the page. |
 | `401`, `403`, `429` | Drops the batch. |
-| Network error or `5xx` | Retries once with the same event IDs, then drops the batch. |
+| Network error | Retries once with the same event IDs, then drops the batch if the retry fails. |
+| `5xx` | Waits one to two seconds before retrying once with the same event IDs. Drops the batch if the retry fails. |
 | Anything else that isn't `2xx` | Drops the batch. |
 
 Event delivery never logs to the console and never throws into your app.

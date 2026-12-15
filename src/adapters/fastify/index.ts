@@ -320,6 +320,11 @@ export const cubePlugin: FastifyPluginCallback<FastifyAdapterOptions> = function
     const admitted = new WeakMap<FastifyRequest, () => Promise<FastifyReply>>()
     fastify.post(`${basePath}/events`, {
       bodyLimit: Math.min(bodyLimit, USAGE_EVENT_LIMITS.maxBatchBytes),
+      errorHandler: (error, _request, reply) => {
+        const status = error.statusCode
+        if (status === undefined || status < 400 || status >= 500) throw error
+        reply.status(status).send(formatErrorResponse(error, status))
+      },
       onRequest: async (request, reply) => {
         // Fastify's own parser can respond before the route handler runs.
         reply.header('Cache-Control', REST_CACHE_CONTROL)

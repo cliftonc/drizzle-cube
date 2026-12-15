@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { FastifyInstance } from 'fastify'
 import { cubePlugin, createCubeApp } from '../../src/adapters/fastify'
@@ -649,6 +650,26 @@ describe('Fastify Adapter', () => {
       await withEventsApp({ usageEvents: options }, async (eventsApp) => {
         const response = await eventsApp.inject({ method: 'POST', url: '/cubejs-api/v1/events', payload: body })
         expect(response.statusCode).toBe(status)
+        expect(batches).toEqual([])
+      })
+    })
+
+    it.each([
+      ['malformed JSON', 400, (): string => '{"events":'],
+      ['an oversized streamed body', 413, (): Readable => Readable.from([Buffer.alloc(70 * 1024, ' ')])]
+    ] as const)('preserves the parser status for %s', async (_label, status, payload) => {
+      const { options, batches } = recordingUsageEvents()
+      await withEventsApp({ usageEvents: options }, async (eventsApp) => {
+        const response = await eventsApp.inject({
+          method: 'POST',
+          url: '/cubejs-api/v1/events',
+          headers: { 'Content-Type': 'application/json' },
+          payload: payload()
+        })
+
+        expect(response.statusCode).toBe(status)
+        expect(response.headers['cache-control']).toBe('private, no-store')
+        expect(response.json()).toHaveProperty('error', expect.any(String))
         expect(batches).toEqual([])
       })
     })

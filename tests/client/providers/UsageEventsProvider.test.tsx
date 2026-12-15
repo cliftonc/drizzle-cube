@@ -9,6 +9,7 @@ import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 
+import { CubeClient, CubeQueryError } from '../../../src/client/client/CubeClient'
 import { CubeProvider } from '../../../src/client/providers/CubeProvider'
 import { useCubeMeta } from '../../../src/client/providers/CubeMetaContext'
 import { useUsageEvents, type UsageEventAttributes, type UsageEventEmitter } from '../../../src/client/providers/UsageEventsProvider'
@@ -103,6 +104,7 @@ function serveMeta(meta: object) {
 
 describe('UsageEventsProvider', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -275,12 +277,9 @@ describe('UsageEventsProvider', () => {
     ])
   })
 
-  it.each([
-    ['a 5xx', 503],
-    ['a network error', 'network-error']
-  ] as const)('retries once with the same event IDs after %s', async (_label, failure) => {
+  it('retries once with the same event IDs after a network error', async () => {
     serveMeta(metaWithSink)
-    const events = createUsageEventsHandler([failure])
+    const events = createUsageEventsHandler(['network-error'])
     server.use(events.handler)
     const { emit, metaLoaded } = renderEmitter()
     await metaLoaded()
@@ -291,6 +290,31 @@ describe('UsageEventsProvider', () => {
 
     expect(events.requests).toHaveLength(2)
     expect(events.requests[1].events).toEqual(events.requests[0].events)
+  })
+
+  it('backs off before retrying a full dispatch queue and keeps the original batch and client', async () => {
+    serveMeta(metaWithSink)
+    const { emit, metaLoaded, rerender } = renderEmitter({ token: 'token-a' })
+    await metaLoaded()
+    const send = vi.spyOn(CubeClient.prototype, 'sendEvents')
+      .mockRejectedValue(new CubeQueryError('Queue full', 503))
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+
+    emit('dashboard.view', VIEW)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send).toHaveBeenCalledTimes(1)
+    rerender({ token: 'token-b' })
+
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(send).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+    expect(send.mock.contexts[1]).toBe(send.mock.contexts[0])
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(send).toHaveBeenCalledTimes(2)
   })
 
   it('drops a batch refused with 429 without retrying it', async () => {

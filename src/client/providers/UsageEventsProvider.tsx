@@ -206,7 +206,8 @@ class UsageEventQueue {
 
   /**
    * Sends one batch. A 404 turns the emitter off for the session, and a network
-   * error or 5xx retries once with the same event IDs, which sinks deduplicate.
+   * error or 5xx retries once with the same event IDs so sinks can deduplicate.
+   * Server failures wait briefly so clients don't immediately retry a full queue.
    * Any other refusal, such as 401, 403 or 429, drops the batch: it is never
    * resent with newer credentials, because its events belong to the caller who
    * was refused.
@@ -219,7 +220,10 @@ class UsageEventQueue {
       if (status === 404) {
         this.state = { kind: 'off' }
       } else if (!isRetry && (status === undefined || status >= 500)) {
-        await this.deliver(client, events, true)
+        if (status !== undefined) {
+          await new Promise(resolve => setTimeout(resolve, 1000 + Math.random() * 1000))
+        }
+        if (this.state.kind !== 'off') await this.deliver(client, events, true)
       }
     }
   }
