@@ -6,11 +6,7 @@
  * This bridge maps between the two systems.
  */
 
-import {
-  applyDocumentTheme,
-  applyHostStyleVariables,
-  applyHostFonts,
-} from '@modelcontextprotocol/ext-apps'
+import { applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 import type { McpUiHostContext, McpUiStyles } from '@modelcontextprotocol/ext-apps'
 
 /** Map MCP host CSS variables to drizzle-cube theme variables */
@@ -64,6 +60,8 @@ const HOST_FONT_FAMILY_VARIABLES = ['--font-sans', '--font-mono'] as const
 /** The `<style>` element that the server adds for `McpAppConfig.stylesheet` */
 const HOST_STYLESHEET_SELECTOR = 'style[data-dc-mcp-app-stylesheet]'
 const HOST_FONT_FAMILIES_ATTRIBUTE = 'data-dc-mcp-app-host-font-families'
+/** The id that ext-apps `applyHostFonts` uses, so the two never add two font elements */
+const HOST_FONTS_ID = '__mcp-host-fonts'
 
 /**
  * Apply host context styling: theme, variables, fonts, safe area insets, and dc-* bridge.
@@ -91,7 +89,7 @@ export function applyHostContext(
   }
 
   if (ctx.styles?.css?.fonts) {
-    applyHostFonts(ctx.styles.css.fonts)
+    applyHostFontCss(ctx.styles.css.fonts)
   }
 
   if (ctx.safeAreaInsets) {
@@ -116,18 +114,38 @@ function applyHostFontFamilies(variables: McpUiStyles): void {
   }
 }
 
+/**
+ * Set the host font CSS. Unlike ext-apps `applyHostFonts`, it replaces earlier font CSS, and it
+ * goes before the host stylesheet, so a stylesheet `@font-face` for the same family wins.
+ */
+function applyHostFontCss(fontCss: string): void {
+  let element = document.getElementById(HOST_FONTS_ID)
+  if (!element) {
+    element = document.createElement('style')
+    element.id = HOST_FONTS_ID
+    insertBeforeHostStylesheet(element)
+  }
+  if (element.textContent !== fontCss) {
+    element.textContent = fontCss
+  }
+}
+
+function insertBeforeHostStylesheet(element: HTMLElement): void {
+  const hostStylesheet = document.querySelector(HOST_STYLESHEET_SELECTOR)
+  if (hostStylesheet?.parentNode) {
+    hostStylesheet.parentNode.insertBefore(element, hostStylesheet)
+  } else {
+    document.head.appendChild(element)
+  }
+}
+
 /** Find or add the root rule of the host font families, before the host stylesheet */
 function hostFontFamiliesRule(): CSSStyleRule | null {
   let element = document.querySelector<HTMLStyleElement>(`style[${HOST_FONT_FAMILIES_ATTRIBUTE}]`)
   if (!element) {
     element = document.createElement('style')
     element.setAttribute(HOST_FONT_FAMILIES_ATTRIBUTE, '')
-    const hostStylesheet = document.querySelector(HOST_STYLESHEET_SELECTOR)
-    if (hostStylesheet?.parentNode) {
-      hostStylesheet.parentNode.insertBefore(element, hostStylesheet)
-    } else {
-      document.head.appendChild(element)
-    }
+    insertBeforeHostStylesheet(element)
   }
   const sheet = element.sheet
   if (!sheet) return null

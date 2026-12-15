@@ -1,5 +1,5 @@
 import React from 'react'
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 const mockApp: {
@@ -46,4 +46,17 @@ it('takes the dark theme text color when the connection sends a dark host theme 
 
   expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
   expect(rootVariables(['--dc-surface', '--dc-text'])).toEqual({ '--dc-surface': '#121212', '--dc-text': '' })
+})
+
+it('replaces the font CSS of the connection when a host context change sends other font CSS', () => {
+  const fontA = '@font-face { font-family: "Host A"; src: url(data:font/woff2;base64,AA==); }'
+  const fontB = '@font-face { font-family: "Host B"; src: url(data:font/woff2;base64,BB==); }'
+  mockApp.getHostContext.mockReturnValue({ theme: 'light', styles: { variables: { '--font-sans': '"Host A"' }, css: { fonts: fontA } } })
+  render(<McpApp />)
+
+  mockApp.getHostContext.mockReturnValue({ theme: 'light', styles: { variables: { '--font-sans': '"Host B"' }, css: { fonts: fontB } } })
+  act(() => mockApp.onhostcontextchanged?.({ styles: { variables: { '--font-sans': '"Host B"' }, css: { fonts: fontB } } }))
+
+  expect(rootVariables(['--font-sans'])).toEqual({ '--font-sans': '"Host B"' })
+  expect(document.getElementById('__mcp-host-fonts')?.textContent).toBe(fontB)
 })

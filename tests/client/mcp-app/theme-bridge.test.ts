@@ -97,16 +97,42 @@ describe('theme bridge', () => {
     expect(document.body.style.padding).toBe('1px 2px 3px 4px')
   })
 
-  it('puts the host font families before the host stylesheet when the host colors are off', () => {
+  it('puts the host font families and the font CSS before the host stylesheet when the host colors are off', () => {
     addHostStylesheet()
 
     applyHostContext(hostContext as any, { hostColors: false })
 
     expect(headStyleAttributes()).toEqual([
       ['data-dc-mcp-app-host-font-families'],
-      ['data-dc-mcp-app-stylesheet'],
       ['id'],
+      ['data-dc-mcp-app-stylesheet'],
     ])
+  })
+
+  it('puts the host font CSS before the host stylesheet when the host colors are on', () => {
+    addHostStylesheet()
+
+    applyHostContext({ styles: { css: { fonts: '@font-face { font-family: Host; }' } } })
+
+    expect(headStyleAttributes()).toEqual([['id'], ['data-dc-mcp-app-stylesheet']])
+  })
+
+  it('replaces the host font CSS when the host sends other font CSS after the connection', () => {
+    const fontA = '@font-face { font-family: "Host A"; src: url(data:font/woff2;base64,AA==); }'
+    const fontB = '@font-face { font-family: "Host B"; src: url(data:font/woff2;base64,BB==); }'
+
+    applyHostContext({ styles: { variables: { '--font-sans': '"Host A"' }, css: { fonts: fontA } } } as any)
+    applyHostContext({ styles: { variables: { '--font-sans': '"Host B"' }, css: { fonts: fontB } } } as any)
+
+    expect(rootVariables(['--font-sans'])).toEqual({ '--font-sans': '"Host B"' })
+    expect(Array.from(document.head.querySelectorAll('style'), element => element.textContent)).toEqual([fontB])
+  })
+
+  it('replaces the host font CSS when the host colors are off', () => {
+    applyHostContext({ styles: { css: { fonts: '@font-face { font-family: A; }' } } }, { hostColors: false })
+    applyHostContext({ styles: { css: { fonts: '@font-face { font-family: B; }' } } }, { hostColors: false })
+
+    expect(Array.from(document.head.querySelectorAll('style'), element => element.textContent)).toEqual(['@font-face { font-family: B; }'])
   })
 
   it('updates the one host font family rule when the host context changes', () => {
