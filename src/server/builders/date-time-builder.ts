@@ -12,12 +12,14 @@ import {
   and,
   gte,
   lte,
+  is,
+  Column,
   SQL,
   type AnyColumn
 } from 'drizzle-orm'
 
-import type { TimeGranularity, QueryContext } from '../types/index.js'
-import { resolveSqlExpression } from '../cube-utils.js'
+import type { TimeGranularity, QueryContext, SqlExpression } from '../types/index.js'
+import { isolateSqlExpression } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import {
   dateToEngineValue,
@@ -35,11 +37,15 @@ export class DateTimeBuilder {
    * Build time dimension expression with granularity using database adapter
    */
   buildTimeDimensionExpression(
-    dimensionSql: any,
+    dimensionSql: SqlExpression,
     granularity: string | undefined,
     context: QueryContext
   ): SQL {
-    const baseExpr = resolveSqlExpression(dimensionSql, context)
+    const fieldExpr = typeof dimensionSql === 'function' ? dimensionSql(context) : dimensionSql
+    // PostgreSQL needs the column type before SQL wrapping hides it.
+    const baseExpr = granularity && this.databaseAdapter.getEngineType() === 'postgres' && is(fieldExpr, Column)
+      ? fieldExpr
+      : isolateSqlExpression(fieldExpr)
 
     if (!granularity) {
       // Ensure we return SQL even when no granularity is applied
