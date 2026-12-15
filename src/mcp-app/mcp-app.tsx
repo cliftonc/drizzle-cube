@@ -293,8 +293,9 @@ export function McpApp() {
         setLoading(false)
         processResult(res, chartHintRef.current)
       }
+      // The event carries only the changed fields; `getHostContext()` holds the merged context
       appInstance.onhostcontextchanged = (ctx) => {
-        applyHostContext(ctx, { hostColors: fixedTheme === null })
+        applyHostContext(appInstance.getHostContext() ?? ctx, { hostColors: fixedTheme === null })
       }
     },
   })

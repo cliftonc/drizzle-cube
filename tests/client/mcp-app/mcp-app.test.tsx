@@ -530,15 +530,16 @@ describe('McpApp host theme options', () => {
     expect(applyHostContext).toHaveBeenCalledExactlyOnceWith(hostContext, { hostColors: false })
   })
 
-  it('applies a host context change after the host context of the connection', () => {
-    const changedContext = { theme: 'light' }
+  it('applies the merged host context after a host context change of the theme only', () => {
+    const mergedContext = { ...hostContext, theme: 'light' }
     mockApp.getHostContext.mockReturnValue(hostContext)
     render(<McpApp />)
-    act(() => mockApp.onhostcontextchanged?.(changedContext))
+    mockApp.getHostContext.mockReturnValue(mergedContext)
+    act(() => mockApp.onhostcontextchanged?.({ theme: 'light' }))
 
     expect(applyHostContext).toHaveBeenCalledTimes(2)
     expect(applyHostContext).toHaveBeenNthCalledWith(1, hostContext, { hostColors: true })
-    expect(applyHostContext).toHaveBeenNthCalledWith(2, changedContext, { hostColors: true })
+    expect(applyHostContext).toHaveBeenNthCalledWith(2, mergedContext, { hostColors: true })
   })
 
   it('passes the config color palette to the chart', async () => {

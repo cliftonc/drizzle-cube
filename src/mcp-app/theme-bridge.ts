@@ -29,6 +29,31 @@ const HOST_TO_DC_MAP: Record<string, string> = {
   '--color-status-warning': '--dc-warning',
 }
 
+/** The system light and dark `--dc-*` values for the time before the host theme arrives */
+const FALLBACK_THEMES = {
+  light: {
+    '--dc-surface': '#ffffff',
+    '--dc-surface-secondary': '#f8fafc',
+    '--dc-text': '#1e293b',
+    '--dc-text-secondary': '#64748b',
+    '--dc-text-muted': '#94a3b8',
+    '--dc-border': '#e2e8f0',
+    '--dc-accent': '#6366f1',
+  },
+  dark: {
+    '--dc-surface': '#1a1a2e',
+    '--dc-surface-secondary': '#16213e',
+    '--dc-text': '#e0e0e0',
+    '--dc-text-secondary': '#a0a0a0',
+    '--dc-text-muted': '#707070',
+    '--dc-border': '#2a2a4a',
+    '--dc-accent': '#6366f1',
+  },
+} as const
+
+/** The host variables that the app set inline, so the next host theme can remove them */
+const appliedHostVariables = new Set<string>()
+
 /**
  * Host variables that a fixed theme still takes. The host sends its font families as
  * variables, so the host fonts need them. Other host variables, such as font weights and
@@ -42,19 +67,23 @@ const HOST_FONT_FAMILIES_ATTRIBUTE = 'data-dc-mcp-app-host-font-families'
 
 /**
  * Apply host context styling: theme, variables, fonts, safe area insets, and dc-* bridge.
- * With `hostColors: false` only the font families, the fonts and the safe area insets
- * apply, so a fixed app theme and a host stylesheet keep their colors.
+ * A host theme replaces the fallback and earlier host colors. With `hostColors: false` only
+ * the font families, the fonts and the safe area insets apply.
  */
 export function applyHostContext(
   ctx: McpUiHostContext,
   { hostColors = true }: { hostColors?: boolean } = {}
 ): void {
   if (hostColors && ctx.theme) {
+    clearInlineColors()
     applyDocumentTheme(ctx.theme)
   }
 
   if (hostColors && ctx.styles?.variables) {
     applyHostStyleVariables(ctx.styles.variables)
+    for (const [name, value] of Object.entries(ctx.styles.variables)) {
+      if (value !== undefined) appliedHostVariables.add(name)
+    }
     // Bridge host variables to dc-* variables
     bridgeHostVariables()
   } else if (ctx.styles?.variables) {
@@ -127,24 +156,26 @@ function bridgeHostVariables(): void {
 export function applyFallbackTheme(): void {
   const root = document.documentElement
   const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-
-  if (isDark) {
-    root.style.setProperty('--dc-surface', '#1a1a2e')
-    root.style.setProperty('--dc-surface-secondary', '#16213e')
-    root.style.setProperty('--dc-text', '#e0e0e0')
-    root.style.setProperty('--dc-text-secondary', '#a0a0a0')
-    root.style.setProperty('--dc-text-muted', '#707070')
-    root.style.setProperty('--dc-border', '#2a2a4a')
-    root.style.setProperty('--dc-accent', '#6366f1')
-  } else {
-    root.style.setProperty('--dc-surface', '#ffffff')
-    root.style.setProperty('--dc-surface-secondary', '#f8fafc')
-    root.style.setProperty('--dc-text', '#1e293b')
-    root.style.setProperty('--dc-text-secondary', '#64748b')
-    root.style.setProperty('--dc-text-muted', '#94a3b8')
-    root.style.setProperty('--dc-border', '#e2e8f0')
-    root.style.setProperty('--dc-accent', '#6366f1')
+  for (const [name, value] of Object.entries(FALLBACK_THEMES[isDark ? 'dark' : 'light'])) {
+    root.style.setProperty(name, value)
   }
+}
+
+/**
+ * Remove the inline fallback colors, bridged colors and earlier host variables, so the
+ * `[data-theme]` values apply to each color that the new host theme does not send.
+ */
+function clearInlineColors(): void {
+  const root = document.documentElement
+  const names = [
+    ...Object.keys(FALLBACK_THEMES.light),
+    ...Object.values(HOST_TO_DC_MAP),
+    ...appliedHostVariables,
+  ]
+  for (const name of names) {
+    root.style.removeProperty(name)
+  }
+  appliedHostVariables.clear()
 }
 
 /**
