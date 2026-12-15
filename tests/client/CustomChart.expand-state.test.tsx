@@ -294,10 +294,10 @@ test('retains previous results in manual-refresh mode until Refresh executes the
   await screen.findByLabelText('Chart state')
 })
 
-test('reports a custom expanded chart export against the dashboard visit', async () => {
+test.each([false, true])('reports an expanded chart export against its original visit (dashboard changed: %s)', async changed => {
   const onEvent = vi.fn()
   installSyntheticApi(undefined, onEvent)
-  render(<ExpandHarness dashboardId="dashboard-expanded" />)
+  const { rerender } = render(<ExpandHarness dashboardId="dashboard-expanded" />)
   const original = within(screen.getByRole('region', { name: 'Original' }))
   await original.findByRole('button', { name: 'Export rows' })
   await waitFor(() => expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
@@ -306,6 +306,13 @@ test('reports a custom expanded chart export against the dashboard visit', async
   const view = onEvent.mock.calls[0][0]
   await userEvent.click(original.getByRole('button', { name: 'Expand' }))
   const expanded = within(screen.getByRole('region', { name: 'Expanded' }))
+  if (changed) {
+    rerender(<ExpandHarness dashboardId="dashboard-next" />)
+    await waitFor(() => expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'dashboard.view',
+      attributes: expect.objectContaining({ 'drizzle_cube.dashboard.id': 'dashboard-next' }),
+    })))
+  }
   await userEvent.click(await expanded.findByRole('button', { name: 'Export rows' }))
   await waitFor(() => expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
     name: 'portlet.export',
@@ -317,5 +324,5 @@ test('reports a custom expanded chart export against the dashboard visit', async
       'drizzle_cube.export.row_count': 3,
     }),
   })))
-  expect(onEvent).toHaveBeenCalledTimes(2)
+  expect(onEvent).toHaveBeenCalledTimes(changed ? 3 : 2)
 })
