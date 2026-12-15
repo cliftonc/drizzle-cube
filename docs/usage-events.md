@@ -97,16 +97,28 @@ in flight to deliver or time out. This needs a compiler you own.
 
 ### What a sink receives
 
+Each `UsageEvent` has a `name`, `schemaVersion`, `id` (a UUID), `timestamp`
+(ISO 8601 UTC), and `source` (`'browser'` or `'server'`). Retries keep the
+same ID and timestamp. Use the ID to deduplicate events.
+
+In TypeScript, checking the name and schema version narrows the attributes
+to the validated fields for that event. For example, an export always has a
+numeric row count. A dashboard-wide date filter has no member.
+
 ```typescript
-interface UsageEvent {
-  name: 'dashboard.view' | 'dashboard.filter_change' | 'portlet.export'
-  id: string              // a UUID, stable across retries: use it to deduplicate
-  timestamp: string       // when the event happened, ISO 8601 UTC
-  schemaVersion: number
-  source: 'browser' | 'server'
-  attributes: Record<string, string | number | readonly string[]>
-  identityAttributes: Record<string, string | number | boolean>  // from identify
-  untrustedClientContext: Record<string, string>                 // from the browser
+import { USAGE_EVENT_ATTRIBUTE as A, type UsageEventSink } from 'drizzle-cube/server'
+
+const summary: UsageEventSink = {
+  name: 'summary',
+  handle(events) {
+    for (const { name, attributes } of events) {
+      if (name === 'portlet.export') {
+        console.log(attributes[A.exportFormat], attributes[A.exportRowCount])
+      } else if (name === 'dashboard.filter_change') {
+        console.log(attributes[A.filterMember] ?? 'date', attributes[A.filterPortletIds].length)
+      }
+    }
+  }
 }
 ```
 

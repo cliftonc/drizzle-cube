@@ -16,7 +16,6 @@ import type {
   SecurityContext,
   UsageEvent,
   UsageEventIdentity,
-  UsageEventInput,
   UsageEventSink,
   UsageEventsOptions
 } from '../../src/server'
@@ -30,15 +29,29 @@ const viewAttributes = {
   [A.dashboardId]: 'dash-42',
   [A.visitId]: 'visit-1',
   [A.entryType]: 'navigated'
-}
+} as const
 
-const viewEvent: UsageEventInput = {
+const viewEvent = {
   name: 'dashboard.view',
   id: '0b6f3a52-6a4e-4f0e-9a51-0f0f6c1d2e3a',
   timestamp: '2026-12-07T21:55:00.000Z',
   schemaVersion: 1,
   attributes: viewAttributes,
   clientContext: { [A.sessionId]: 'session-9' }
+} as const
+
+function filterChange(portletIds: string[]) {
+  return {
+    ...viewEvent,
+    name: 'dashboard.filter_change',
+    attributes: {
+      [A.dashboardId]: 'dash-42',
+      [A.visitId]: 'visit-1',
+      [A.filterOperator]: 'equals',
+      [A.filterValueCount]: 1,
+      [A.filterPortletIds]: portletIds
+    }
+  } as const
 }
 
 function identify(context: SecurityContext): UsageEventIdentity {
@@ -55,7 +68,7 @@ const stampedView: UsageEvent = {
   timestamp: viewEvent.timestamp,
   schemaVersion: 1,
   source: 'browser',
-  attributes: { ...viewAttributes, [A.userId]: 'user-1', [A.tenantId]: '1' },
+  attributes: { ...viewAttributes, 'user.id': 'user-1', 'drizzle_cube.tenant.id': '1' },
   identityAttributes: { role: 'admin' },
   untrustedClientContext: { [A.sessionId]: 'session-9' }
 }
@@ -106,19 +119,19 @@ describe('usage-event sink registry', () => {
     const first = recordingSink('first')
     const registry = registryWith({ sinks: [first.sink], identify })
     const portletIds = ['p1']
-    const event: UsageEventInput = { ...viewEvent, attributes: { ...viewAttributes, [A.filterPortletIds]: portletIds } }
+    const event = filterChange(portletIds)
 
     const dispatched = registry.dispatch([event], securityContext, 'server')
     portletIds.length = 0
     await dispatched
 
-    expect(first.batches[0][0].attributes[A.filterPortletIds]).toEqual(['p1'])
+    expect(first.batches[0][0].attributes).toMatchObject({ [A.filterPortletIds]: ['p1'] })
   })
 
   it('reports events it cannot copy as a sink error instead of rejecting the dispatch', async () => {
     const onError = vi.fn()
     const registry = registryWith({ sinks: [recordingSink('first').sink], identify, onError })
-    const uncopyable: UsageEventInput = { ...viewEvent, attributes: { ...viewAttributes, [A.filterPortletIds]: new Proxy(['p1'], {}) } }
+    const uncopyable = filterChange(new Proxy(['p1'], {}))
 
     await expect(registry.dispatch([uncopyable], securityContext, 'server')).resolves.toBeUndefined()
     await registry.drain()
@@ -188,7 +201,7 @@ describe('usage-event sink registry', () => {
     const sink = recordingSink('sink')
     const identifySpy = vi.fn(identify)
     const registry = registryWith({ sinks: [sink.sink], identify: identifySpy })
-    const spoofed: UsageEventInput = {
+    const spoofed = {
       ...viewEvent,
       attributes: { ...viewAttributes, [A.userId]: 'someone-else', [A.tenantId]: '999' }
     }
@@ -211,7 +224,7 @@ describe('usage-event sink registry', () => {
   it('delivers an event with no user.id when the identity has no user ID', async () => {
     const sink = recordingSink('sink')
     const registry = registryWith({ sinks: [sink.sink], identify: () => ({ tenantId: '1' }) })
-    const spoofed: UsageEventInput = { ...viewEvent, attributes: { ...viewAttributes, [A.userId]: 'someone-else' } }
+    const spoofed = { ...viewEvent, attributes: { ...viewAttributes, [A.userId]: 'someone-else' } }
 
     await registry.dispatch([spoofed], securityContext, 'server')
 

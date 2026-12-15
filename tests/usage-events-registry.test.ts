@@ -15,13 +15,13 @@ const A = USAGE_EVENT_ATTRIBUTE
 
 const securityContext: SecurityContext = { organisationId: 1, userId: 'user-1', role: 'admin' }
 
-const viewEvent: UsageEventInput = {
+const viewEvent = {
   name: 'dashboard.view',
   id: '0b6f3a52-6a4e-4f0e-9a51-0f0f6c1d2e3a',
   timestamp: '2026-12-07T21:55:00.000Z',
   schemaVersion: 1,
   attributes: { [A.dashboardId]: 'dash-42', [A.visitId]: 'visit-1', [A.entryType]: 'navigated' }
-}
+} as const satisfies UsageEventInput
 
 describe('usage-event dispatch with a database', () => {
   let executor: DatabaseExecutor

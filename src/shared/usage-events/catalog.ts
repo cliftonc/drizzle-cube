@@ -127,7 +127,31 @@ const USAGE_EVENT_CATALOG = {
   }
 } as const satisfies Record<string, Readonly<Record<number, UsageEventSchema>>>
 
-export type UsageEventName = keyof typeof USAGE_EVENT_CATALOG
+type Catalog = typeof USAGE_EVENT_CATALOG
+export type UsageEventName = keyof Catalog
+
+type AttributeValue<Spec> =
+  Spec extends { kind: 'enum'; values: readonly (infer V)[] } ? V :
+  Spec extends { kind: 'count' } ? number :
+  Spec extends { kind: 'tokenList' } ? readonly string[] :
+  Spec extends { kind: 'token' | 'member' } ? string : never
+
+type Attributes<Schema> = {
+  readonly [Key in keyof Schema as Schema[Key] extends { required: true } ? Key : never]: AttributeValue<Schema[Key]>
+} & {
+  readonly [Key in keyof Schema as Schema[Key] extends { required: false } ? Key : never]?: AttributeValue<Schema[Key]>
+}
+
+/** Keep each name, schema version and set of validated attributes together. */
+export type CatalogEvent = {
+  [Name in UsageEventName]: {
+    [Version in keyof Catalog[Name]]: {
+      name: Name
+      schemaVersion: Version
+      attributes: Attributes<Catalog[Name][Version]>
+    }
+  }[keyof Catalog[Name]]
+}[UsageEventName]
 
 export type UsageEventAttributeValue = string | number | readonly string[]
 
@@ -143,6 +167,8 @@ export interface UsageEventInput {
   /** Context the host's client supplied, such as an analytics session ID. Untrusted. */
   clientContext?: Readonly<Record<string, string>>
 }
+
+export type ValidatedUsageEvent = CatalogEvent & Pick<UsageEventInput, 'id' | 'timestamp' | 'clientContext'>
 
 export function isUsageEventName(value: string): value is UsageEventName {
   return Object.hasOwn(USAGE_EVENT_CATALOG, value)

@@ -1,5 +1,5 @@
-import { USAGE_EVENT_ATTRIBUTE, USAGE_EVENT_IDENTITY_ATTRIBUTES } from '../../shared/usage-events/catalog.js'
-import type { UsageEventInput, UsageEventSource } from '../../shared/usage-events/catalog.js'
+import { USAGE_EVENT_ATTRIBUTE } from '../../shared/usage-events/catalog.js'
+import type { ValidatedUsageEvent, UsageEventSource } from '../../shared/usage-events/catalog.js'
 import type { SecurityContext } from '../types/core.js'
 import type {
   UsageEvent,
@@ -53,25 +53,23 @@ function identityId(value: string | number | undefined): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-function stamp(event: UsageEventInput, identity: UsageEventIdentity, source: UsageEventSource): UsageEvent {
-  const attributes = Object.fromEntries(
-    Object.entries(event.attributes).filter(([key]) => !USAGE_EVENT_IDENTITY_ATTRIBUTES.has(key))
-  )
+function stamp(event: ValidatedUsageEvent, identity: UsageEventIdentity, source: UsageEventSource): UsageEvent {
+  const { clientContext, ...captured } = event
+  const stamped: UsageEvent = {
+    ...captured,
+    source,
+    identityAttributes: { ...identity.attributes },
+    untrustedClientContext: { ...clientContext }
+  }
+  const attributes = { ...stamped.attributes }
+  delete attributes[USAGE_EVENT_ATTRIBUTE.userId]
+  delete attributes[USAGE_EVENT_ATTRIBUTE.tenantId]
   const userId = identityId(identity.userId)
   const tenantId = identityId(identity.tenantId)
   if (userId !== undefined) attributes[USAGE_EVENT_ATTRIBUTE.userId] = userId
   if (tenantId !== undefined) attributes[USAGE_EVENT_ATTRIBUTE.tenantId] = tenantId
-
-  return {
-    name: event.name,
-    id: event.id,
-    timestamp: event.timestamp,
-    schemaVersion: event.schemaVersion,
-    source,
-    attributes,
-    identityAttributes: { ...identity.attributes },
-    untrustedClientContext: { ...event.clientContext }
-  }
+  stamped.attributes = attributes
+  return stamped
 }
 
 export class UsageEventRegistry {
@@ -124,7 +122,7 @@ export class UsageEventRegistry {
    * compiler or all its sinks are at capacity.
    */
   dispatch(
-    events: readonly UsageEventInput[],
+    events: readonly ValidatedUsageEvent[],
     securityContext: SecurityContext,
     source: UsageEventSource,
     waitUntil = this.waitUntil
@@ -173,7 +171,7 @@ export class UsageEventRegistry {
   }
 
   private async run(
-    events: readonly UsageEventInput[],
+    events: readonly ValidatedUsageEvent[],
     securityContext: SecurityContext,
     source: UsageEventSource
   ): Promise<void> {

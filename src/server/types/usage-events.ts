@@ -1,6 +1,7 @@
 import type { SecurityContext } from './core.js'
 import type {
-  UsageEventAttributeValue,
+  CatalogEvent,
+  USAGE_EVENT_ATTRIBUTE,
   UsageEventInput,
   UsageEventSource
 } from '../../shared/usage-events/catalog.js'
@@ -27,14 +28,17 @@ export interface UsageEventIdentity {
 }
 
 /** An event as a sink receives it: validated, with its source and identity stamped by the server. */
-export interface UsageEvent extends Omit<UsageEventInput, 'clientContext' | 'attributes'> {
+export type UsageEvent = CatalogEvent & Pick<UsageEventInput, 'id' | 'timestamp'> & {
   /** Where the event was captured. */
   source: UsageEventSource
   /**
    * The catalog attributes, plus `user.id` and `drizzle_cube.tenant.id` from
    * the host's `identify`. Identity in the captured event is always replaced.
    */
-  attributes: Readonly<Record<string, UsageEventAttributeValue>>
+  attributes: {
+    readonly [USAGE_EVENT_ATTRIBUTE.userId]?: string
+    readonly [USAGE_EVENT_ATTRIBUTE.tenantId]?: string
+  }
   /** The scalar attributes the host's `identify` returned. */
   identityAttributes: Readonly<Record<string, UsageEventIdentityValue>>
   /**

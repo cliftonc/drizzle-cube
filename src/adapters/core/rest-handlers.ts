@@ -17,7 +17,7 @@ import {
   USAGE_EVENT_LIMITS,
   supportedUsageEventVersions,
   usageEventBodyBytes,
-  type UsageEventInput
+  type ValidatedUsageEvent
 } from '../../shared/usage-events/catalog.js'
 import { validateUsageEvent } from '../../shared/usage-events/validate.js'
 import {
@@ -353,7 +353,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
         return port.send(413, batchTooLarge())
       }
 
-      const events: UsageEventInput[] = []
+      const events: ValidatedUsageEvent[] = []
       for (const [index, value] of batch.entries()) {
         const result = validateUsageEvent(value)
         if (!result.ok) {

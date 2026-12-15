@@ -5,11 +5,12 @@ import {
   usageEventSchemas,
   type UsageEventAttributeSpec,
   type UsageEventAttributeValue,
-  type UsageEventInput
+  type UsageEventInput,
+  type ValidatedUsageEvent
 } from './catalog.js'
 
 export type UsageEventValidationResult =
-  | { readonly ok: true; readonly event: UsageEventInput }
+  | { readonly ok: true; readonly event: ValidatedUsageEvent }
   | { readonly ok: false; readonly error: string }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -130,9 +131,12 @@ export function validateUsageEvent(value: unknown): UsageEventValidationResult {
   if (!attributes.ok) return attributes
 
   const event: UsageEventInput = { name, id, timestamp, schemaVersion, attributes: attributes.value }
-  if (value.clientContext === undefined) return { ok: true, event }
-
-  const clientContext = parseClientContext(value.clientContext)
-  if (!clientContext.ok) return { ok: false, error: `${eventLabel}: ${clientContext.error}` }
-  return { ok: true, event: { ...event, clientContext: clientContext.value } }
+  if (value.clientContext !== undefined) {
+    const clientContext = parseClientContext(value.clientContext)
+    if (!clientContext.ok) return { ok: false, error: `${eventLabel}: ${clientContext.error}` }
+    event.clientContext = clientContext.value
+  }
+  // parseAttributes checked this exact name/version pair. TypeScript loses
+  // that relationship when looking up the schema by two dynamic keys.
+  return { ok: true, event: event as ValidatedUsageEvent }
 }
