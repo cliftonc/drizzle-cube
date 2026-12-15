@@ -211,6 +211,9 @@ return loadedDashboard ? (
 
 The browser sends each event as soon as `/meta` confirms a sink. Events that
 happen before `/meta` loads wait for it, up to one batch, and go out together.
+If switching workspaces unmounts the provider, its queued events can still
+go out when its original metadata request confirms a sink. A failed or
+cancelled request leaves those events unsent.
 Requests don't use `keepalive`, so an event captured as the page closes can be
 lost.
 

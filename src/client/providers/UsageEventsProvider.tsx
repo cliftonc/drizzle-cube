@@ -19,7 +19,9 @@
  */
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { CubeQueryError, type CubeClient } from '../client/CubeClient.js'
+import { CUBE_META_QUERY_KEY } from '../hooks/queries/useCubeMetaQuery.js'
 import {
   USAGE_EVENT_LIMITS,
   usageEventBodyBytes,
@@ -29,7 +31,7 @@ import {
 } from '../../shared/usage-events/catalog.js'
 import { hasUsageEventControlCharacter, validateUsageEvent } from '../../shared/usage-events/validate.js'
 import { randomUuid } from '../usage-events/randomUuid.js'
-import type { UsageEventPayload, UsageEventsClientOptions } from '../types.js'
+import type { CubeMeta, UsageEventPayload, UsageEventsClientOptions } from '../types.js'
 import { useCubeApi } from './CubeApiProvider.js'
 import { useCubeMeta } from './CubeMetaContext.js'
 
@@ -166,6 +168,10 @@ function captureEvent(
 class UsageEventQueue {
   private state: EmitterState = { kind: 'waiting', held: [] }
 
+  get hasHeldEvents(): boolean {
+    return this.state.kind === 'waiting' && this.state.held.length > 0
+  }
+
   /** Whether an event captured now could still be sent. */
   get accepting(): boolean {
     return this.state.kind === 'waiting' || this.state.kind === 'sending'
@@ -237,6 +243,7 @@ interface UsageEventsProviderProps extends UsageEventsClientOptions {
 export function UsageEventsProvider({ getClientContext, children }: UsageEventsProviderProps) {
   const { cubeApi } = useCubeApi()
   const { meta } = useCubeMeta()
+  const queryClient = useQueryClient()
   const [queue] = useState(() => new UsageEventQueue())
 
   // Read through refs: a sender takes the client of the moment it is bound,
@@ -249,6 +256,24 @@ export function UsageEventsProvider({ getClientContext, children }: UsageEventsP
   useEffect(() => {
     queue.setSupportedEvents(meta ? parseSupportedEvents(meta.usageEvents) : undefined)
   }, [queue, meta])
+
+  useEffect(() => {
+    return () => {
+      // A workspace switch can unmount this provider before React observes
+      // /meta. Finish only with this cache's result, without another request.
+      if (!queue.hasHeldEvents) return
+      const query = queryClient.getQueryCache().find<{ meta: CubeMeta }>({ queryKey: CUBE_META_QUERY_KEY })
+      if (!query) return
+      const result = query.state.data ?? (query.state.fetchStatus === 'fetching' ? query.promise : undefined)
+      if (!result) return
+      void Promise.resolve(result).then(
+        ({ meta: resolved }) => {
+          if (queue.hasHeldEvents) queue.setSupportedEvents(parseSupportedEvents(resolved?.usageEvents))
+        },
+        () => {} // A failed or cancelled request never confirms a sink.
+      )
+    }
+  }, [queryClient, queue])
 
   const [emitter] = useState<UsageEventEmitter>(() => {
     const bind = (): UsageEventSend => {

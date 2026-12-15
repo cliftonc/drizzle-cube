@@ -85,6 +85,8 @@ function renderEmitter(initial: ProviderProps = {}) {
 
   const view = render(tree(initial))
   return {
+    unmount: view.unmount,
+    cancel: () => queryClient.cancelQueries(),
     rerender: (next: ProviderProps) => view.rerender(tree(next)),
     emit: (name: UsageEventName, attributes: UsageEventAttributes) => {
       act(() => probe.emitter?.emit(name, attributes))
@@ -134,6 +136,45 @@ describe('UsageEventsProvider', () => {
       expect(new Date(String(event.timestamp)).toISOString()).toBe(event.timestamp)
     }
     expect(request.events[0].id).not.toBe(request.events[1].id)
+  })
+
+  it.each([true, false])('uses the departing provider’s own pending /meta on a workspace switch (sink: %s)', async (enabled) => {
+    const first = createHeldMetaHandler(enabled ? metaWithSink : baseMeta)
+    const events = createUsageEventsHandler()
+    server.use(first.handler, events.handler)
+    const a = renderEmitter({ token: 'token-a' })
+    a.emit('dashboard.view', VIEW)
+    await settle()
+    a.unmount()
+
+    serveMeta(enabled ? baseMeta : metaWithSink)
+    const b = renderEmitter({ token: 'token-b' })
+    await b.metaLoaded()
+    b.emit('dashboard.view', { ...VIEW, [A.dashboardId]: 'dash-2' })
+    await settle()
+    expect(events.requests).toHaveLength(enabled ? 0 : 1)
+
+    first.release()
+    await waitFor(() => expect(events.requests).toHaveLength(1))
+    await settle()
+    expect(events.requests).toMatchObject([{
+      authorization: enabled ? 'token-a' : 'token-b',
+      events: [{ attributes: { [A.dashboardId]: enabled ? 'dash-1' : 'dash-2' } }]
+    }])
+  })
+
+  it('drops held events if the original metadata request is cancelled after unmount', async () => {
+    const first = createHeldMetaHandler(metaWithSink)
+    const events = createUsageEventsHandler()
+    server.use(first.handler, events.handler)
+    const a = renderEmitter({ token: 'token-a' })
+    a.emit('dashboard.view', VIEW)
+    await settle()
+    a.unmount()
+    await a.cancel()
+    first.release()
+    await settle()
+    expect(events.requests).toHaveLength(0)
   })
 
   it('sends nothing, before or after /meta loads, when /meta has no usageEvents field', async () => {
