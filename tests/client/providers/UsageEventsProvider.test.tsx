@@ -182,6 +182,55 @@ describe('UsageEventsProvider', () => {
     }]))
   })
 
+  it.each([true, false])('uses each cache’s own metadata when queryClient changes without a key (first sink: %s)', async firstEnabled => {
+    const tokens: (string | null)[] = []
+    let release = () => {}
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const events = createUsageEventsHandler()
+    server.use(http.get('*/cubejs-api/v1/meta', async ({ request }) => {
+      const token = request.headers.get('authorization')
+      tokens.push(token)
+      const first = token === 'token-a'
+      if (first) await pending
+      const enabled = first ? firstEnabled : !firstEnabled
+      return HttpResponse.json(enabled ? metaWithSink : baseMeta)
+    }), events.handler)
+
+    const provider = renderEmitter({ token: 'token-a' })
+    provider.emit('dashboard.view', VIEW)
+    await waitFor(() => expect(tokens).toEqual(['token-a']))
+    provider.rerender({ token: 'token-b', queryClient: createTestQueryClient() })
+    const nextView = { ...VIEW, [A.dashboardId]: 'dash-2', [A.visitId]: 'visit-2' }
+    provider.emit('dashboard.view', nextView)
+    release()
+
+    await provider.metaLoaded()
+    await waitFor(() => expect(events.requests).toHaveLength(1))
+    await settle()
+    expect(tokens).toEqual(['token-a', 'token-b'])
+    expect(events.requests).toMatchObject([{
+      authorization: firstEnabled ? 'token-a' : 'token-b',
+      events: [{ attributes: firstEnabled ? VIEW : nextView }]
+    }])
+  })
+
+  it('stops using already loaded metadata as soon as queryClient changes', async () => {
+    const events = createUsageEventsHandler()
+    serveMeta(metaWithSink)
+    server.use(events.handler)
+    const provider = renderEmitter({ token: 'token-a' })
+    await provider.metaLoaded()
+
+    const next = createHeldMetaHandler(baseMeta)
+    server.use(next.handler)
+    provider.rerender({ token: 'token-b', queryClient: createTestQueryClient() })
+    provider.emit('dashboard.view', VIEW)
+    next.release()
+    await provider.metaLoaded()
+    await settle()
+    expect(events.requests).toHaveLength(0)
+  })
+
   it('ignores an old cache after replacing it and immediately unmounting', async () => {
     const old = createHeldMetaHandler(metaWithSink)
     const events = createUsageEventsHandler()

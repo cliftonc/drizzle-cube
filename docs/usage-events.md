@@ -211,9 +211,17 @@ return loadedDashboard ? (
 
 The browser sends each event as soon as `/meta` confirms a sink. Events that
 happen before `/meta` loads wait for it, up to one batch, and go out together.
-If switching workspaces unmounts the provider, its queued events can still
-go out when its original metadata request confirms a sink. A failed or
-cancelled request leaves those events unsent.
+
+Keep a stable `queryClient` for each workspace. Passing a different client to
+`CubeProvider` remounts its children, resetting local state and starting a new
+dashboard visit. The new client uses its own `/meta` cache. If you use the
+provider's internal client, key `CubeProvider` by workspace to get a fresh
+cache on a switch.
+
+The previous workspace's queued events can still go out when its original
+metadata request confirms a sink. A failed or cancelled request leaves those
+events unsent.
+
 Requests don't use `keepalive`, so an event captured as the page closes can be
 lost.
 

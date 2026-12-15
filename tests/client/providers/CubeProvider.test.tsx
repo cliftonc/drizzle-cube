@@ -27,6 +27,7 @@ import {
   createCubeQueryClient
 } from '../../../src/client/providers/CubeProvider'
 import { CubeApiProvider } from '../../../src/client/providers/CubeApiProvider'
+import { CUBE_META_QUERY_KEY } from '../../../src/client/hooks/queries/useCubeMetaQuery'
 import type { CubeApiOptions, FeaturesConfig, DashboardLayoutMode } from '../../../src/client/types'
 import {
   server,
@@ -623,6 +624,29 @@ describe('CubeProvider', () => {
   })
 
   describe('QueryClient Integration', () => {
+    it('preserves child state on token refresh and resets it when replacing the query client', () => {
+      const first = createTestQueryClient()
+      const second = createTestQueryClient()
+      first.setQueryData(CUBE_META_QUERY_KEY, { meta: { cubes: [mockMeta.cubes[0]] }, labelMap: {} })
+      second.setQueryData(CUBE_META_QUERY_KEY, { meta: { cubes: [mockMeta.cubes[1]] }, labelMap: {} })
+      function Field() {
+        const { meta } = useCubeMeta()
+        return <input aria-label={meta?.cubes[0]?.name} />
+      }
+      const tree = (client: QueryClient, token: string) => (
+        <CubeProvider queryClient={client} token={token}>
+          <Field />
+        </CubeProvider>
+      )
+      const { rerender } = render(tree(first, 'initial'))
+      const input = screen.getByRole('textbox', { name: 'Employees' })
+
+      rerender(tree(first, 'refreshed'))
+      expect(screen.getByRole('textbox', { name: 'Employees' })).toBe(input)
+      rerender(tree(second, 'refreshed'))
+      expect(screen.getByRole('textbox', { name: 'Departments' })).not.toBe(input)
+    })
+
     it('should create default QueryClient with proper settings', () => {
       const queryClient = createCubeQueryClient()
 

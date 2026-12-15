@@ -86,6 +86,7 @@ interface CubeProviderProps {
   dashboardModes?: DashboardLayoutMode[]
   enableBatching?: boolean
   batchDelayMs?: number  // Delay in ms to collect queries before batching (default: 100)
+  /** Keep this instance stable within a workspace. Replacing it remounts the children. */
   queryClient?: QueryClient
   /** Custom chart definitions to register. Overrides built-in charts when `type` matches. */
   customCharts?: ChartDefinition[]
@@ -136,6 +137,13 @@ export function CubeProvider({
   const [internalQueryClient] = useState(() => createCubeQueryClient())
   const queryClient = providedQueryClient ?? internalQueryClient
 
+  // TanStack Query observers keep the client they mounted with. Reset them
+  // and the usage-event queue together before children see the next client.
+  const [scope, setScope] = useState({ client: queryClient, key: 0 })
+  if (scope.client !== queryClient) {
+    setScope({ client: queryClient, key: scope.key + 1 })
+  }
+
   // Register only the chart definitions that changed. A new registration gives
   // the chart a new lazy component, so React mounts it again and the chart
   // loses its state, such as the page of a table.
@@ -169,7 +177,7 @@ export function CubeProvider({
 
   return (
     <I18nProvider locale={locale} translations={translations}>
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider key={scope.key} client={queryClient}>
         <CubeApiProvider
           apiOptions={apiOptions || DEFAULT_API_OPTIONS}
           token={token}
