@@ -354,7 +354,7 @@ export class DrizzlePlanBuilder {
 
     if (cteState.timeJoins.length) {
       const rollup = buildTimeJoinRollup(
-        cteState.timeJoins, queryPlan, query, context, allCubes, modifiedSelections, selectFiltered, this.queryBuilder
+        cteState.timeJoins, queryPlan, query, context, allCubes, primaryCubeBase, modifiedSelections, selectFiltered, this.queryBuilder
       )
       if (rollup) return rollup
     }

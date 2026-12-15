@@ -22,9 +22,11 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
   const visits = pgTable('utc_bucket_visits', {
     id: integer('id').primaryKey(),
     eventId: integer('event_id').notNull(),
-    tenant: integer('tenant').notNull()
+    tenant: integer('tenant').notNull(),
+    fee: integer('fee').notNull()
   })
   const links = pgTable('utc_bucket_links', { visitId: integer('visit_id'), eventId: integer('event_id') })
+  const fees = pgTable('utc_bucket_fees', { visitId: integer('visit_id'), amount: integer('amount') })
   const schedule = pgTable('utc_bucket_schedule', {
     occurredAt: timestamp({ withTimezone: true }).primaryKey(),
     wallClock: timestamp().notNull(),
@@ -78,9 +80,15 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: visits.id } },
       measures: { count: { name: 'count', type: 'count', sql: visits.id } }
     }))
-    for (const name of ['Visits', 'LinkedVisits']) {
+    for (const name of ['Visits', 'LinkedVisits', 'VisitsWithFees']) {
       compiler.registerCube(defineCube(name, {
-        sql: () => ({ from: visits, where: sql`true` }),
+        sql: () => ({
+          from: visits,
+          where: sql`true`,
+          joins: name === 'VisitsWithFees'
+            ? [{ table: fees, type: 'inner', on: eq(visits.id, fees.visitId) }]
+            : []
+        }),
         joins: {
           Events: name === 'Visits'
             ? { targetCube: 'Events', relationship: 'belongsTo', on: [{ source: visits.eventId, target: events.id }] }
@@ -94,7 +102,10 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
               }
         },
         dimensions: { id: { name: 'id', type: 'number', primaryKey: true, sql: visits.id } },
-        measures: { count: { name: 'count', type: 'count', sql: visits.id } }
+        measures: {
+          count: { name: 'count', type: 'count', sql: visits.id },
+          fees: { name: 'fees', type: 'sum', sql: name === 'VisitsWithFees' ? fees.amount : visits.fee }
+        }
       }))
     }
     for (const name of ['Schedule', 'WallSchedule', 'DaySchedule']) {
@@ -127,10 +138,16 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       (11, 5, 4, '2026-03-05 12:00:00+00')`
     await client`CREATE TEMP TABLE utc_bucket_tenants (id integer PRIMARY KEY)`
     await client`INSERT INTO utc_bucket_tenants VALUES (3)`
-    await client`CREATE TEMP TABLE utc_bucket_visits (id integer PRIMARY KEY, event_id integer NOT NULL, tenant integer NOT NULL)`
-    await client`INSERT INTO utc_bucket_visits VALUES (1, 5, 3), (2, 6, 3), (3, 12, 6), (4, 13, 6)`
+    await client`CREATE TEMP TABLE utc_bucket_visits (
+      id integer PRIMARY KEY, event_id integer NOT NULL, tenant integer NOT NULL, fee integer NOT NULL
+    )`
+    await client`INSERT INTO utc_bucket_visits VALUES (1, 5, 3, 1), (2, 6, 3, 2), (3, 12, 6, 5), (4, 13, 6, 7)`
     await client`CREATE TEMP TABLE utc_bucket_links (visit_id integer, event_id integer)`
-    await client`INSERT INTO utc_bucket_links VALUES (1, 5), (2, 6)`
+    await client`INSERT INTO utc_bucket_links VALUES
+      (1, 5), (1, 6), (2, 6),
+      (3, 12), (3, 12), (3, 13), (4, 13)`
+    await client`CREATE TEMP TABLE utc_bucket_fees (visit_id integer, amount integer)`
+    await client`INSERT INTO utc_bucket_fees VALUES (1, 5), (1, 7)`
     await client`CREATE TEMP TABLE utc_bucket_schedule (
       occurred_at timestamptz PRIMARY KEY, wall_clock timestamp UNIQUE NOT NULL, amount integer NOT NULL, label text NOT NULL,
       calendar_date date GENERATED ALWAYS AS (wall_clock::date) STORED
@@ -254,7 +271,10 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     ])
   })
 
-  describe.each(['Visits', 'LinkedVisits'])('%s', cube => {
+  describe.each([
+    ['Visits', 1, 10],
+    ['LinkedVisits', 2, 30]
+  ] as const)('%s', (cube, eventsForFirstVisit, amountForFirstVisit) => {
     it.each([true, false])('joins two CTEs on the original time when hourly grouping is %s', async hourly => {
       const id = `${cube}.id`
       const result = await compiler.execute({
@@ -265,10 +285,30 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       }, { organisationId: 3 })
       const bucket = hourly ? { 'Events.wallClock': '2026-12-07T08:00:00.000Z' } : {}
       expect(JSON.parse(JSON.stringify(result.data))).toEqual([
-        { [id]: 1, [`${cube}.count`]: 1, 'Events.count': 1, 'WallSchedule.amount': 10, ...bucket },
+        { [id]: 1, [`${cube}.count`]: 1, 'Events.count': eventsForFirstVisit, 'WallSchedule.amount': amountForFirstVisit, ...bucket },
         { [id]: 2, [`${cube}.count`]: 1, 'Events.count': 1, 'WallSchedule.amount': 20, ...bucket }
       ])
     })
+  })
+
+  it('counts shared events and equal schedule amounts once despite repeated links', async () => {
+    const measures = ['LinkedVisits.count', 'LinkedVisits.fees', 'Events.count', 'WallSchedule.amount']
+    const totals = { 'LinkedVisits.count': 2, 'LinkedVisits.fees': 12, 'Events.count': 2, 'WallSchedule.amount': 20 }
+    const tenant = { organisationId: 6 }
+    const hourly = await compiler.execute({
+      measures,
+      timeDimensions: [{ dimension: 'Events.wallClock', granularity: 'hour' }]
+    }, tenant)
+    expect(JSON.parse(JSON.stringify(hourly.data))).toEqual([{ ...totals, 'Events.wallClock': '2026-12-07T09:00:00.000Z' }])
+    const scalar = await compiler.execute({ measures }, tenant)
+    expect(scalar.data).toEqual([totals])
+  })
+
+  it('preserves both fee lines on a visit linked to two events', async () => {
+    const result = await compiler.execute({
+      measures: ['VisitsWithFees.fees', 'Events.count', 'WallSchedule.amount']
+    }, { organisationId: 3 })
+    expect(result.data).toEqual([{ 'VisitsWithFees.fees': 12, 'Events.count': 2, 'WallSchedule.amount': 30 }])
   })
 
   it.each([
