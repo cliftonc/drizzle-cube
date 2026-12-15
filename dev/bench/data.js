@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797322819901,
+  "lastUpdate": 1797338386902,
   "repoUrl": "https://github.com/cliftonc/drizzle-cube",
   "entries": {
     "drizzle-cube": [
@@ -208292,6 +208292,324 @@ window.BENCHMARK_DATA = {
             "range": "± 0.1ms p95",
             "unit": "ms",
             "extra": "Cache-enabled executor, warm cache · p95 0.4ms · 700 rows"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "28959103+jrdncstr@users.noreply.github.com",
+            "name": "jrdncstr",
+            "username": "jrdncstr"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "89dae4421cd14c542097dc5ae32e4a87e6b2a224",
+          "message": "Merge pull request #1667 from jrdncstr/fix/sqlite-monday-week-buckets\n\n[Server, Client]: Keep SQLite weekly counts and chart drills on the same week",
+          "timestamp": "2026-12-15T09:36:54-03:00",
+          "tree_id": "8d7036869a89361b715b19cdf6012e8c23e6196b",
+          "url": "https://github.com/cliftonc/drizzle-cube/commit/89dae4421cd14c542097dc5ae32e4a87e6b2a224"
+        },
+        "date": 1797338378699,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "baseline.count-time-entries",
+            "value": 49.3,
+            "range": "± 9.0ms p95",
+            "unit": "ms",
+            "extra": "Count over ~730k time entries · p95 58.3ms · 1 rows"
+          },
+          {
+            "name": "baseline.sum-avg-productivity",
+            "value": 20.17,
+            "range": "± 1.3ms p95",
+            "unit": "ms",
+            "extra": "Sum + avg over ~335k productivity rows · p95 21.5ms · 1 rows"
+          },
+          {
+            "name": "baseline.count-distinct",
+            "value": 142.41,
+            "range": "± 7.9ms p95",
+            "unit": "ms",
+            "extra": "Count distinct employees over time entries · p95 150.3ms · 1 rows"
+          },
+          {
+            "name": "baseline.min-max",
+            "value": 19.74,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Min + max lines of code · p95 20.2ms · 1 rows"
+          },
+          {
+            "name": "baseline.calculated-measure",
+            "value": 21.13,
+            "range": "± 0.4ms p95",
+            "unit": "ms",
+            "extra": "Calculated measure (productivity score) · p95 21.5ms · 1 rows"
+          },
+          {
+            "name": "multi.six-measures",
+            "value": 63.58,
+            "range": "± 0.3ms p95",
+            "unit": "ms",
+            "extra": "Six measures on time entries · p95 63.9ms · 1 rows"
+          },
+          {
+            "name": "multi.mixed-types",
+            "value": 53.58,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Mixed aggregation types on productivity · p95 53.7ms · 1 rows"
+          },
+          {
+            "name": "groupby.low-cardinality",
+            "value": 78.49,
+            "range": "± 3.5ms p95",
+            "unit": "ms",
+            "extra": "Group by allocation type (6 groups) · p95 82.0ms · 6 rows"
+          },
+          {
+            "name": "groupby.mid-cardinality",
+            "value": 68,
+            "range": "± 1.0ms p95",
+            "unit": "ms",
+            "extra": "Group by department (~25 groups) · p95 69.0ms · 25 rows"
+          },
+          {
+            "name": "groupby.high-cardinality",
+            "value": 30.04,
+            "range": "± 0.7ms p95",
+            "unit": "ms",
+            "extra": "Group by employee (~700 groups) · p95 30.7ms · 700 rows"
+          },
+          {
+            "name": "groupby.two-dimensions",
+            "value": 91.69,
+            "range": "± 1.9ms p95",
+            "unit": "ms",
+            "extra": "Group by allocation type + department · p95 93.5ms · 150 rows"
+          },
+          {
+            "name": "filter.equals",
+            "value": 47.16,
+            "range": "± 2.4ms p95",
+            "unit": "ms",
+            "extra": "Equals filter (development entries) · p95 49.6ms · 1 rows"
+          },
+          {
+            "name": "filter.numeric-range",
+            "value": 17.9,
+            "range": "± 0.6ms p95",
+            "unit": "ms",
+            "extra": "Numeric range filter (linesOfCode > 100) · p95 18.5ms · 1 rows"
+          },
+          {
+            "name": "filter.string-contains",
+            "value": 1.34,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "String contains filter on employee name · p95 1.4ms · 1 rows"
+          },
+          {
+            "name": "filter.nested-and-or",
+            "value": 54.54,
+            "range": "± 1.1ms p95",
+            "unit": "ms",
+            "extra": "Nested AND/OR filter on time entries · p95 55.7ms · 1 rows"
+          },
+          {
+            "name": "filter.in-list-100",
+            "value": 47.27,
+            "range": "± 2.0ms p95",
+            "unit": "ms",
+            "extra": "IN-list filter with 100 employee ids · p95 49.3ms · 1 rows"
+          },
+          {
+            "name": "time.day-granularity-year",
+            "value": 109.29,
+            "range": "± 0.3ms p95",
+            "unit": "ms",
+            "extra": "Daily time series over 2024 (~366 buckets) · p95 109.6ms · 262 rows"
+          },
+          {
+            "name": "time.month-granularity",
+            "value": 108.43,
+            "range": "± 0.7ms p95",
+            "unit": "ms",
+            "extra": "Monthly time series over 2024 · p95 109.2ms · 12 rows"
+          },
+          {
+            "name": "time.week-with-dimension",
+            "value": 33.41,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Weekly series split by allocation type (H1 2024) · p95 33.9ms · 104 rows"
+          },
+          {
+            "name": "time.gap-fill",
+            "value": 48.36,
+            "range": "± 2.1ms p95",
+            "unit": "ms",
+            "extra": "Daily series with fillMissingDates over 16 months · p95 50.5ms · 488 rows"
+          },
+          {
+            "name": "time.compare-date-range",
+            "value": 99.86,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Period comparison Q1 vs Q2 2024 by month · p95 100.3ms · 6 rows"
+          },
+          {
+            "name": "join.belongs-to",
+            "value": 2.17,
+            "range": "± 0.3ms p95",
+            "unit": "ms",
+            "extra": "Employees joined to departments · p95 2.5ms · 25 rows"
+          },
+          {
+            "name": "join.has-many-fanout",
+            "value": 300.87,
+            "range": "± 23.0ms p95",
+            "unit": "ms",
+            "extra": "Employee count with time-entry fan-out (~730k child rows) · p95 323.9ms · 25 rows"
+          },
+          {
+            "name": "join.many-to-many",
+            "value": 2.79,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Employees by team via junction table · p95 3.3ms · 40 rows"
+          },
+          {
+            "name": "join.three-cubes",
+            "value": 261.91,
+            "range": "± 13.4ms p95",
+            "unit": "ms",
+            "extra": "Departments + employees + time entries · p95 275.3ms · 25 rows"
+          },
+          {
+            "name": "rows.ordered-700",
+            "value": 68.82,
+            "range": "± 1.8ms p95",
+            "unit": "ms",
+            "extra": "~700 ordered group rows · p95 70.6ms · 700 rows"
+          },
+          {
+            "name": "rows.deep-offset",
+            "value": 16.66,
+            "range": "± 1.3ms p95",
+            "unit": "ms",
+            "extra": "Ungrouped page at offset 100k (limit 1000) · p95 18.0ms · 1,000 rows"
+          },
+          {
+            "name": "rows.ungrouped-10k",
+            "value": 35.94,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Ungrouped raw rows (limit 10,000) · p95 36.1ms · 10,000 rows"
+          },
+          {
+            "name": "analysis.funnel",
+            "value": 126.71,
+            "range": "± 1.4ms p95",
+            "unit": "ms",
+            "extra": "Three-step funnel over ~335k events · p95 128.1ms · 3 rows"
+          },
+          {
+            "name": "analysis.flow",
+            "value": 41.62,
+            "range": "± 2.8ms p95",
+            "unit": "ms",
+            "extra": "Flow with 2 steps before/after · p95 44.4ms · 1 rows"
+          },
+          {
+            "name": "analysis.retention",
+            "value": 398.94,
+            "range": "± 5.8ms p95",
+            "unit": "ms",
+            "extra": "Monthly retention over 2024 (6 periods) · p95 404.7ms · 7 rows"
+          },
+          {
+            "name": "compile.simple",
+            "value": 0.14,
+            "range": "± 0.0ms p95",
+            "unit": "ms",
+            "extra": "Compile simple aggregation query · p95 0.2ms · 0 rows"
+          },
+          {
+            "name": "compile.complex",
+            "value": 0.71,
+            "range": "± 0.2ms p95",
+            "unit": "ms",
+            "extra": "Compile multi-cube query with filters + time dimension · p95 0.9ms · 0 rows"
+          },
+          {
+            "name": "eav.project-page",
+            "value": 1.22,
+            "range": "± 0.0ms p95",
+            "unit": "ms",
+            "extra": "Project 2 EAV attributes over a 25-row page · p95 1.2ms · 25 rows"
+          },
+          {
+            "name": "eav.project-page-total",
+            "value": 17.94,
+            "range": "± 0.5ms p95",
+            "unit": "ms",
+            "extra": "Same page, plus the total row count · p95 18.5ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-string",
+            "value": 1.13,
+            "range": "± 0.3ms p95",
+            "unit": "ms",
+            "extra": "Filter on a common string value (LIMIT satisfied early) · p95 1.4ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-numeric",
+            "value": 1.25,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Filter on a numeric attribute, incl. the tolerant cast · p95 1.4ms · 25 rows"
+          },
+          {
+            "name": "eav.filter-selective",
+            "value": 600.71,
+            "range": "± 3.7ms p95",
+            "unit": "ms",
+            "extra": "Filter matching almost nothing — the full-scan case · p95 604.4ms · 0 rows"
+          },
+          {
+            "name": "eav.sort",
+            "value": 710.25,
+            "range": "± 2.0ms p95",
+            "unit": "ms",
+            "extra": "Order by a numeric EAV attribute (always a full scan) · p95 712.2ms · 25 rows"
+          },
+          {
+            "name": "eav.baseline-sort",
+            "value": 26.16,
+            "range": "± 2.2ms p95",
+            "unit": "ms",
+            "extra": "Same shape ordering by a real column, for comparison · p95 28.3ms · 25 rows"
+          },
+          {
+            "name": "cache.miss",
+            "value": 29.8,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Cache-enabled executor, cache bypassed · p95 29.9ms · 700 rows"
+          },
+          {
+            "name": "cache.hit",
+            "value": 0.5,
+            "range": "± 0.1ms p95",
+            "unit": "ms",
+            "extra": "Cache-enabled executor, warm cache · p95 0.6ms · 700 rows"
           }
         ]
       }
