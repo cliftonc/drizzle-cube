@@ -87,6 +87,7 @@ function renderEmitter(initial: ProviderProps = {}) {
   return {
     unmount: view.unmount,
     cancel: () => queryClient.cancelQueries(),
+    bind: () => probe.emitter?.bind(),
     rerender: (next: ProviderProps) => view.rerender(tree(next)),
     emit: (name: UsageEventName, attributes: UsageEventAttributes) => {
       act(() => probe.emitter?.emit(name, attributes))
@@ -161,6 +162,23 @@ describe('UsageEventsProvider', () => {
       authorization: enabled ? 'token-a' : 'token-b',
       events: [{ attributes: { [A.dashboardId]: enabled ? 'dash-1' : 'dash-2' } }]
     }])
+  })
+
+  it('sends a filter first reported during child cleanup after the provider unmounts', async () => {
+    const meta = createHeldMetaHandler(metaWithSink)
+    const events = createUsageEventsHandler()
+    server.use(meta.handler, events.handler)
+    const a = renderEmitter({ token: 'token-a' })
+    const send = a.bind()
+    await settle()
+    a.unmount()
+    send?.('dashboard.filter_change', FILTER_CHANGE)
+    expect(events.requests).toHaveLength(0)
+    meta.release()
+    await waitFor(() => expect(events.requests).toMatchObject([{
+      authorization: 'token-a',
+      events: [{ name: 'dashboard.filter_change', attributes: FILTER_CHANGE }]
+    }]))
   })
 
   it('drops held events if the original metadata request is cancelled after unmount', async () => {

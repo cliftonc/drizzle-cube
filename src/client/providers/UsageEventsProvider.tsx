@@ -168,8 +168,8 @@ function captureEvent(
 class UsageEventQueue {
   private state: EmitterState = { kind: 'waiting', held: [] }
 
-  get hasHeldEvents(): boolean {
-    return this.state.kind === 'waiting' && this.state.held.length > 0
+  get awaitingMetadata(): boolean {
+    return this.state.kind === 'waiting'
   }
 
   /** Whether an event captured now could still be sent. */
@@ -257,18 +257,23 @@ export function UsageEventsProvider({ getClientContext, children }: UsageEventsP
     queue.setSupportedEvents(meta ? parseSupportedEvents(meta.usageEvents) : undefined)
   }, [queue, meta])
 
+  const mounted = useRef(false)
   useEffect(() => {
+    mounted.current = true
     return () => {
-      // A workspace switch can unmount this provider before React observes
-      // /meta. Finish only with this cache's result, without another request.
-      if (!queue.hasHeldEvents) return
+      mounted.current = false
+      // A workspace switch may unmount us before /meta resolves. Even an
+      // empty queue may receive a filter change during child cleanup.
+      if (!queue.awaitingMetadata) return
       const query = queryClient.getQueryCache().find<{ meta: CubeMeta }>({ queryKey: CUBE_META_QUERY_KEY })
       if (!query) return
       const result = query.state.data ?? (query.state.fetchStatus === 'fetching' ? query.promise : undefined)
       if (!result) return
       void Promise.resolve(result).then(
         ({ meta: resolved }) => {
-          if (queue.hasHeldEvents) queue.setSupportedEvents(parseSupportedEvents(resolved?.usageEvents))
+          if (!mounted.current && queue.awaitingMetadata) {
+            queue.setSupportedEvents(parseSupportedEvents(resolved?.usageEvents))
+          }
         },
         () => {} // A failed or cancelled request never confirms a sink.
       )

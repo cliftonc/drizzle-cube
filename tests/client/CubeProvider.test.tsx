@@ -35,7 +35,8 @@ const mockUseCubeMetaQuery = vi.fn((): MockMetaQueryResult => ({
   refetch: vi.fn()
 }))
 
-vi.mock('../../src/client/hooks/queries/useCubeMetaQuery', () => ({
+vi.mock('../../src/client/hooks/queries/useCubeMetaQuery', async (importOriginal) => ({
+  ...await importOriginal<object>(),
   useCubeMetaQuery: () => mockUseCubeMetaQuery()
 }))
 
