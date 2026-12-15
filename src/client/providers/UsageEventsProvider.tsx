@@ -1,21 +1,6 @@
 /**
- * UsageEventsProvider - the browser side of drizzle-cube's usage events.
- *
- * Components report events through `useUsageEvents().emit(name, attributes)`.
- * The provider adds each event's ID, timestamp, schema version and the host's
- * client context, and sends it to the server's `POST /events`, which hands it
- * to the host's sinks.
- *
- * It sends only when `/meta` carries a `usageEvents` field, which the server
- * adds only when it has a sink, so a host without a sink sees no request.
- * Events captured before `/meta` loads are held and go out as one batch once it
- * reports a sink. After that each event goes out at once, so no event waits for
- * the page to unload. Each event is sent through the client in effect when it
- * happened, so an event captured before a token or workspace change keeps the
- * credentials it was captured under.
- *
- * It never logs: a failed request follows the response policy in `deliver`,
- * and an event that can't be sent is dropped.
+ * Wait for metadata before sending usage events. Held events are grouped
+ * by credentials. Later events go out individually with the bound client.
  */
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -29,7 +14,7 @@ import {
   type UsageEventInput,
   type UsageEventName
 } from '../../shared/usage-events/catalog.js'
-import { hasUsageEventControlCharacter, validateUsageEvent } from '../../shared/usage-events/validate.js'
+import { isRecord, parseClientContextEntry, validateUsageEvent } from '../../shared/usage-events/validate.js'
 import { randomUuid } from '../usage-events/randomUuid.js'
 import type { UsageEventPayload, UsageEventsClientOptions } from '../types.js'
 import { useCubeApi } from './CubeApiProvider.js'
@@ -81,12 +66,8 @@ type EmitterState =
   | { kind: 'sending'; supported: SupportedEvents }
   // `/meta` reports no sink.
   | { kind: 'inert' }
-  // The server answered 404, so it has no sink after all: off for the rest of the session.
+  // The server answered 404, so it has no sink after all: off for this queue.
   | { kind: 'off' }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 /** Reads `/meta`'s usage-event field. `null` means the server has no sink. */
 function parseSupportedEvents(field: unknown): SupportedEvents | null {
@@ -124,18 +105,13 @@ function readClientContext(getClientContext: UsageEventsClientOptions['getClient
     const context: unknown = getClientContext?.()
     if (!isRecord(context)) return undefined
 
-    const entries = Object.entries(context)
-      .filter((entry): entry is [string, string] => {
-        const [key, value] = entry
-        return key.length > 0
-          && key.length <= USAGE_EVENT_LIMITS.maxClientContextKeyLength
-          && !hasUsageEventControlCharacter(key)
-          && typeof value === 'string'
-          && value.length > 0
-          && value.length <= USAGE_EVENT_LIMITS.maxClientContextValueLength
-          && !hasUsageEventControlCharacter(value)
-      })
-      .slice(0, USAGE_EVENT_LIMITS.maxClientContextEntries)
+    const entries: [string, string][] = []
+    for (const [key, value] of Object.entries(context)) {
+      const result = parseClientContextEntry(key, value)
+      if (!result.ok || result.value === '') continue
+      entries.push([key, result.value])
+      if (entries.length === USAGE_EVENT_LIMITS.maxClientContextEntries) break
+    }
     return entries.length > 0 ? Object.fromEntries(entries) : undefined
   } catch {
     // A failing host hook, or a context that throws when read, costs the event its context, not the event.
@@ -211,7 +187,7 @@ class UsageEventQueue {
   }
 
   /**
-   * Sends one batch. A 404 turns the emitter off for the session, and a network
+   * Sends one batch. A 404 disables this queue. A network
    * error or 5xx retries once with the same event IDs so sinks can deduplicate.
    * Server failures wait briefly so clients don't immediately retry a full queue.
    * Any other refusal, such as 401, 403 or 429, drops the batch: it is never

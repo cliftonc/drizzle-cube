@@ -119,7 +119,7 @@ export class UsageEventRegistry {
 
   /**
    * Stamps each event with its source and the identity `identify` returns for
-   * the security context, then hands the batch to every sink. The returned
+   * the security context, then sends to sinks with capacity. The returned
    * promise never rejects; failures go to `onError`. Returns null when the
    * compiler or all its sinks are at capacity.
    */

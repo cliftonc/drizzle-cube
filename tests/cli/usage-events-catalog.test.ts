@@ -160,6 +160,11 @@ describe('usage-event catalog', () => {
     expect(errorOf({ ...viewEvent, ...fields })).toContain(mentioned)
   })
 
+  it('accepts an empty context value on the wire', () => {
+    const event = { ...viewEvent, clientContext: { label: '' } }
+    expect(validateUsageEvent(event)).toEqual({ ok: true, event })
+  })
+
   it('carries client context through and drops envelope fields the model does not define', () => {
     const result = validateUsageEvent({
       ...viewEvent,

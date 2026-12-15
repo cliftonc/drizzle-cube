@@ -19,11 +19,7 @@ const TOKEN = /^[^\s\p{C}]+$/u
 const MEMBER = /^[^\s\p{C}.]+\.[^\s\p{C}.]+$/u
 const CONTROL_CHARACTER = /\p{Cc}/u
 
-export function hasUsageEventControlCharacter(value: string): boolean {
-  return CONTROL_CHARACTER.test(value)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -78,6 +74,20 @@ function parseAttributes(
   return { ok: true, value: Object.fromEntries(attributes) }
 }
 
+export function parseClientContextEntry(key: string, entry: unknown): Parsed<string> {
+  if (CONTROL_CHARACTER.test(key) ||
+      (typeof entry === 'string' && CONTROL_CHARACTER.test(entry))) {
+    return { ok: false, error: 'clientContext keys and values cannot contain control characters' }
+  }
+  if (key.length === 0 || key.length > USAGE_EVENT_LIMITS.maxClientContextKeyLength) {
+    return { ok: false, error: `clientContext key "${key.slice(0, USAGE_EVENT_LIMITS.maxClientContextKeyLength)}" is empty or too long` }
+  }
+  if (typeof entry !== 'string' || entry.length > USAGE_EVENT_LIMITS.maxClientContextValueLength) {
+    return { ok: false, error: `clientContext "${key}" must be a string of at most ${USAGE_EVENT_LIMITS.maxClientContextValueLength} characters` }
+  }
+  return { ok: true, value: entry }
+}
+
 function parseClientContext(value: unknown): Parsed<Record<string, string>> {
   if (!isRecord(value)) return { ok: false, error: 'clientContext must be an object of strings' }
 
@@ -88,17 +98,9 @@ function parseClientContext(value: unknown): Parsed<Record<string, string>> {
 
   const context: [string, string][] = []
   for (const [key, entry] of entries) {
-    if (hasUsageEventControlCharacter(key) ||
-        (typeof entry === 'string' && hasUsageEventControlCharacter(entry))) {
-      return { ok: false, error: 'clientContext keys and values cannot contain control characters' }
-    }
-    if (key.length === 0 || key.length > USAGE_EVENT_LIMITS.maxClientContextKeyLength) {
-      return { ok: false, error: `clientContext key "${key.slice(0, USAGE_EVENT_LIMITS.maxClientContextKeyLength)}" is empty or too long` }
-    }
-    if (typeof entry !== 'string' || entry.length > USAGE_EVENT_LIMITS.maxClientContextValueLength) {
-      return { ok: false, error: `clientContext "${key}" must be a string of at most ${USAGE_EVENT_LIMITS.maxClientContextValueLength} characters` }
-    }
-    context.push([key, entry])
+    const result = parseClientContextEntry(key, entry)
+    if (!result.ok) return result
+    context.push([key, result.value])
   }
   return { ok: true, value: Object.fromEntries(context) }
 }
