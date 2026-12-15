@@ -261,7 +261,8 @@ export function UsageEventsProvider({ getClientContext, children }: UsageEventsP
   useEffect(() => {
     // Only the last effect may finish the queue. A cache replacement or
     // StrictMode replay invalidates any earlier cleanup, even after unmount.
-    const current = ++generation.current
+    const current = generation.current + 1
+    generation.current = current
     return () => {
       // A workspace switch may unmount us before /meta resolves. Even an
       // empty queue may receive a filter change during child cleanup.
