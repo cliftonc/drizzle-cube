@@ -783,9 +783,11 @@ export interface McpAppConfig {
   /**
    * CSS that the MCP App adds after its own styles, so a rule with the same specificity wins.
    * Style the `dc-mcp-app-*` and `dc-mcp-chart-switcher-*` class names of the app, or set the
-   * `--dc-*` theme variables. With `theme: 'host'` the app sets these variables inline on the
-   * root element, so they take effect only with a `'light'` or `'dark'` theme. That theme
-   * still takes the host `--font-sans` and `--font-mono`, but the stylesheet can override them.
+   * `--dc-*` theme variables. With `theme: 'host'` inline values win over the stylesheet for
+   * `--dc-surface`, `--dc-surface-secondary`, `--dc-text`, `--dc-text-secondary`, `--dc-text-muted`,
+   * `--dc-border` and `--dc-accent` until the host theme arrives, then for the colors the host sends.
+   * A `'light'` or `'dark'` theme still takes the host `--font-sans` and `--font-mono`, but the
+   * stylesheet can override them.
    * The app resource declares no CSP resource domains, so spec-compliant hosts block external
    * URLs in `@import` or `url(https://…)`; inline rules and `data:` URIs work.
    * @example stylesheet: '.dc-mcp-app-title { font-size: 16px; }'
