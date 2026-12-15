@@ -101,6 +101,10 @@ Each `UsageEvent` has a `name`, `schemaVersion`, `id` (a UUID), `timestamp`
 (ISO 8601 UTC), and `source` (`'browser'` or `'server'`). Retries keep the
 same ID and timestamp. Use the ID to deduplicate events.
 
+The timestamp comes from the viewer's clock, and the endpoint checks only its
+format. If you report by day or week, compare it with the time the sink
+received the event.
+
 In TypeScript, checking the name and schema version narrows the attributes
 to the validated fields for that event. For example, an export always has a
 numeric row count. A dashboard-wide date filter has no member.
