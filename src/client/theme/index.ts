@@ -149,6 +149,11 @@ export function getTheme(): Theme {
     return 'neon'
   }
 
+  // An explicit light attribute wins over the system preference, as in the CSS
+  if (dataTheme === 'light') {
+    return 'light'
+  }
+
   // Check system preference
   if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
     return 'dark'
