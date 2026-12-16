@@ -9,7 +9,7 @@
  * pass the cube's `where` (from `cube.sql(context)`) in `conditions`.
  */
 
-import { and, eq, getTableName, sql, SQL, type AnyColumn } from 'drizzle-orm'
+import { and, Column, eq, getTableName, is, sql, SQL, type AnyColumn } from 'drizzle-orm'
 import { resolveCubeBase } from '../cube-utils.js'
 import type { BaseQueryDefinition, Cube, QueryContext } from '../types/index.js'
 
@@ -101,7 +101,8 @@ export function buildSemiJoinCondition(
   if (conditions.length > 0) {
     keys = keys.where(and(...conditions))
   }
-  const outerNames = new Set(keyPairs.map(({ outer }) => getTableName(outer.table).toLowerCase()))
+  // The linked key of a time join's distinct links is an expression without a table.
+  const outerNames = new Set(keyPairs.map(({ outer }) => is(outer, Column) ? getTableName(outer.table).toLowerCase() : ''))
   let alias = 'semi_join_keys'
   for (let suffix = 1; outerNames.has(alias); suffix++) alias = `semi_join_keys_${suffix}`
   keys = keys.as(alias)

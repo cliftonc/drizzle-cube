@@ -347,9 +347,9 @@ export class DrizzlePlanBuilder {
       deps
     )
 
-    const selectFiltered = (selections: SelectionMap) => {
-      const joins = applyJoins(queryPlan, context, primaryCubeBase, selections, cteState, deps)
-      return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
+    const selectFiltered = (selections: SelectionMap, plan = queryPlan) => {
+      const joins = applyJoins(plan, context, primaryCubeBase, selections, cteState, deps)
+      return applyRowPredicates(plan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
     }
 
     if (cteState.timeJoins.length) {

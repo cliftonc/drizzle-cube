@@ -604,7 +604,7 @@ export interface JoinCubePlanEntry {
   relationship?: 'belongsTo' | 'hasOne' | 'hasMany' | 'belongsToMany'
   /** Junction table information for belongsToMany relationships */
   junctionTable?: {
-    table: Table
+    table: QueryableRelation
     alias: string
     joinType: 'inner' | 'left' | 'right' | 'full'
     joinCondition: SQL
