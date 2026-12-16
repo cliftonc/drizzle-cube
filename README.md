@@ -146,6 +146,24 @@ export const employeesCube = defineCube('Employees', {
 })
 ```
 
+#### Display unmapped dimension values
+
+On a string dimension, use `categories` for known values and `unmappedValueDisplay` for other nonempty values. This example defines `eventType` on a cube backed by `prEvents`.
+
+```typescript
+eventType: {
+  name: 'eventType',
+  type: 'string',
+  sql: prEvents.eventType,
+  categories: {
+    approved: { label: 'Approved', color: '#15803d' }
+  },
+  unmappedValueDisplay: { label: 'Other', color: '#946200' }
+}
+```
+
+An unmapped event such as `reopened` gets an amber **Other** badge. The filter picker shows **Other (reopened)** and filters by the stored ID `reopened`.
+
 ### 3. Create an API Server
 
 ```typescript

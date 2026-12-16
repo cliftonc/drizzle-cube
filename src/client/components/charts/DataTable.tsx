@@ -20,7 +20,7 @@ import {
 } from '../../utils/pivotUtils.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
 import { getDataColumns } from '../../utils/multiQueryUtils.js'
-import { getDimensionCategories, getCategory } from '../../utils/dimensionCategories.js'
+import { createCategoryLabeler, getDimensionCategories, getCategory } from '../../utils/dimensionCategories.js'
 import type { ChartProps, AxisFormatConfig } from '../../types.js'
 
 const DataTable = React.memo(function DataTable({
@@ -312,7 +312,13 @@ function FlatTable({
     )
   }
 
-  const categoriesByColumn = columns.map(column => getDimensionCategories(meta, column, dimensionAnnotations))
+  const categoriesByColumn = columns.map(column => {
+    const presentation = getDimensionCategories(meta, column, dimensionAnnotations)
+    const formatUnmappedLabel = presentation?.unmappedValueDisplay
+      ? createCategoryLabeler(presentation, data.map(row => row[column]))
+      : undefined
+    return { presentation, formatUnmappedLabel }
+  })
 
   return (
     <div className="dc:w-full dc:overflow-auto" style={{ height }}>
@@ -334,7 +340,8 @@ function FlatTable({
             <tr key={index} className="hover:bg-dc-surface-secondary">
               {columns.map((column, columnIndex) => {
                 const rawValue: unknown = row[column]
-                const category = getCategory(categoriesByColumn[columnIndex], rawValue, paletteColors)
+                const { presentation, formatUnmappedLabel } = categoriesByColumn[columnIndex]
+                const category = getCategory(presentation, rawValue, paletteColors, formatUnmappedLabel)
                 return (
                   <td
                     key={column}

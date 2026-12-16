@@ -11,7 +11,7 @@
 import { Column, getTableColumns, is, Table, type AnyColumn, type SQL } from 'drizzle-orm'
 import { resolveCubeReference, resolveSqlExpression } from '../cube-utils.js'
 import { createDatabaseAdapter } from '../database-utils.js'
-import { readDimensionCategories } from '../dimension-category-meta.js'
+import { readDimensionCategorySettings } from '../dimension-category-meta.js'
 import type { SecurityContext } from '../types/core.js'
 import type { BaseQueryDefinition, Cube, CubeJoin, Dimension, Measure, QueryContext } from '../types/cube.js'
 import type { DrizzleDatabase } from '../types/core.js'
@@ -411,7 +411,7 @@ class OssieExporter {
       granularities: dimension.granularities ? [...dimension.granularities] : undefined,
       fillMissingDates: dimension.fillMissingDates,
       correlatesOn,
-      categories: dimension.type === 'string' ? readDimensionCategories(dimension.categories) : undefined,
+      ...(dimension.type === 'string' && readDimensionCategorySettings(dimension)),
       meta: userMeta(dimension.meta)
     }))
     if (!field.nonportable_extensions) delete field.nonportable_extensions

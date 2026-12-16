@@ -7,7 +7,7 @@
  */
 
 import type { Cube, SemanticQuery, QueryContext } from '../types/index.js'
-import { resolveSqlExpression, resolveFilterFieldExpr } from '../cube-utils.js'
+import { resolveSqlExpression } from '../cube-utils.js'
 import { FilterCacheManager, getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 
@@ -79,14 +79,7 @@ export class FilterCachePreloader {
     const isArrayOperator = ['arrayContains', 'arrayOverlaps', 'arrayContained'].includes(filter.operator)
     if (isArrayOperator) return
 
-    const fieldExpr = resolveFilterFieldExpr(dimension, context)
-    const filterSQL = this.queryBuilder.buildFilterConditionPublic(
-      fieldExpr,
-      filter.operator,
-      filter.values,
-      dimension,
-      filter.dateRange
-    )
+    const filterSQL = this.queryBuilder.buildDimensionFilter(dimension, context, filter)
 
     if (filterSQL) {
       filterCache.set(key, filterSQL)

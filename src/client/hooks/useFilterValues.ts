@@ -5,9 +5,10 @@
 
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { useCubeLoadQuery } from './queries/useCubeLoadQuery.js'
-import { getCategory, normalizeCategoryLabel, type CategoryEntries } from '../utils/dimensionCategories.js'
+import type { CategoryPresentation } from '../utils/dimensionCategories.js'
+import { buildFilterValuesQuery } from '../utils/filterValuesQuery.js'
 import { isDiscardedFilterValue } from '../../shared/filter-values.js'
-import type { CubeQuery, SimpleFilter } from '../types.js'
+import type { CubeQuery } from '../types.js'
 
 interface UseFilterValuesResult {
   values: any[]
@@ -26,7 +27,8 @@ interface UseFilterValuesResult {
 export function useFilterValues(
   fieldName: string | null,
   enabled: boolean = true,
-  categories?: CategoryEntries
+  categories?: CategoryPresentation['categories'],
+  unmappedValueDisplay?: CategoryPresentation['unmappedValueDisplay']
 ): UseFilterValuesResult {
   const [currentQuery, setCurrentQuery] = useState<CubeQuery | null>(null)
   const lastSearchTerm = useRef<string>('')
@@ -84,16 +86,11 @@ export function useFilterValues(
     lastSearchTerm.current = ''
 
     try {
-      const query: CubeQuery = {
-        dimensions: [fieldName],
-        limit: 25,
-        order: { [fieldName]: 'asc' }
-      }
-      setCurrentQuery(query)
+      setCurrentQuery(buildFilterValuesQuery(fieldName, '', { unmappedValueDisplay }))
     } catch (err) {
       console.error('Error creating query:', err)
     }
-  }, [fieldName])
+  }, [fieldName, unmappedValueDisplay])
 
   // Search function for server-side filtering
   const searchValues = useCallback((searchTerm: string, force: boolean = false) => {
@@ -109,37 +106,11 @@ export function useFilterValues(
     lastSearchTerm.current = searchTerm
 
     try {
-      // Create query inline to avoid dependency issues
-      const query: CubeQuery = {
-        dimensions: [fieldName],
-        limit: 25,
-        order: { [fieldName]: 'asc' }
-      }
-
-      const term = searchTerm.trim()
-      if (term) {
-        const rawMatch: SimpleFilter = {
-          member: fieldName,
-          operator: 'contains',
-          values: [term]
-        }
-        const normalizedTerm = normalizeCategoryLabel(term).toLowerCase()
-        const labelMatches = Object.keys(categories ?? {}).filter(value => {
-          if (isDiscardedFilterValue(value)) return false
-          const label = getCategory(categories, value)?.label
-          return label !== undefined && normalizeCategoryLabel(label).toLowerCase().includes(normalizedTerm)
-        })
-        // Query the matching IDs so only values present in the caller's data are offered.
-        query.filters = labelMatches.length
-          ? [{ type: 'or', filters: [rawMatch, { member: fieldName, operator: 'equals', values: labelMatches }] }]
-          : [rawMatch]
-      }
-
-      setCurrentQuery(query)
+      setCurrentQuery(buildFilterValuesQuery(fieldName, searchTerm, { categories, unmappedValueDisplay }))
     } catch (err) {
       console.error('Error creating search query:', err)
     }
-  }, [fieldName, categories])
+  }, [fieldName, categories, unmappedValueDisplay])
 
   return {
     values,

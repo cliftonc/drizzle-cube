@@ -23,7 +23,7 @@ import type { DateRangeType } from '../../shared/types.js'
 import { DATE_RANGE_OPTIONS } from '../../shared/types.js'
 import { requiresNumberInput } from '../../shared/utils.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
-import { createCategoryLabeler, type CategoryEntries } from '../../utils/dimensionCategories.js'
+import { createCategoryLabeler, type CategoryPresentation } from '../../utils/dimensionCategories.js'
 
 const CloseIcon = getIcon('close')
 const ChevronDownIcon = getIcon('chevronDown')
@@ -61,7 +61,7 @@ export interface DateRangeGroup {
 export interface ComboBoxGroup {
   isOpen: boolean
   options: unknown[]
-  categories?: CategoryEntries
+  categories?: CategoryPresentation
   loading: boolean
   error: unknown
   searchText: string

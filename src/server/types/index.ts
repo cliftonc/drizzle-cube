@@ -14,7 +14,7 @@ export * from './retention.js'
 
 // Cube definitions
 export * from './cube.js'
-export type { DimensionCategories } from './dimension-categories.js'
+export type { DimensionCategories, DimensionCategory } from './dimension-categories.js'
 
 // Database execution
 export * from './executor.js'

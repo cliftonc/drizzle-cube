@@ -6,7 +6,7 @@
 import React from 'react'
 import { getIcon } from '../../../icons/index.js'
 import { useTranslation } from '../../../hooks/useTranslation.js'
-import { createCategoryLabeler, type CategoryEntries } from '../../../utils/dimensionCategories.js'
+import { createCategoryLabeler, type CategoryPresentation } from '../../../utils/dimensionCategories.js'
 
 const ChevronDownIcon = getIcon('chevronDown')
 const CloseIcon = getIcon('close')
@@ -173,7 +173,7 @@ interface ComboBoxInputProps {
   valuesLoading: boolean
   valuesError: any
   distinctValues: any[]
-  categories?: CategoryEntries
+  categories?: CategoryPresentation
   onValuesChange: (values: any[]) => void
   onValueRemove: (value: any) => void
   onValueSelect: (value: any) => void

@@ -19,6 +19,7 @@ import type {
   FilterOperator,
   Filter,
   FilterCondition,
+  Dimension,
   LogicalFilter,
   Cube,
   CubeJoin,
@@ -27,7 +28,7 @@ import type {
   ExistenceJoin
 } from '../types/index.js'
 
-import { resolveSqlExpression, resolveCubeReference, resolveFilterFieldExpr, resolveJunctionSecurity } from '../cube-utils.js'
+import { resolveSqlExpression, resolveCubeReference, resolveJunctionSecurity } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
 import { buildSemiJoinCondition, buildCubeSemiJoin, toKeyPairs, type SemiJoinKeyPair } from './semi-join.js'
@@ -434,7 +435,7 @@ export class DrizzleSqlBuilder {
     // Apply filter based on type and what we're looking for
     if (filterType === 'where' && dimension) {
       return this.processWhereDimensionFilter(
-        filter, filterCondition, dimension, field, cubeName, context, queryPlan
+        filterCondition, dimension, cubeName, context, queryPlan
       )
     } else if (filterType === 'where' && measure) {
       // NEVER apply measure filters in WHERE clause - they should only be in HAVING
@@ -657,10 +658,8 @@ export class DrizzleSqlBuilder {
 
   /** Build a WHERE condition for a dimension filter, honouring CTE skips and the filter cache. */
   private processWhereDimensionFilter(
-    filter: Filter,
-    filterCondition: FilterCondition,
-    dimension: any,
-    field: any,
+    filter: FilterCondition,
+    dimension: Dimension,
     cubeName: string,
     context: QueryContext,
     queryPlan?: PhysicalQueryPlan
@@ -680,15 +679,11 @@ export class DrizzleSqlBuilder {
         return cached
       }
     }
-    const fieldExpr = resolveFilterFieldExpr(dimension, context)
+    return this.buildDimensionFilter(dimension, context, filter)
+  }
 
-    return this.buildFilterCondition(
-      fieldExpr,
-      filterCondition.operator,
-      filterCondition.values,
-      field,
-      filterCondition.dateRange
-    )
+  buildDimensionFilter(dimension: Dimension, context: QueryContext, filter: FilterCondition): SQL | null {
+    return this.filterBuilder.buildDimensionFilter(dimension, context, filter)
   }
 
   /**

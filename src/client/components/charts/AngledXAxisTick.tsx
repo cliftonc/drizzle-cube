@@ -47,6 +47,7 @@ const AngledXAxisTick: React.FC<AngledXAxisTickProps> = ({
 
   return (
     <g transform={`translate(${x},${y})`}>
+      {displayValue !== rawValue && <title>{rawValue}</title>}
       <text
         x={0}
         y={0}

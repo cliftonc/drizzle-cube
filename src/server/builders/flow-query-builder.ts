@@ -31,7 +31,7 @@ import type {
   FilterCondition,
   LogicalFilter,
 } from '../types/index.js'
-import { resolveSqlExpression, resolveFilterFieldExpr, resolveCubeBase } from '../cube-utils.js'
+import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
 import { hasFlowMode } from '../query-modes.js'
 import { combineWhere, resolveBindingKeyExpr, bindingKeyErrorsForPrefix, resolveTimeDimensionExpr, asGroupFilter, type WithSubquery } from './analysis-utils.js'
 import { FilterBuilder } from './filter-builder.js'
@@ -479,15 +479,7 @@ export class FlowQueryBuilder {
     const dimension = cube.dimensions?.[dimName]
     if (!dimension) return null
 
-    const fieldExpr = resolveFilterFieldExpr(dimension, context)
-
-    return this.filterBuilder.buildFilterCondition(
-      fieldExpr,
-      simpleFilter.operator,
-      simpleFilter.values || [],
-      dimension,
-      simpleFilter.dateRange
-    )
+    return this.filterBuilder.buildDimensionFilter(dimension, context, simpleFilter)
   }
 
   /** Build the non-null sub-conditions of a logical/group filter. */

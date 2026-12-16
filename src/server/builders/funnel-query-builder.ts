@@ -24,7 +24,7 @@ import type {
   LogicalFilter,
   AnalysisConfigValidationResult
 } from '../types/index.js'
-import { resolveFilterFieldExpr, resolveCubeBase } from '../cube-utils.js'
+import { resolveCubeBase } from '../cube-utils.js'
 import { hasFunnelMode } from '../query-modes.js'
 import { flattenFilters } from '../filter-cache.js'
 import { combineWhere, resolveBindingKeyExpr, bindingKeyErrorsForPrefix, resolveTimeDimensionExpr, asGroupFilter, withServerGroups, type GroupFilterParts, type WithSubquery } from './analysis-utils.js'
@@ -609,16 +609,7 @@ export class FunnelQueryBuilder {
     const dimension = filterCube.dimensions?.[dimName]
     if (!dimension) return null
 
-    const fieldExpr = resolveFilterFieldExpr(dimension, context)
-
-    // Delegate to FilterBuilder which handles all filter operators including date ranges
-    return this.filterBuilder.buildFilterCondition(
-      fieldExpr,
-      simpleFilter.operator,
-      simpleFilter.values || [],
-      dimension,
-      simpleFilter.dateRange
-    )
+    return this.filterBuilder.buildDimensionFilter(dimension, context, simpleFilter)
   }
 
   /**

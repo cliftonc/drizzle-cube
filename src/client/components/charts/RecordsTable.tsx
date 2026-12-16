@@ -17,7 +17,7 @@ import { useCubeMeta } from '../../providers/CubeProvider.js'
 import { ChartEmptyState } from './ChartStates.js'
 import { getIcon } from '../../icons/index.js'
 import { buildRowUrl } from '../../utils/rowLinkUtils.js'
-import { getDimensionCategories, type CategoryEntries } from '../../utils/dimensionCategories.js'
+import { getDimensionCategories, type CategoryPresentation } from '../../utils/dimensionCategories.js'
 import { DEFAULT_COLUMN_WIDTH, renderCellValue, type RenderedCell } from '../../utils/recordsTableUtils.js'
 import { useColumnWidths, useRecordsColumns, useRecordsPaging } from './recordsTableHooks.js'
 import type { ChartProps, ColumnFormatConfig } from '../../types.js'
@@ -255,7 +255,7 @@ interface RowProps {
   row: Record<string, unknown>
   columns: string[]
   columnFormats: Record<string, ColumnFormatConfig>
-  categoriesByColumn: ReadonlyMap<string, CategoryEntries | undefined>
+  categoriesByColumn: ReadonlyMap<string, CategoryPresentation | undefined>
   colorPalette?: ChartProps['colorPalette']
   href: string | null
   target?: 'self' | 'blank'
