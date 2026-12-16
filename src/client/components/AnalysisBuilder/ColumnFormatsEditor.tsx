@@ -42,6 +42,8 @@ interface ColumnFormatsEditorProps {
   colorPalette?: ColorPalette
   /** Shows the colour band picker on progress columns — see `DisplayOptionConfig.progressBands`. */
   progressBands?: boolean
+  /** Lists a Plain kind after Text — see `DisplayOptionConfig.plainKind`. */
+  plainKind?: boolean
   /** The help under a link column's URL template — see `DisplayOptionConfig.linkTemplateHelp`. */
   linkTemplateHelp?: string
   onChange: (value: Record<string, ColumnFormatConfig> | undefined) => void
@@ -55,6 +57,7 @@ export default function ColumnFormatsEditor({
   columns: resolveColumns,
   colorPalette,
   progressBands = false,
+  plainKind = false,
   linkTemplateHelp,
   onChange,
   t
@@ -75,6 +78,10 @@ export default function ColumnFormatsEditor({
     )
   }
 
+  const kinds = plainKind
+    ? KINDS.flatMap((kind): ColumnFormatKind[] => (kind === 'text' ? ['text', 'plain'] : [kind]))
+    : KINDS
+
   const commit = (column: string, format: ColumnFormatConfig | undefined) => {
     const next = { ...value }
     // 'text' is the default, so an explicit text format is just noise in the
@@ -94,6 +101,7 @@ export default function ColumnFormatsEditor({
           key={column}
           column={column}
           format={value[column] ?? { kind: 'text' }}
+          kinds={kinds}
           fallbackLabel={getFieldLabel(column)}
           isOpen={expanded === column}
           colorPalette={colorPalette}
@@ -111,6 +119,7 @@ export default function ColumnFormatsEditor({
 interface ColumnFormatRowProps {
   column: string
   format: ColumnFormatConfig
+  kinds: ColumnFormatKind[]
   fallbackLabel: string
   isOpen: boolean
   colorPalette?: ColorPalette
@@ -124,6 +133,7 @@ interface ColumnFormatRowProps {
 /** One collapsible column, with the controls its chosen kind needs. */
 function ColumnFormatRow({
   format,
+  kinds,
   fallbackLabel,
   isOpen,
   colorPalette,
@@ -148,7 +158,7 @@ function ColumnFormatRow({
 
       {isOpen && (
         <div className="dc:px-2 dc:py-2 dc:space-y-2 dc:border-t border-dc-border">
-          <KindSelector kind={format.kind} onSelect={(kind) => onChange({ ...format, kind })} t={t} />
+          <KindSelector kind={format.kind} kinds={kinds} onSelect={(kind) => onChange({ ...format, kind })} t={t} />
 
           <KindControls
             format={format}
@@ -177,7 +187,7 @@ function ColumnFormatRow({
   )
 }
 
-/** The controls specific to a format kind. `text` needs none. */
+/** The controls specific to a format kind. `text` and `plain` need none. */
 function KindControls({
   format,
   colorPalette,
@@ -309,16 +319,18 @@ function ProgressControls({
 
 function KindSelector({
   kind,
+  kinds,
   onSelect,
   t
 }: {
   kind: ColumnFormatKind
+  kinds: ColumnFormatKind[]
   onSelect: (kind: ColumnFormatKind) => void
   t: (key: string) => string
 }) {
   return (
     <div className="dc:flex dc:border border-dc-border dc:rounded-sm dc:overflow-hidden">
-      {KINDS.map(candidate => (
+      {kinds.map(candidate => (
         <button
           key={candidate}
           type="button"
@@ -367,9 +379,8 @@ function ProgressStyleSelector({
 }
 
 /**
- * Value → colour mappings for a badge column. Colours are palette indices, not
- * hex, so badges follow the dashboard theme; a value with no row here renders
- * neutral rather than being given a guessed colour.
+ * Per-value palette overrides for a badge column. Other values use the cube's
+ * category colours or neutral styling.
  */
 function BadgeColorRows({
   format,

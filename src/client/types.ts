@@ -3,6 +3,7 @@
  */
 
 import type { ReactNode } from 'react'
+import type { DimensionMeta } from '../server/types/dimension-categories.js'
 import type { ColorPalette } from './utils/colorPalettes.js'
 import type { FunnelBindingKey } from './types/funnel.js'
 import type { FlowChartData } from './types/flow.js'
@@ -27,6 +28,7 @@ export interface CubeMetaDimension {
   title: string
   shortTitle: string
   type: string
+  meta?: DimensionMeta
   /** Supported granularities for time dimensions (for time-based drill-down) */
   granularities?: TimeGranularity[]
   /** The cube time dimension's gap-filling default, when it declares one */
@@ -172,8 +174,12 @@ export interface ChartAxisConfig {
  * How a records-table column renders its value. Chosen per column in the chart
  * editor — never inferred from the data, so the same field can be a badge in one
  * dashboard and plain text in another.
+ *
+ * `plain` is offered only by a `columnFormats` option that sets `plainKind`.
+ * That chart shows a `plain` column as written, while `text` keeps the
+ * rendering of a column without a format.
  */
-export type ColumnFormatKind = 'text' | 'number' | 'date' | 'badge' | 'progress' | 'link'
+export type ColumnFormatKind = 'text' | 'plain' | 'number' | 'date' | 'badge' | 'progress' | 'link'
 
 export interface ColumnFormatConfig {
   kind: ColumnFormatKind
@@ -182,8 +188,8 @@ export interface ColumnFormatConfig {
   /** Granularity for `kind: 'date'`. */
   dateGranularity?: TimeGranularity
   /**
-   * Value → palette colour index for `kind: 'badge'`. Values with no mapping
-   * render neutral rather than being assigned a guessed colour.
+   * Raw value → palette colour index override for `kind: 'badge'`. Badges
+   * otherwise use the dimension's category colour or the neutral style.
    */
   badgeColors?: Array<{ value: string; colorIndex: number }>
   /** Bounds for `kind: 'progress'` (default 0-100). Values are clamped. */
@@ -243,6 +249,7 @@ export interface ChartDisplayConfig {
   showAllXLabels?: boolean // Force all X-axis category labels to display (interval=0)
   xAxisLabels?: XAxisLabelMode // X-axis label orientation: 'auto' (default) horizontal when labels fit, else angled
   hideHeader?: boolean // Hide portlet header in non-edit mode
+  sortSeries?: boolean // Bar, Line, Area, Pie, Radar, Treemap: order series largest first (sum of absolute values over the x axis), so the largest gets the first palette colour and legend place. A Line chart in comparison mode ranks each dimension group, with Current before Prior. No effect on a Treemap with a series field or a Radar without xAxis/yAxis config. Unset follows features.sortSeries (default: false)
   
   // Pie chart specific display options
   innerRadius?: string // Inner radius for donut variant (e.g., '0%', '20%', '40%', '60%', '80%')
@@ -287,7 +294,7 @@ export interface ChartDisplayConfig {
   formatValue?: (value: number | null | undefined) => string // Custom value formatter function (takes precedence over prefix/suffix/decimals)
   valueColor?: string // Color for the KPI value (legacy)
   valueColorIndex?: number // Index of color from dashboard palette for KPI value
-  layout?: 'auto' | 'compact' // 'auto' scales the value to the portlet box; 'compact' uses a fixed type scale
+  layout?: 'auto' | 'compact' // 'auto' scales the value to the portlet box, and uses 'compact' when a card with height '100%' has a box less than 200px high; 'compact' uses a fixed type scale
   
   // KPI Delta specific display options
   positiveColorIndex?: number // Index of color from dashboard palette for positive changes
@@ -1027,6 +1034,8 @@ export interface FeaturesConfig {
   manualRefresh?: boolean // When true, queries don't auto-execute on config changes. User must click Refresh. (default: false)
   xlsExport?: XlsExportFeatureConfig // Optional XLSX data export from portlets (requires exceljs)
   dashboardImportExport?: DashboardImportExportFeatureConfig // Optional dashboard export/import as a JSON file (toolbar buttons)
+  /** Set to false to make Shift-click use ordinary refresh. Defaults to true. */
+  shiftClickCacheBypass?: boolean
   refresh?: RefreshFeatureConfig // Optional interval refresh for dashboards and portlets (default: off)
   portletExpand?: boolean // Show an Expand button on dashboard cards in view mode. It opens the chart in a built-in modal, or calls AnalyticsDashboard's onPortletExpand when set. Not in the mobile stacked layout (default: false)
   hiddenChartTypes?: ChartType[] // Chart types to leave out of the AnalysisBuilder chart type picker and its automatic chart switch. Built-in or custom; they stay registered, so saved portlets of these types still render (default: [])
@@ -1035,6 +1044,7 @@ export interface FeaturesConfig {
   dateRangeFilter?: boolean // Offer dashboard date-range filters (the universal time filter): the "+ Date Range" button in edit mode, the date controls of the filter bar, and the chips of saved date-range filters. False removes them all, for a host that owns the time range; saved date-range filters still apply to queries (default: true)
   showDebug?: boolean // Show the "Debug chart configuration" button next to a dashboard card's title in edit mode (and in PortletContainer). False hides it; the debug data is still collected for the XLSX export (default: true)
   portletActionOrder?: PortletActionId[] // Order of the view-mode actions of a dashboard card, in the header and in the hover strip of a grouped card. Listed actions come first, in the listed order; the others follow in the default order. It changes the DOM order, so keyboard focus follows it. It does not show or hide an action (default: ['pauseRefresh', 'refresh', 'expand', 'copy', 'download'])
+  sortSeries?: boolean // Default for displayConfig.sortSeries on every chart that has no value of its own: Bar, Line, Area, Pie, Radar and Treemap order their series largest first (by total over the x axis), so the largest series gets the first palette colour. No effect on a Treemap with a series field or a Radar without xAxis/yAxis config. Saved configs do not change (default: false)
 }
 
 // Grid layout types (simplified)

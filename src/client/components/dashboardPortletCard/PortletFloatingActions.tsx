@@ -12,6 +12,7 @@
 import React, { type CSSProperties } from 'react'
 import type { PortletActionId, PortletConfig } from '../../types.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 import EditActionButtons, { ICON_STYLE, type CardIcons } from './EditActionButtons.js'
 import { getIcon } from '../../icons/registry.js'
 import type { MaxAgeOptions } from '../../client/maxAge.js'
@@ -79,9 +80,10 @@ export default function PortletFloatingActions({
   const DownloadIcon = getIcon('download')
   const MaximizeIcon = getIcon('maximize')
 
+  const bypassOnShift = useCubeFeatures().features.shiftClickCacheBypass !== false
   const stopRefresh = (event: React.MouseEvent) => {
     event.stopPropagation()
-    onRefresh({ bustCache: event.shiftKey })
+    onRefresh({ bustCache: bypassOnShift && event.shiftKey })
   }
 
   // Grouped children have no header, so the view-mode actions a standalone

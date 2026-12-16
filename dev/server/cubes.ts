@@ -777,7 +777,19 @@ prEventsCube = defineCube('PREvents', {
       name: 'eventType',
       title: 'Event Type',
       type: 'string',
-      sql: prEvents.eventType
+      sql: prEvents.eventType,
+      categories: {
+        created: { label: 'Created', color: '#2563eb' },
+        review_requested: { label: 'Review requested', color: '#7c3aed' },
+        reviewed: { label: 'Reviewed', color: '#0369a1' },
+        changes_requested: {
+          label: 'Changes requested',
+          color: { paletteIndex: 3, fallback: '#b45309' }
+        },
+        approved: { label: 'Approved', color: '#15803d' },
+        merged: { label: 'Merged', color: '#0f766e' },
+        closed: { label: 'Closed', color: '#64748b' }
+      }
     },
     employeeId: {
       name: 'employeeId',

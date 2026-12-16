@@ -10,7 +10,9 @@ export default defineConfig({
     },
     outDir: 'dist/cli',
     rollupOptions: {
-      external: ['node:fs', 'node:fs/promises', 'node:os', 'node:path', 'node:process', 'node:readline/promises', 'node:util', 'fs', 'fs/promises', 'os', 'path', 'process', 'readline/promises'],
+      // drizzle-orm is a peer dependency: `ossie export` must render the user's
+      // Drizzle objects with the same drizzle-orm they were built with.
+      external: [/^drizzle-orm(\/.*)?$/, 'node:url', 'url', 'node:fs', 'node:fs/promises', 'node:os', 'node:path', 'node:process', 'node:readline/promises', 'node:util', 'fs', 'fs/promises', 'os', 'path', 'process', 'readline/promises'],
     },
     target: 'node18',
     minify: false,

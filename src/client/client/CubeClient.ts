@@ -16,6 +16,9 @@ import { capToShownRows, maxAgeHeaders, resolveMaxAgeSeconds, type MaxAgeOptions
 import { resultSetServedAgeMs, shownRowsAgeMs } from '../utils/freshness.js'
 import { resolveSubscribeIntervalSeconds, scheduleSubscription } from './subscription.js'
 
+// Leave room for proxies that enforce conservative request-target limits.
+const MAX_LOAD_GET_URL_LENGTH = 2_048
+
 /**
  * Called with each result of a subscription, or with the error of a load that
  * failed (Cube.js `subscribe` callback shape).
@@ -107,24 +110,21 @@ export class CubeClient {
    * `bustCache: true` is max-age 0.
    */
   async load(query: CubeQuery, options?: MaxAgeOptions): Promise<CubeResultSet> {
-    // Use GET with query parameter for standard Cube.js compatibility
-    const queryString = JSON.stringify(query)
-    const queryParam = encodeURIComponent(queryString)
-    const url = `${this.apiUrl}/load?query=${queryParam}`
+    const endpoint = `${this.apiUrl}/load`
+    const url = `${endpoint}?query=${encodeURIComponent(JSON.stringify(query))}`
+    const usePost = url.length > MAX_LOAD_GET_URL_LENGTH
 
-    // Build headers, adding the max-age headers when one was asked for
     const requestHeaders: Record<string, string> = {
-      // Remove Content-Type for GET request
-      ...Object.fromEntries(
-        Object.entries(this.headers).filter(([key]) => key !== 'Content-Type')
-      ),
+      ...Object.fromEntries(Object.entries(this.headers).filter(([key]) => key.toLowerCase() !== 'content-type')),
+      ...(usePost && { 'Content-Type': 'application/json' }),
       ...maxAgeHeaders(resolveMaxAgeSeconds(options))
     }
 
-    const response = await fetch(url, {
-      method: 'GET',
+    const response = await fetch(usePost ? endpoint : url, {
+      method: usePost ? 'POST' : 'GET',
       headers: requestHeaders,
-      credentials: this.credentials
+      credentials: this.credentials,
+      ...(usePost && { body: JSON.stringify({ query }) })
     })
 
     if (!response.ok) {

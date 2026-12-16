@@ -236,6 +236,17 @@ npx drizzle-cube dbt generate --manifest target/manifest.json --catalog target/c
 
 See [docs/dbt-generate.md](docs/dbt-generate.md) for all options, security modes, drift checking, and v1 limitations. The v1 generator is local artifact-only and Postgres-only; it does not clone GitHub repositories, run dbt, or parse raw dbt project YAML/Jinja.
 
+## Apache Ossie import and export
+
+Convert between drizzle-cube and [Apache Ossie](https://github.com/apache/ossie), the vendor-neutral semantic-model format that [ossie-converters](https://github.com/apache/ossie-converters) translates to and from Cube, dbt, Snowflake, Databricks, Tableau and more:
+
+```bash
+npx drizzle-cube ossie export --cubes ./src/cubes/index.ts --engine postgres --name sales -o sales.ossie.yaml
+npx drizzle-cube ossie import -i sales.ossie.yaml --dialect postgres --out ./src/cubes/generated --security-column organisation_id --security-context organisationId
+```
+
+`exportOssieModel(cubes, options)` from `drizzle-cube/server` does the export programmatically. See [docs/ossie.md](docs/ossie.md) for the mapping, round-trip guarantees and limits.
+
 ## Analysis Modes
 
 Drizzle Cube supports multiple analysis modes at the semantic-layer level:

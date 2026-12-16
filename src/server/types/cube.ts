@@ -4,6 +4,7 @@
  */
 
 import type { SQL, AnyColumn, Table, Subquery, View } from 'drizzle-orm'
+import type { DimensionCategories } from './dimension-categories.js'
 import type {
   SecurityContext,
   DrizzleDatabase,
@@ -223,6 +224,9 @@ export interface Dimension {
 
   /** Additional metadata */
   meta?: Record<string, any>
+
+  /** Display defaults for a string dimension, keyed by stored value. */
+  categories?: DimensionCategories
 
   /**
    * Supported granularities for time dimensions
@@ -521,6 +525,8 @@ export interface PreAggregationCTEInfo {
   alias: string
   /** CTE alias (WITH clause name) */
   cteAlias: string
+  /** Physical aliases for time buckets that share a member name with a join key. */
+  timeBucketAliases?: Map<string, string>
   /** Join keys to connect CTE back to main query (e.g., employee_id for Employees → EmployeeTeams) */
   joinKeys: JoinKeyInfo[]
   /** List of measure names included in this CTE (aggregate measures + window base measures) */

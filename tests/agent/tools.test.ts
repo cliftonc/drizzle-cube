@@ -1043,6 +1043,21 @@ describe('host chart types', () => {
     },
   } satisfies AgentChartType
 
+  const hostPivot = {
+    type: 'hostPivot',
+    config: {
+      label: 'Host Pivot',
+      dropZones: [
+        { key: 'xAxis', label: 'Columns', acceptTypes: ['dimension', 'measure'] },
+        { key: 'series', label: 'Pivot by', acceptTypes: ['dimension'], maxItems: 1, excludeFromInference: true },
+      ],
+    },
+  } satisfies AgentChartType
+
+  const pivotQuery = JSON.stringify({ measures: ['Employees.count'], dimensions: ['Employees.name', 'Employees.city'] })
+  const tooManyPivotFieldsError =
+    'chartConfig.series has 2 fields (Employees.name, Employees.city), but a hostPivot chart takes at most 1 there.'
+
   let semanticLayer: ReturnType<typeof createMockSemanticLayer>
 
   beforeEach(() => {
@@ -1112,6 +1127,13 @@ describe('host chart types', () => {
     expect(addPortlet.description).toContain(
       '  hostRecords Query MUST set "ungrouped": true'
     )
+  })
+
+  it('should describe the item limit of an optional drop zone of a host chart type in add_portlet', () => {
+    const tools = getToolDefinitions({ chartTypes: [hostPivot] })
+    const addPortlet = tools.find((t) => t.name === 'add_portlet')!
+
+    expect(addPortlet.description).toContain('\n  hostPivot Optional: series=[dimension] (max 1).\n')
   })
 
   it('should infer the chart config of a host chart type from its drop zones in add_portlet', async () => {
@@ -1202,5 +1224,49 @@ describe('host chart types', () => {
       chartType: 'hostTable',
       chartConfig: { xAxis: ['Employees.name', 'Employees.count'] },
     })
+  })
+
+  it('should return an error when a host chart type zone holds more fields than its maxItems in add_portlet', async () => {
+    const executor = createToolExecutor({
+      semanticLayer,
+      securityContext: mockSecurityContext,
+      chartTypes: [hostPivot],
+    })
+    const result = await executor.get('add_portlet')!({
+      title: 'Employees',
+      query: pivotQuery,
+      chartType: 'hostPivot',
+      chartConfig: { xAxis: ['Employees.count'], series: ['Employees.name', 'Employees.city'] },
+    })
+
+    expect(result.isError).toBe(true)
+    expect(result.result).toContain(tooManyPivotFieldsError)
+  })
+
+  it('should return an error when a host chart type zone holds more fields than its maxItems in save_as_dashboard', async () => {
+    const executor = createToolExecutor({
+      semanticLayer,
+      securityContext: mockSecurityContext,
+      chartTypes: [hostPivot],
+    })
+    const result = await executor.get('save_as_dashboard')!({
+      title: 'People',
+      portlets: [
+        {
+          id: 'portlet-1',
+          title: 'Employees',
+          chartType: 'hostPivot',
+          query: pivotQuery,
+          chartConfig: { xAxis: ['Employees.count'], series: ['Employees.name', 'Employees.city'] },
+          w: 12,
+          h: 5,
+          x: 0,
+          y: 0,
+        },
+      ],
+    })
+
+    expect(result.isError).toBe(true)
+    expect(result.result).toContain(tooManyPivotFieldsError)
   })
 })

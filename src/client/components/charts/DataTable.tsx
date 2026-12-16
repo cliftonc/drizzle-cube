@@ -20,6 +20,7 @@ import {
 } from '../../utils/pivotUtils.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
 import { getDataColumns } from '../../utils/multiQueryUtils.js'
+import { getDimensionCategories, getCategory } from '../../utils/dimensionCategories.js'
 import type { ChartProps, AxisFormatConfig } from '../../types.js'
 
 const DataTable = React.memo(function DataTable({
@@ -27,6 +28,7 @@ const DataTable = React.memo(function DataTable({
   chartConfig,
   displayConfig = {},
   queryObject,
+  colorPalette,
   height = 300
 }: ChartProps) {
   const { t } = useTranslation()
@@ -82,7 +84,7 @@ const DataTable = React.memo(function DataTable({
       chartConfig={chartConfig}
       queryObject={queryObject}
       height={height}
-      getFieldLabel={getFieldLabel}
+      paletteColors={colorPalette?.colors}
       leftYAxisFormat={displayConfig?.leftYAxisFormat}
     />
   )
@@ -256,17 +258,18 @@ function FlatTable({
   chartConfig,
   queryObject,
   height,
-  getFieldLabel,
+  paletteColors,
   leftYAxisFormat
 }: {
   data: any[]
   chartConfig?: { xAxis?: string[] }
   queryObject?: ChartProps['queryObject']
   height: number | string
-  getFieldLabel: (field: string) => string
+  paletteColors?: readonly string[]
   leftYAxisFormat?: AxisFormatConfig
 }) {
   const { t } = useTranslation()
+  const { getFieldLabel, meta, dimensionAnnotations } = useCubeMeta()
   // Get all columns available in data. Rows of a multi-query portlet carry
   // different fields, so every row counts, not only the first.
   const allColumns = useMemo(() => getDataColumns(data), [data])
@@ -309,6 +312,8 @@ function FlatTable({
     )
   }
 
+  const categoriesByColumn = columns.map(column => getDimensionCategories(meta, column, dimensionAnnotations))
+
   return (
     <div className="dc:w-full dc:overflow-auto" style={{ height }}>
       <table className="dc:min-w-full dc:divide-y border-dc-border">
@@ -327,14 +332,25 @@ function FlatTable({
         <tbody className="bg-dc-surface dc:divide-y border-dc-border">
           {data.map((row, index) => (
             <tr key={index} className="hover:bg-dc-surface-secondary">
-              {columns.map((column) => (
-                <td
-                  key={column}
-                  className="dc:px-3 dc:py-2 dc:whitespace-nowrap dc:text-sm text-dc-text"
-                >
-                  {formatCellValue(row[column], leftYAxisFormat)}
-                </td>
-              ))}
+              {columns.map((column, columnIndex) => {
+                const rawValue: unknown = row[column]
+                const category = getCategory(categoriesByColumn[columnIndex], rawValue, paletteColors)
+                return (
+                  <td
+                    key={column}
+                    className="dc:px-3 dc:py-2 dc:whitespace-nowrap dc:text-sm text-dc-text"
+                  >
+                    {category?.color && (
+                      <span
+                        aria-hidden="true"
+                        className="dc:mr-2 dc:inline-block dc:h-2 dc:w-2 dc:rounded-full"
+                        style={{ backgroundColor: category.color }}
+                      />
+                    )}
+                    {category?.label ?? formatCellValue(rawValue, leftYAxisFormat)}
+                  </td>
+                )
+              })}
             </tr>
           ))}
         </tbody>

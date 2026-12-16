@@ -5,6 +5,7 @@
 
 import React, { type CSSProperties } from 'react'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 import type { PortletActionId, PortletConfig } from '../../types.js'
 import DebugModal from '../DebugModal.js'
 import { getIcon } from '../../icons/registry.js'
@@ -106,10 +107,11 @@ function UnreachableDateFilterIndicator({ labels }: { labels: string[] }) {
 }
 
 export default function PortletCardHeader(props: PortletCardHeaderProps) {
+  const bypassOnShift = useCubeFeatures().features.shiftClickCacheBypass !== false
   const {
     portlet, className, headerStyle, restHeaderProps, headerOnClick,
     editable, isEditMode, isInSelectionMode, debugData, showDebug = true,
-    copyAvailable, copySuccess, xlsExportAvailable, exportInProgress, showCacheBustIndicator,
+    copyAvailable, copySuccess, xlsExportAvailable, exportInProgress, showCacheBustIndicator: showShiftIndicator,
     unreachableDateFilterLabels, icons, isFetching = false, freshness, refreshPause, onRefresh, onHoverRefreshChange, onCopyToClipboard, onExportXlsx,
     onOpenFilterConfig, onDuplicate, onEdit, onDelete, onExpand, actionOrder
   } = props
@@ -119,9 +121,12 @@ export default function PortletCardHeader(props: PortletCardHeaderProps) {
   const CheckIcon = getIcon('check')
   const DownloadIcon = getIcon('download')
   const MaximizeIcon = getIcon('maximize')
+  const showCacheBustIndicator = bypassOnShift && showShiftIndicator
   const refreshTitle = isFetching
     ? t('dashboard.portlet.action.refreshing')
-    : showCacheBustIndicator ? t('dashboard.portlet.action.refreshBypassCache') : t('dashboard.portlet.action.refreshTitle')
+    : showCacheBustIndicator
+      ? t('dashboard.portlet.action.refreshBypassCache')
+      : t(bypassOnShift ? 'dashboard.portlet.action.refreshTitle' : 'dashboard.portlet.action.refresh')
   const refreshPauseLabel = !refreshPause
     ? undefined
     : refreshPause.isDashboardPaused
@@ -164,7 +169,7 @@ export default function PortletCardHeader(props: PortletCardHeaderProps) {
         <button
           onClick={(event) => {
             event.stopPropagation()
-            onRefresh({ bustCache: event.shiftKey })
+            onRefresh({ bustCache: bypassOnShift && event.shiftKey })
           }}
           onTouchEnd={(event) => {
             event.stopPropagation()

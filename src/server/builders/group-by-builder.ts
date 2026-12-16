@@ -228,8 +228,9 @@ export class GroupByBuilder {
 
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
+      const timeBucketAlias = cteInfo.timeBucketAliases?.get(fieldName)
       const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (matchingJoinKey && matchingJoinKey.sourceColumnObj) {
+      if (!timeBucketAlias && matchingJoinKey?.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY with time granularity
         return this.dateTimeBuilder.buildTimeDimensionExpression(
           matchingJoinKey.sourceColumnObj,
@@ -237,9 +238,8 @@ export class GroupByBuilder {
           context
         )
       }
-      // This time dimension from CTE cube is not a join key - reference it from the CTE.
-      // The CTE already has the time dimension expression applied, so just reference the column
-      return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`
+      // The CTE already applied the granularity to this column.
+      return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(timeBucketAlias ?? fieldName)}`
     }
 
     // Regular time dimension from non-CTE cube

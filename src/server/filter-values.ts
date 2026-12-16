@@ -8,6 +8,9 @@
  */
 
 import type { FilterOperator } from './types/index.js'
+import { isDiscardedFilterValue } from '../shared/filter-values.js'
+
+export { isDiscardedFilterValue }
 
 /**
  * How many values each operator reads: none (`values` may be omitted or
@@ -34,18 +37,6 @@ export const FILTER_VALUE_COUNTS: Record<FilterOperator, 0 | 1 | 2 | 'any' | 'da
 export const NO_VALUE_FILTER_OPERATORS: ReadonlySet<FilterOperator> = new Set(
   (Object.keys(FILTER_VALUE_COUNTS) as FilterOperator[]).filter(operator => FILTER_VALUE_COUNTS[operator] === 0)
 )
-
-/**
- * Whether a filter drops a value before building SQL: an empty value, or a
- * string that contains a null byte.
- *
- * @param value - One of a filter's values
- * @returns True when the filter ignores the value
- */
-export function isDiscardedFilterValue(value: unknown): boolean {
-  return value === null || value === undefined || value === '' ||
-    (typeof value === 'string' && value.includes('\x00'))
-}
 
 /**
  * Whether a filter can compare a field against `value`: a string, number,

@@ -34,12 +34,12 @@ async function listFiles(root: string, current = ''): Promise<string[]> {
   return files
 }
 
-async function generatedFiles(outDir: string): Promise<string[]> {
+async function generatedFiles(outDir: string, header: string): Promise<string[]> {
   const files = await listFiles(outDir)
   const result: string[] = []
   for (const file of files) {
     const content = await readFile(assertSafePath(outDir, file), 'utf8')
-    if (content.startsWith(GENERATED_HEADER)) result.push(file)
+    if (content.startsWith(header)) result.push(file)
   }
   return result
 }
@@ -48,29 +48,29 @@ function emptyResult(): WriteResult {
   return { created: [], updated: [], unchanged: [], deleted: [], conflicts: [], warnings: [] }
 }
 
-async function classifyFile(outDir: string, file: GeneratedFile, force: boolean, result: WriteResult): Promise<void> {
+async function classifyFile(outDir: string, file: GeneratedFile, force: boolean, header: string, result: WriteResult): Promise<void> {
   const target = assertSafePath(outDir, file.path)
   if (!(await exists(target))) {
     result.created.push(file.path)
     return
   }
   const current = await readFile(target, 'utf8')
-  if (!current.startsWith(GENERATED_HEADER) && !force) {
+  if (!current.startsWith(header) && !force) {
     result.conflicts.push(file.path)
     return
   }
-  if (!current.startsWith(GENERATED_HEADER) && force) {
+  if (!current.startsWith(header) && force) {
     result.warnings.push({ code: 'forced_overwrite', message: `Overwriting non-generated file '${file.path}' because --force was provided.` })
   }
   if (current === file.content) result.unchanged.push(file.path)
   else result.updated.push(file.path)
 }
 
-async function plan(files: GeneratedFile[], options: { outDir: string; force: boolean }): Promise<WriteResult> {
+async function plan(files: GeneratedFile[], options: { outDir: string; force: boolean; header: string }): Promise<WriteResult> {
   const result = emptyResult()
-  for (const file of files) await classifyFile(options.outDir, file, options.force, result)
+  for (const file of files) await classifyFile(options.outDir, file, options.force, options.header, result)
   const expected = new Set(files.map((file) => file.path))
-  for (const file of await generatedFiles(options.outDir)) {
+  for (const file of await generatedFiles(options.outDir, options.header)) {
     if (!expected.has(file)) {
       result.deleted.push(file)
       result.warnings.push({ code: 'stale_generated_file', message: `Stale generated file '${file}' is no longer expected.` })
@@ -79,28 +79,40 @@ async function plan(files: GeneratedFile[], options: { outDir: string; force: bo
   return result
 }
 
-function driftMessage(result: WriteResult): string {
+function driftMessage(result: WriteResult, label: string): string {
   const changes = [
     ...result.created.map((file) => `missing: ${file}`),
     ...result.updated.map((file) => `changed: ${file}`),
     ...result.deleted.map((file) => `stale: ${file}`),
     ...result.conflicts.map((file) => `conflict: ${file}`)
   ]
-  return `Generated dbt output is not up to date:\n${changes.join('\n')}`
+  return `Generated ${label} output is not up to date:\n${changes.join('\n')}`
 }
 
-export async function writeGeneratedOutput(files: GeneratedFile[], options: { outDir: string; dryRun: boolean; check: boolean; force: boolean }): Promise<WriteResult> {
+export interface WriteOptions {
+  outDir: string
+  dryRun: boolean
+  check: boolean
+  force: boolean
+  /** Ownership header marking files this generator may overwrite or delete (defaults to the dbt header). */
+  header?: string
+  /** Generator name used in the drift message. */
+  label?: string
+}
+
+export async function writeGeneratedOutput(files: GeneratedFile[], options: WriteOptions): Promise<WriteResult> {
+  const header = options.header ?? GENERATED_HEADER
   for (const file of files) assertSafePath(options.outDir, file.path)
-  const result = await plan(files, options)
+  const result = await plan(files, { outDir: options.outDir, force: options.force, header })
   if (options.check) {
-    if (result.created.length || result.updated.length || result.deleted.length || result.conflicts.length) throw new Error(driftMessage(result))
+    if (result.created.length || result.updated.length || result.deleted.length || result.conflicts.length) throw new Error(driftMessage(result, options.label ?? 'dbt'))
     return result
   }
   if (options.dryRun) return result
   if (result.conflicts.length) throw new Error(`Refusing to overwrite non-generated files: ${result.conflicts.join(', ')}. Use --force to replace them.`)
 
   for (const file of files) {
-    if (!file.content.startsWith(GENERATED_HEADER)) throw new Error(`Generated file '${file.path}' is missing the ownership header.`)
+    if (!file.content.startsWith(header)) throw new Error(`Generated file '${file.path}' is missing the ownership header.`)
     const target = assertSafePath(options.outDir, file.path)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, file.content)

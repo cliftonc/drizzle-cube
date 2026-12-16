@@ -7,6 +7,7 @@ import type { SQL, AnyColumn } from 'drizzle-orm'
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js'
 import type { MySql2Database } from 'drizzle-orm/mysql2'
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
+import type { DimensionMeta } from './dimension-categories.js'
 
 /**
  * Security context passed to cube SQL functions
@@ -187,6 +188,7 @@ export interface DimensionAnnotation {
   shortTitle: string
   type: string
   format?: DimensionFormat
+  meta?: DimensionMeta
 }
 
 export interface TimeDimensionAnnotation {

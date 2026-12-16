@@ -1,12 +1,14 @@
 import React, { useState } from 'react'
 import { useTranslation } from '../../hooks/useTranslation.js'
-import { RadarChart as RechartsRadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Legend } from 'recharts'
+import { RadarChart as RechartsRadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar } from 'recharts'
 import ChartContainer from './ChartContainer.js'
 import ChartTooltip from './ChartTooltip.js'
 import { ChartEmptyState, ChartConfigError, ChartRenderError } from './ChartStates.js'
 import { buildRadarData } from './radarChartHelpers.js'
+import { renderHoverLegend } from './chartScaffolding.js'
 import { CHART_COLORS } from '../../utils/chartConstants.js'
 import { formatAxisValue } from '../../utils/chartUtils.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps } from '../../types.js'
 
 const RadarChart = React.memo(function RadarChart({
@@ -19,6 +21,7 @@ const RadarChart = React.memo(function RadarChart({
 }: ChartProps) {
   const { t } = useTranslation()
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null)
+  const sortSeries = useSortSeries(displayConfig)
 
   try {
     const safeDisplayConfig = {
@@ -32,7 +35,7 @@ const RadarChart = React.memo(function RadarChart({
       return <ChartEmptyState height={height} hint={t('chart.runtime.noDataHint.radar')} />
     }
 
-    const { radarData, seriesKeys, noNumericFields } = buildRadarData(data, chartConfig, queryObject)
+    const { radarData, seriesKeys, noNumericFields } = buildRadarData(data, chartConfig, queryObject, sortSeries)
 
     if (noNumericFields) {
       return <ChartConfigError height={height} hint={t('chart.runtime.configErrorHint.radarNumeric')} />
@@ -52,7 +55,12 @@ const RadarChart = React.memo(function RadarChart({
     const { leftYAxisFormat } = safeDisplayConfig
     return (
       <ChartContainer height={height}>
-        <RechartsRadarChart data={radarData} margin={{ top: 20, right: 80, bottom: 20, left: 80 }} accessibilityLayer={false}>
+        <RechartsRadarChart
+          key={sortSeries ? JSON.stringify(seriesKeys) : undefined}
+          data={radarData}
+          margin={{ top: 20, right: 80, bottom: 20, left: 80 }}
+          accessibilityLayer={false}
+        >
           {safeDisplayConfig.showGrid && (
             <PolarGrid />
           )}
@@ -77,18 +85,14 @@ const RadarChart = React.memo(function RadarChart({
               }
             />
           )}
-          {(safeDisplayConfig.showLegend && seriesKeys.length > 1) && (
-            <Legend
-              wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }}
-              iconType="rect"
-              iconSize={8}
-              layout="horizontal"
-              align="center"
-              verticalAlign="bottom"
-              onMouseEnter={(o) => setHoveredLegend(String(o.dataKey || ''))}
-              onMouseLeave={() => setHoveredLegend(null)}
-            />
-          )}
+          {renderHoverLegend({
+            show: safeDisplayConfig.showLegend && seriesKeys.length > 1,
+            iconType: 'rect',
+            paddingTop: 10,
+            onHover: setHoveredLegend,
+            onLeave: () => setHoveredLegend(null),
+            keepSeriesOrder: sortSeries
+          })}
           {seriesKeys.map((seriesKey, index) => {
             const color = (colorPalette?.colors && colorPalette.colors[index % colorPalette.colors.length]) || CHART_COLORS[index % CHART_COLORS.length]
             return (

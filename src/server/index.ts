@@ -194,3 +194,6 @@ export function createDrizzleSemanticLayer(options: {
     schema: options.schema
   })
 }
+
+// Apache Ossie interchange: describe cubes as a vendor-neutral semantic model.
+export * from './ossie/index.js'

@@ -9,11 +9,13 @@
  *   npx drizzle-cube charts init -o ./my-charts # Custom output directory
  *   npx drizzle-cube charts list                # List available built-in chart types
  *   npx drizzle-cube dbt generate               # Generate schema/cubes from dbt artifacts
+ *   npx drizzle-cube ossie export|import        # Convert to/from Apache Ossie semantic models
  */
 
 import { parseArgs } from 'node:util'
 import { chartsInit, chartsList } from './commands/charts.js'
 import { dbtGenerate, printDbtHelp } from './commands/dbt.js'
+import { ossieExport, ossieImport, printOssieHelp } from './commands/ossie.js'
 
 function printChartsHelp(): void {
   console.log(`
@@ -34,8 +36,9 @@ drizzle-cube CLI
 Commands:
   drizzle-cube charts   Chart plugin scaffolding tools
   drizzle-cube dbt      Generate schema/cubes from dbt artifacts
+  drizzle-cube ossie    Export cubes to, or import cubes from, an Apache Ossie model
 
-Run 'drizzle-cube charts' or 'drizzle-cube dbt' for more info.
+Run 'drizzle-cube charts', 'drizzle-cube dbt' or 'drizzle-cube ossie' for more info.
 `)
 }
 
@@ -57,6 +60,13 @@ async function main(): Promise<void> {
   if (command === 'dbt') {
     if (subcommand === 'generate') await dbtGenerate(process.argv.slice(4))
     else printDbtHelp()
+    return
+  }
+
+  if (command === 'ossie') {
+    if (subcommand === 'export') await ossieExport(process.argv.slice(4))
+    else if (subcommand === 'import') await ossieImport(process.argv.slice(4))
+    else printOssieHelp()
     return
   }
 

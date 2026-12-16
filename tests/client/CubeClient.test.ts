@@ -96,6 +96,30 @@ describe('CubeClient', () => {
       )
     })
 
+    it('posts long queries with every value and the same request options', async () => {
+      const authorized = new CubeClient('test-token', {
+        apiUrl: 'http://localhost:4000/cubejs-api/v1',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'text/plain', 'content-type': 'text/html', 'X-Tenant': 'sample' }
+      })
+      const query: CubeQuery = {
+        dimensions: ['Users.name'],
+        filters: [{ member: 'Users.name', operator: 'equals', values: Array.from({ length: 450 }, (_, i) => `value-${i}`) }],
+        limit: 25
+      }
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ 'Users.name': 'value-449' }] }) })
+
+      const result = await authorized.load(query, { maxAgeSeconds: 30 })
+
+      expect(mockFetch).toHaveBeenCalledWith('http://localhost:4000/cubejs-api/v1/load', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'test-token', 'X-Cache-Max-Age': '30', 'X-Tenant': 'sample' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ query })
+      })
+      expect(result.rawData()).toEqual([{ 'Users.name': 'value-449' }])
+    })
+
     it('should throw error when API request fails', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: false,

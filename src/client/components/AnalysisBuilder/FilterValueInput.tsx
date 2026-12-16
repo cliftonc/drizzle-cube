@@ -23,6 +23,7 @@ import type { DateRangeType } from '../../shared/types.js'
 import { DATE_RANGE_OPTIONS } from '../../shared/types.js'
 import { requiresNumberInput } from '../../shared/utils.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { createCategoryLabeler, type CategoryEntries } from '../../utils/dimensionCategories.js'
 
 const CloseIcon = getIcon('close')
 const ChevronDownIcon = getIcon('chevronDown')
@@ -60,6 +61,7 @@ export interface DateRangeGroup {
 export interface ComboBoxGroup {
   isOpen: boolean
   options: unknown[]
+  categories?: CategoryEntries
   loading: boolean
   error: unknown
   searchText: string
@@ -176,7 +178,11 @@ function DateRangeInput({ filter, dateRange }: { filter: SimpleFilter; dateRange
   )
 }
 
-function ComboBoxValuesList({ filter, combo }: { filter: SimpleFilter; combo: ComboBoxGroup }) {
+function ComboBoxValuesList({ filter, combo, formatLabel }: {
+  filter: SimpleFilter
+  combo: ComboBoxGroup
+  formatLabel: (value: unknown) => string
+}) {
   const { t } = useTranslation()
   const { options, loading, error, highlightedIndex, listRef, onSelect } = combo
 
@@ -205,7 +211,7 @@ function ComboBoxValuesList({ filter, combo }: { filter: SimpleFilter; combo: Co
               isSelected ? 'bg-dc-primary/10 text-dc-primary' : 'text-dc-text hover:bg-dc-surface-hover'
             }`}
           >
-            {String(value)}
+            {formatLabel(value)}
             {isSelected && <span className="dc:float-right">✓</span>}
           </button>
         )
@@ -234,6 +240,7 @@ function ComboBoxInput({
     onKeyDown,
     onOpen
   } = combo
+  const formatLabel = createCategoryLabeler(combo.categories, [...combo.options, ...(filter.values ?? [])])
 
   return (
     <div className="dc:space-y-2">
@@ -245,7 +252,9 @@ function ComboBoxInput({
               key={index}
               className="dc:inline-flex dc:items-center dc:gap-1 bg-dc-primary/10 text-dc-primary dc:text-sm dc:px-2 dc:py-1 dc:rounded-sm"
             >
-              <span className="dc:max-w-[150px] dc:truncate">{String(value)}</span>
+              <span className="dc:max-w-[150px] dc:truncate" title={formatLabel(value)}>
+                {formatLabel(value)}
+              </span>
               <button
                 onClick={() => onRemove(value)}
                 className="hover:text-dc-danger"
@@ -292,7 +301,7 @@ function ComboBoxInput({
             </div>
 
             {/* Values list */}
-            <ComboBoxValuesList filter={filter} combo={combo} />
+            <ComboBoxValuesList filter={filter} combo={combo} formatLabel={formatLabel} />
           </div>
         )}
       </div>
