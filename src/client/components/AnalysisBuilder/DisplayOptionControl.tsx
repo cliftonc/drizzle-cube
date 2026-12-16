@@ -403,6 +403,7 @@ function ColumnFormatsOption({ option, displayConfig, chartConfig, colorPalette,
         columns={option.columns}
         colorPalette={colorPalette}
         progressBands={option.progressBands}
+        progressBandColors={option.progressBandColors}
         plainKind={option.plainKind}
         linkTemplateHelp={option.linkTemplateHelp}
         onChange={setValue}

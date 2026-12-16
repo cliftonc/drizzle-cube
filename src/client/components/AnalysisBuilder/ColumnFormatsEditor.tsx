@@ -42,6 +42,8 @@ interface ColumnFormatsEditorProps {
   colorPalette?: ColorPalette
   /** Shows the colour band picker on progress columns — see `DisplayOptionConfig.progressBands`. */
   progressBands?: boolean
+  /** Fixed colours after the palette in the band picker — see `DisplayOptionConfig.progressBandColors`. */
+  progressBandColors?: DisplayOptionConfig['progressBandColors']
   /** Lists a Plain kind after Text — see `DisplayOptionConfig.plainKind`. */
   plainKind?: boolean
   /** The help under a link column's URL template — see `DisplayOptionConfig.linkTemplateHelp`. */
@@ -57,6 +59,7 @@ export default function ColumnFormatsEditor({
   columns: resolveColumns,
   colorPalette,
   progressBands = false,
+  progressBandColors,
   plainKind = false,
   linkTemplateHelp,
   onChange,
@@ -106,6 +109,7 @@ export default function ColumnFormatsEditor({
           isOpen={expanded === column}
           colorPalette={colorPalette}
           showProgressBands={progressBands}
+          progressBandColors={progressBandColors}
           linkTemplateHelp={linkTemplateHelp}
           onToggle={() => setExpanded(expanded === column ? null : column)}
           onChange={(format) => commit(column, format)}
@@ -124,6 +128,7 @@ interface ColumnFormatRowProps {
   isOpen: boolean
   colorPalette?: ColorPalette
   showProgressBands: boolean
+  progressBandColors?: DisplayOptionConfig['progressBandColors']
   linkTemplateHelp?: string
   onToggle: () => void
   onChange: (format: ColumnFormatConfig) => void
@@ -138,6 +143,7 @@ function ColumnFormatRow({
   isOpen,
   colorPalette,
   showProgressBands,
+  progressBandColors,
   linkTemplateHelp,
   onToggle,
   onChange,
@@ -164,6 +170,7 @@ function ColumnFormatRow({
             format={format}
             colorPalette={colorPalette}
             showProgressBands={showProgressBands}
+            progressBandColors={progressBandColors}
             linkTemplateHelp={linkTemplateHelp}
             onChange={onChange}
             t={t}
@@ -192,6 +199,7 @@ function KindControls({
   format,
   colorPalette,
   showProgressBands,
+  progressBandColors,
   linkTemplateHelp = 'chart.recordsTable.columnFormats.linkTemplateHelp',
   onChange,
   t
@@ -199,6 +207,7 @@ function KindControls({
   format: ColumnFormatConfig
   colorPalette?: ColorPalette
   showProgressBands: boolean
+  progressBandColors?: DisplayOptionConfig['progressBandColors']
   linkTemplateHelp?: string
   onChange: (format: ColumnFormatConfig) => void
   t: (key: string, params?: Record<string, string | number>) => string
@@ -263,6 +272,7 @@ function KindControls({
         format={format}
         colorPalette={colorPalette}
         showBands={showProgressBands}
+        bandColors={progressBandColors}
         onChange={onChange}
         t={t}
       />
@@ -277,12 +287,14 @@ function ProgressControls({
   format,
   colorPalette,
   showBands,
+  bandColors,
   onChange,
   t
 }: {
   format: ColumnFormatConfig
   colorPalette?: ColorPalette
   showBands: boolean
+  bandColors?: DisplayOptionConfig['progressBandColors']
   onChange: (format: ColumnFormatConfig) => void
   t: (key: string) => string
 }) {
@@ -311,7 +323,13 @@ function ProgressControls({
         />
       </div>
       {showBands && (
-        <ProgressBandRows format={format} colorPalette={colorPalette} onChange={onChange} t={t} />
+        <ProgressBandRows
+          format={format}
+          colorPalette={colorPalette}
+          bandColors={bandColors}
+          onChange={onChange}
+          t={t}
+        />
       )}
     </div>
   )
@@ -452,16 +470,18 @@ const PROGRESS_BAND_STEP = 25
  * Colour bands for a progress column. Each band starts at its value and runs up
  * to the next one, so a row is a threshold rather than a range, and the order
  * the rows are written in does not matter. Colours are palette indices, as for
- * badges.
+ * badges, or the fixed colours of `bandColors` when the chart offers them.
  */
 function ProgressBandRows({
   format,
   colorPalette,
+  bandColors = [],
   onChange,
   t
 }: {
   format: ColumnFormatConfig
   colorPalette?: ColorPalette
+  bandColors?: DisplayOptionConfig['progressBandColors']
   onChange: (format: ColumnFormatConfig) => void
   t: (key: string) => string
 }) {
@@ -479,7 +499,7 @@ function ProgressBandRows({
   // rather than committing 0 or snapping the field back mid-keystroke.
   const [draft, setDraft] = useState<{ index: number; text: string } | null>(null)
 
-  const update = (next: Array<{ value: number; colorIndex: number }>) =>
+  const update = (next: NonNullable<ColumnFormatConfig['progressBands']>) =>
     onChange({ ...format, progressBands: next.length > 0 ? next : undefined })
 
   const editValue = (index: number, text: string) => {
@@ -520,12 +540,34 @@ function ProgressBandRows({
               &times;
             </button>
           </div>
+          {/* A band holds a palette index or a fixed colour, never both: each pick replaces the other. */}
           <PaletteSwatches
             palette={palette}
-            selected={band.colorIndex}
+            selected={typeof band.color === 'string' ? undefined : band.colorIndex}
             label={t('chart.recordsTable.columnFormats.progressBandColour')}
-            onSelect={(colorIndex) => update(bands.map((row, i) => (i === index ? { ...row, colorIndex } : row)))}
+            onSelect={(colorIndex) => update(bands.map((row, i) => (i === index ? { value: row.value, colorIndex } : row)))}
           />
+          {bandColors.length > 0 && (
+            <div className="dc:flex dc:flex-wrap dc:gap-1">
+              {bandColors.map(choice => (
+                <button
+                  key={choice.color}
+                  type="button"
+                  onClick={() => update(bands.map((row, i) => (i === index ? { value: row.value, color: choice.color } : row)))}
+                  title={t(choice.label)}
+                  aria-label={`${t('chart.recordsTable.columnFormats.progressBandColour')} ${t(choice.label)}`}
+                  aria-pressed={band.color === choice.color}
+                  className={`dc:w-6 dc:h-6 dc:rounded-sm dc:border-2 dc:cursor-pointer dc:transition-transform dc:hover:scale-110 ${
+                    band.color === choice.color ? 'dc:ring-2 dc:ring-offset-1 dc:scale-110' : ''
+                  }`}
+                  style={{
+                    backgroundColor: choice.swatch,
+                    borderColor: band.color === choice.color ? 'var(--dc-primary)' : 'var(--dc-border)'
+                  }}
+                />
+              ))}
+            </div>
+          )}
         </div>
       ))}
       <button
