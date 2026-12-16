@@ -66,6 +66,11 @@ export class DrizzleSqlBuilder {
     return this.measureBuilder.buildResolvedMeasures(measureNames, cubeMap, context, customMeasureBuilder)
   }
 
+  /** A measure read back from the stacked rows of a merge of separate groups. */
+  buildMergedMeasure(measureName: string, queryPlan: PhysicalQueryPlan, context: QueryContext): SQL {
+    return this.measureBuilder.buildMergedMeasure(measureName, queryPlan, context)
+  }
+
   /**
    * Build dynamic selections for measures, dimensions, and time dimensions
    * Works for both single and multi-cube queries

@@ -526,6 +526,8 @@ export interface PreAggregationCTEInfo {
   timeBucketAliases?: Map<string, string>
   /** Join keys to connect CTE back to main query (e.g., employee_id for Employees → EmployeeTeams) */
   joinKeys: JoinKeyInfo[]
+  /** The join that the join keys come from: the cube it leads from and its relationship to this cube. The planned join can name another cube. */
+  joinedFrom?: { sourceCubeName: string; relationship: CubeRelationship; joinDef: CubeJoin }
   /** List of measure names included in this CTE (aggregate measures + window base measures) */
   measures: string[]
   /** Propagating filters from related cubes (for cross-cube filter propagation) */
@@ -636,6 +638,12 @@ export interface ExistenceJoin {
  * This is the only runtime plan context consumed by SQL builders.
  */
 export interface PhysicalQueryPlan {
+  /**
+   * Whether this plan is one group of a `stack` merge. Such a group keeps a sum
+   * of no values NULL and the decimals of an average, and groups by the columns
+   * it selects.
+   */
+  isSeparateGroup?: boolean
   /** Primary cube that drives the query */
   primaryCube: Cube
   /** Joins to cubes used only for filtering, tested for a matching row */
@@ -660,7 +668,9 @@ export interface PhysicalQueryPlan {
    * merge them by shared dimension keys.
    */
   multiFactMerge?: {
-    mergeStrategy: 'fullJoin' | 'leftJoin' | 'innerJoin'
+    mergeStrategy: 'fullJoin' | 'leftJoin' | 'innerJoin' | 'stack'
+    /** Measures that the plan replaced by a `stack` shows as 0 for a group without values. */
+    zeroWhenEmpty?: string[]
     sharedDimensions: string[]
     groups: Array<{
       alias: string

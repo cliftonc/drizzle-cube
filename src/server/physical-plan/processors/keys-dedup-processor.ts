@@ -119,7 +119,8 @@ export function buildKeysDeduplicationQuery(
       pkDimensions,
       pkAliases: selectionState.pkAliases,
       multipliedMeasures: selectionState.multipliedMeasures,
-      regularMeasureNames
+      regularMeasureNames,
+      isSeparateGroup: queryPlan.isSeparateGroup
     }
   )
 }
@@ -255,6 +256,10 @@ function buildKeysCte(
   keysWhereConditions.push(
     ...deps.queryBuilder.buildWhereConditions(allCubes, query, context)
   )
+  for (const join of queryPlan.existenceJoins ?? []) {
+    const condition = deps.queryBuilder.buildExistenceCondition(join, context)
+    if (condition) keysWhereConditions.push(condition)
+  }
 
   keysQuery = applyWhere(keysQuery, keysWhereConditions)
 
@@ -453,11 +458,14 @@ function buildAggSelections(
     const measure = multipliedCube.measures?.[localName]
     if (!measure?.sql) return null
 
-    const baseExpr = resolveSqlExpression(measure.sql, context)
     const sumAlias = `__avg_sum__${localName}`
     const countAlias = `__avg_count__${localName}`
-    aggSelections[sumAlias] = sql`sum(${baseExpr})`.as(sumAlias)
-    aggSelections[countAlias] = sql`count(${baseExpr})`.as(countAlias)
+    // An ungrouped query has subtotals for each key too. They are of the raw values, without the measure's filters.
+    const value = { sql: resolveSqlExpression(measure.sql, context), filters: context.ungrouped ? undefined : measure.filters }
+    const partOf = (type: 'sum' | 'count') =>
+      deps.queryBuilder.buildMeasureExpression({ ...measure, ...value, type }, { ...context, ungrouped: false }, multipliedCube)
+    aggSelections[sumAlias] = partOf('sum').as(sumAlias)
+    aggSelections[countAlias] = partOf('count').as(countAlias)
   }
 
   return { aggSelections, aggGroupBy }
@@ -480,6 +488,7 @@ interface KeysOuterParams {
   pkAliases: string[]
   multipliedMeasures: string[]
   regularMeasureNames: string[]
+  isSeparateGroup?: boolean
 }
 
 /**
@@ -495,7 +504,7 @@ function buildKeysOuterQuery(
   multipliedCube: Cube,
   params: KeysOuterParams
 ): any {
-  const { keysAlias, aggAlias, keysCte, aggCte, pkDimensions, pkAliases, multipliedMeasures, regularMeasureNames } = params
+  const { keysAlias, aggAlias, keysCte, aggCte, pkDimensions, pkAliases, multipliedMeasures, regularMeasureNames, isSeparateGroup } = params
 
   const outerSelections: Record<string, any> = {}
   for (const dimensionName of query.dimensions ?? []) {
@@ -511,7 +520,7 @@ function buildKeysOuterQuery(
     const [, localName] = measureName.split('.')
     const measure = multipliedCube.measures?.[localName]
     outerSelections[measureName] = buildKeysOuterAggregation(
-      measure?.type ?? 'sum', aggAlias, localName, measureName
+      measure?.type ?? 'sum', aggAlias, localName, measureName, isSeparateGroup
     )
   }
 
@@ -522,7 +531,7 @@ function buildKeysOuterQuery(
     const measure = regularCube?.measures?.[localName]
     const regAlias = `__reg__${measureName.replace('.', '__')}`
     outerSelections[measureName] = buildKeysOuterAggregation(
-      measure?.type ?? 'sum', keysAlias, regAlias, measureName
+      measure?.type ?? 'sum', keysAlias, regAlias, measureName, isSeparateGroup
     )
   }
 
@@ -636,7 +645,8 @@ function buildKeysOuterAggregation(
   measureType: string,
   aggAlias: string,
   localName: string,
-  measureName: string
+  measureName: string,
+  isSeparateGroup?: boolean
 ): any {
   switch (measureType) {
     case 'min': {
@@ -650,6 +660,8 @@ function buildKeysOuterAggregation(
     case 'avg': {
       const sumCol = sql`${sql.identifier(aggAlias)}.${sql.identifier(`__avg_sum__${localName}`)}`
       const countCol = sql`${sql.identifier(aggAlias)}.${sql.identifier(`__avg_count__${localName}`)}`
+      // Some databases cut a quotient of integers to an integer.
+      if (isSeparateGroup) return sql`case when count(${countCol}) > 0 then coalesce(sum(${sumCol}) * 1.0 / nullif(sum(${countCol}), 0), 0) end`.as(measureName)
       return sql`sum(${sumCol}) / nullif(sum(${countCol}), 0)`.as(measureName)
     }
     case 'sum':
@@ -657,6 +669,7 @@ function buildKeysOuterAggregation(
     case 'number':
     default: {
       const col = sql`${sql.identifier(aggAlias)}.${sql.identifier(localName)}`
+      if (isSeparateGroup && measureType === 'sum') return sql`sum(${col})`.as(measureName)
       return sql`coalesce(sum(${col}), 0)`.as(measureName)
     }
   }

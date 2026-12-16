@@ -700,7 +700,7 @@ describe('Filters on cubes used only for filtering', () => {
     )
   }
 
-  it('should keep the row-level plan when it declares a join between two cubes that stay joined on other keys', async () => {
+  it('should count a sale once over the joins of the row-level plan when it declares a join between two cubes that stay joined on other keys', async () => {
     const { departments, timeEntries } = await getTestSchema()
     const { accounts: territories, sales } = await accountsAndSales('Territories')
     const entries: Cube = defineCube('Entries', {
@@ -718,9 +718,10 @@ describe('Filters on cubes used only for filtering', () => {
     const worked: Filter = { member: 'Entries.hours', operator: 'gt', values: [0] }
     const joined = await salesCount(cubes, [inTerritory, onRowLevelJoin(worked)])
 
+    // The row-level plan counts the territory's own sale once for each entry.
     expect(joined).toBeGreaterThan(1)
     expect(joined).not.toBe(territory.headcount)
-    expect(await salesCount(cubes, [inTerritory, worked])).toBe(joined)
+    expect(await salesCount(cubes, [inTerritory, worked])).toBe(1)
   })
 
   it('should keep the row-level plan when it declares the junction join on the filter-only cube', async () => {

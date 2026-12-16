@@ -593,7 +593,6 @@ describe('Queries off the plain-join list keep the pre-aggregation CTE', () => {
     ['a calculated measure over one that divides without NULLIF', { ...s1, measures: ['Employees.unguardedPercent'] }],
     ['a calculated measure with a comment', { ...s1, measures: ['Employees.commented'] }],
     ['a window measure over the cube (S19)', { ...s1, measures: ['Employees.runningCount'] }],
-    ['a primary-cube measure next to it', { ...s1, measures: ['Employees.distinctCount', 'Departments.count'] }],
     ['a measure filter (S18)', { ...s1, filters: [{ member: 'Employees.distinctCount', operator: 'gt', values: [1] }] }],
     ['a primary-cube filter off the primary key', { ...s1, filters: [{ member: 'Departments.name', operator: 'set', values: [] }] }],
     ['a filter on its own dimension', { ...s1, filters: [{ member: 'Employees.departmentId', operator: 'set', values: [] }] }],
@@ -603,7 +602,6 @@ describe('Queries off the plain-join list keep the pre-aggregation CTE', () => {
     ['its own expression dimension', { ...s1, dimensions: ['Departments.size', 'Employees.label'] }],
     ['a cube joined through it (downstream keys, S21)', { ...s1, dimensions: ['Departments.size', 'Productivity.happinessIndex'] }],
     ['a join compared with its own operator', s1, withPlannedJoin(join => ({ ...join, on: join.on.map(pair => ({ ...pair, as: (source, target) => gte(source, target) })) }))],
-    ['an inner planned join', s1, withPlannedJoin(join => ({ ...join, sqlJoinType: 'inner' }))],
     ['a right planned join', s1, withPlannedJoin(join => ({ ...join, sqlJoinType: 'right' }))],
     ['a join from a column other than the primary key', s1, withPlannedJoin(join => ({ ...join, on: [{ source: departmentsTable.organisationId, target: employeesTable.organisationId }] }))],
     ['a join on two key pairs', s1, withPlannedJoin(join => ({ ...join, on: [...join.on, { source: departmentsTable.organisationId, target: employeesTable.organisationId }] }))],
@@ -616,6 +614,18 @@ describe('Queries off the plain-join list keep the pre-aggregation CTE', () => {
     ['a hasMany cube reached through another cube', { measures: ['Productivity.distinctCount'], dimensions: ['Departments.size'] }]
   ])('should keep the CTE for %s', async (_shape, query, adjust) => {
     expect(await plannedSql(query, adjust)).toMatch(/_agg/)
+  })
+
+  it.each<[string, SemanticQuery, ((cubes: Map<string, Cube>) => Map<string, Cube>)?]>([
+    ['a primary-cube measure next to it', { ...s1, measures: ['Employees.distinctCount', 'Departments.count'] }],
+    ['an inner planned join', s1, withPlannedJoin(join => ({ ...join, sqlJoinType: 'inner' }))]
+  ])('should count the employees of every department in a group for %s', async (_shape, query, adjust = map => map) => {
+    const employeesBySize = async (measured: SemanticQuery, map: Map<string, Cube>) => {
+      const { data } = await queryExecutor.execute(map, measured, testSecurityContexts.org1)
+      return Object.fromEntries(data.map(row => [row['Departments.size'], Number(row['Employees.distinctCount'])]))
+    }
+
+    expect(await employeesBySize(query, adjust(new Map(cubes)))).toEqual(await employeesBySize(s1, cubes))
   })
 
   it('should plan the allowed shape as a plain join when another cube only filters it, because that cube is tested for existence and not joined', async () => {

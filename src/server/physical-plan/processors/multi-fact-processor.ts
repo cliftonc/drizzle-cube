@@ -10,7 +10,7 @@ import type {
   QueryContext,
   SemanticQuery
 } from '../../types/index.js'
-import { applyJoinByType } from './shared.js'
+import { applyJoinByType, getCubesFromPlan } from './shared.js'
 import type { PhysicalBuildDependencies } from './shared.js'
 
 type MultiFact = NonNullable<PhysicalQueryPlan['multiFactMerge']>
@@ -38,7 +38,7 @@ export function buildMultiFactMergeQuery(
   buildGroup: GroupQueryBuilder
 ): any | null {
   const multiFact = queryPlan.multiFactMerge
-  if (!multiFact || multiFact.groups.length < 2) {
+  if (!multiFact || (multiFact.groups.length < 2 && multiFact.mergeStrategy !== 'stack')) {
     return null
   }
 
@@ -58,6 +58,10 @@ export function buildMultiFactMergeQuery(
     const groupQuery = buildGroup(group.queryPlan, group.query, context)
     return context.db.$with(group.alias).as(groupQuery)
   })
+
+  if (multiFact.mergeStrategy === 'stack') {
+    return buildStackedQuery(queryPlan, query, context, deps, multiFact, groupCTEs, dedupedSharedKeys)
+  }
 
   if (needsFullJoinFallback) {
     return buildMultiFactUnionKeysFallbackQuery(
@@ -85,6 +89,63 @@ export function buildMultiFactMergeQuery(
     dedupedSharedKeys,
     mergeStrategy
   )
+}
+
+/**
+ * Merge the groups by stacking their rows and grouping them by the shared keys
+ * again. GROUP BY puts null keys in one group, which a join on the keys
+ * wouldn't.
+ */
+function buildStackedQuery(
+  queryPlan: PhysicalQueryPlan,
+  query: SemanticQuery,
+  context: QueryContext,
+  deps: PhysicalBuildDependencies,
+  multiFact: MultiFact,
+  groupCTEs: any[],
+  sharedKeys: string[]
+): any {
+  const columnOf = (alias: string, name: string) => sql`${sql.identifier(alias)}.${sql.identifier(name)}`
+  const measures = multiFact.groups.flatMap(({ alias, measures }) => measures.map(name => ({ alias, name })))
+  const stackedRows = multiFact.groups.map(group => {
+    const columns = [
+      ...sharedKeys.map(key => sql`${columnOf(group.alias, key)} as ${sql.identifier(key)}`),
+      // An empty subquery gives the NULL the type of the measure. PostgreSQL
+      // reads a bare NULL in two branches as text.
+      ...measures.map(({ alias, name }) => alias === group.alias
+        ? sql`${columnOf(alias, name)} as ${sql.identifier(name)}`
+        : sql`(select ${columnOf(alias, name)} from ${sql.identifier(alias)} where 1 = 0) as ${sql.identifier(name)}`)
+    ]
+    return sql`select ${sql.join(columns, sql`, `)} from ${sql.identifier(group.alias)}`
+  })
+  const rowsAlias = 'mf_rows'
+  const rows = context.db.$with(rowsAlias).as(sql.join(stackedRows, sql` union all `))
+
+  const cubes = getCubesFromPlan(queryPlan)
+  const selectMap: Record<string, any> = {}
+  for (const key of sharedKeys) {
+    selectMap[key] = sql`${columnOf(rowsAlias, key)}`.as(key)
+  }
+  for (const member of query.measures ?? []) {
+    selectMap[member] = sql`${deps.queryBuilder.buildMergedMeasure(member, queryPlan, context)}`.as(member)
+  }
+
+  let finalQuery = context.db
+    .with(...groupCTEs, rows)
+    .select(selectMap)
+    .from(sql`${sql.identifier(rowsAlias)}`)
+  if (sharedKeys.length > 0) {
+    finalQuery = finalQuery.groupBy(...sharedKeys.map(key => columnOf(rowsAlias, key)))
+  }
+  const having = deps.queryBuilder.buildHavingConditions(cubes, query, context, queryPlan)
+  if (having.length > 0) {
+    finalQuery = finalQuery.having(and(...having))
+  }
+  const orderBy = deps.queryBuilder.buildOrderBy(query)
+  if (orderBy.length > 0) {
+    finalQuery = finalQuery.orderBy(...orderBy)
+  }
+  return deps.queryBuilder.applyLimitAndOffset(finalQuery, query)
 }
 
 /** Build the shared-key + measure SELECT map for the merged query. */
@@ -247,7 +308,7 @@ function buildSharedKeySelection(groupAlias: string, sharedKeys: string[]): SQL 
 }
 
 function selectRuntimeMergeStrategy(
-  requestedStrategy: 'fullJoin' | 'leftJoin' | 'innerJoin',
+  requestedStrategy: MultiFact['mergeStrategy'],
   hasSharedKeys: boolean,
   supportsFullOuter: boolean
 ): 'inner' | 'left' | 'full' {

@@ -15,7 +15,8 @@ import type {
   PhysicalQueryPlan,
   CubeJoin,
   SemanticQuery,
-  IntermediateJoinInfo
+  IntermediateJoinInfo,
+  PreAggregationCTEInfo
 } from '../types/index.js'
 import {
   resolveCubeReference,
@@ -29,6 +30,7 @@ import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resol
 import { ResolverCache, analyzeCubeUsage } from './planner-utils.js'
 import { FilterPropagation } from './filter-propagation.js'
 import type { JoinRef } from './types.js'
+import type { Step } from './separate-totals.js'
 import {
   type CTEJoinKey,
   type FoundJoinInfo,
@@ -65,7 +67,8 @@ export class CTEPlanner {
     primaryCube: Cube,
     joinCubes: JoinRef[],
     query: SemanticQuery,
-    ctx: QueryContext
+    ctx: QueryContext,
+    parents: Step[]
   ): PhysicalQueryPlan['preAggregationCTEs'] {
     const preAggCTEs: PhysicalQueryPlan['preAggregationCTEs'] = []
 
@@ -83,7 +86,8 @@ export class CTEPlanner {
 
     // Step 3: For each join cube that needs a CTE, build it
     for (const joinCubeEntry of joinCubes) {
-      const cteReason = cteReasons.get(joinCubeEntry.target.name)
+      const cubeName = joinCubeEntry.target.name
+      const cteReason = cteReasons.get(cubeName)
       if (!cteReason) continue
 
       const cte = this.buildCTEForJoinCube(
@@ -91,7 +95,10 @@ export class CTEPlanner {
         cteReason,
         cubes,
         primaryCube,
-        query
+        query,
+        // A parent joined from this cube needs its key in the CTE, which replaces the cube's table.
+        parents.filter(({ from, to }) => from === cubeName &&
+          joinCubes.some(join => join.target.name === to && join.sourceCubeName === cubeName)).map(({ to }) => to)
       )
       if (cte) {
         preAggCTEs.push(cte)
@@ -110,7 +117,8 @@ export class CTEPlanner {
     cteReason: 'hasMany' | 'fanOutPrevention',
     cubes: Map<string, Cube>,
     primaryCube: Cube,
-    query: SemanticQuery
+    query: SemanticQuery,
+    parents: string[]
   ): NonNullable<PhysicalQueryPlan['preAggregationCTEs']>[number] | null {
     const cube = joinCubeEntry.target.cube
     const alias = joinCubeEntry.alias
@@ -129,7 +137,7 @@ export class CTEPlanner {
     if (!resolved) {
       return null // No join info found
     }
-    const { joinKeys, intermediateJoins } = resolved
+    const { joinKeys, joinedFrom, intermediateJoins } = resolved
 
     // Find propagating filters from related cubes that should apply to this CTE
     const propagatingFilters = this.filterPropagation.findPropagatingFilters(query, cube, cubes)
@@ -158,13 +166,14 @@ export class CTEPlanner {
     )
 
     // Detect downstream cubes that need join keys in the CTE
-    const downstreamJoinKeys = this.findDownstreamJoinKeys(cube, query, cubes)
+    const downstreamJoinKeys = this.findDownstreamJoinKeys(cube, query, cubes, parents)
 
     return {
       cube,
       alias,
       cteAlias: `${cube.name.toLowerCase()}_agg`,
       joinKeys,
+      joinedFrom,
       measures: expandedAggregateMeasures,
       propagatingFilters: propagatingFilters.length > 0 ? propagatingFilters : undefined,
       downstreamJoinKeys: downstreamJoinKeys.length > 0 ? downstreamJoinKeys : undefined,
@@ -186,13 +195,20 @@ export class CTEPlanner {
     primaryCube: Cube,
     cube: Cube,
     query: SemanticQuery
-  ): { joinKeys: CTEJoinKey[]; intermediateJoins: IntermediateJoinInfo[] | undefined } | null {
+  ): Pick<PreAggregationCTEInfo, 'joinKeys' | 'joinedFrom' | 'intermediateJoins'> | null {
+    const joinedFrom = (sourceCubeName: string, joinDef: CubeJoin, reversed?: boolean) => ({
+      sourceCubeName,
+      relationship: (reversed ? reverseRelationship(joinDef.relationship) : joinDef.relationship) as CubeJoin['relationship'],
+      joinDef
+    })
     const pathAnalysis = this.analyzeJoinPathToPrimary(cubes, primaryCube, cube.name, query)
 
     if (pathAnalysis?.hasIntermediateHasMany && pathAnalysis.intermediateJoins.length > 0) {
       // Multi-hop fan-out scenario: corrected keys + absorbed intermediate joins
+      const [firstStep] = pathAnalysis.path
       return {
         joinKeys: pathAnalysis.correctJoinKeys,
+        joinedFrom: joinedFrom(firstStep.fromCube, firstStep.joinDef, firstStep.reversed),
         intermediateJoins: pathAnalysis.intermediateJoins as IntermediateJoinInfo[]
       }
     }
@@ -205,6 +221,10 @@ export class CTEPlanner {
 
     return {
       joinKeys: deriveCTEJoinKeys(joinInfo, primaryCube),
+      // A join declared on the CTE's own cube leads back to the primary cube.
+      joinedFrom: joinedFrom(
+        (joinInfo.sourceCube === cube ? primaryCube : joinInfo.sourceCube).name, joinInfo.joinDef, joinInfo.reversed
+      ),
       intermediateJoins: undefined
     }
   }
@@ -529,17 +549,19 @@ export class CTEPlanner {
    * @param cteCube The cube being converted to a CTE (e.g., EmployeeTeams)
    * @param query The semantic query with dimensions and measures
    * @param allCubes Map of all registered cubes
+   * @param parents Cubes joined from the CTE cube although the query doesn't name them
    * @returns Array of downstream join key info for cubes needing join through this CTE
    */
   private findDownstreamJoinKeys(
     cteCube: Cube,
     query: SemanticQuery,
-    _allCubes: Map<string, Cube>
+    _allCubes: Map<string, Cube>,
+    parents: string[]
   ): Array<{ targetCubeName: string; joinKeys: CTEJoinKey[]; throughJunction: boolean }> {
     const downstreamJoinKeys: Array<{ targetCubeName: string; joinKeys: CTEJoinKey[]; throughJunction: boolean }> = []
 
     // Cubes contributing dimensions / time dimensions / filter members (excluding CTE cube)
-    const dimensionCubeNames = collectDimensionCubeNames(query, cteCube.name)
+    const dimensionCubeNames = new Set([...collectDimensionCubeNames(query, cteCube.name), ...parents])
 
     if (!cteCube.joins) {
       return downstreamJoinKeys

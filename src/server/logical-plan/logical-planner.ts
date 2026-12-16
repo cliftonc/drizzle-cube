@@ -29,6 +29,7 @@ import { CTEPlanner } from './cte-planner.js'
 import { FilterPropagation } from './filter-propagation.js'
 import { PlanAnalysisReporter } from './plan-analysis-reporter.js'
 import type { JoinRef, PlannedJoin } from './types.js'
+import type { Step } from './separate-totals.js'
 
 export class LogicalPlanner {
   // Shared resolver cache, reused across all planning phases for a cubes map.
@@ -97,9 +98,10 @@ export class LogicalPlanner {
     primaryCube: Cube,
     joinCubes: JoinRef[],
     query: SemanticQuery,
-    ctx: QueryContext
+    ctx: QueryContext,
+    parents: Step[] = []
   ): PhysicalQueryPlan['preAggregationCTEs'] {
-    return this.ctePlanner.planPreAggregationCTEs(cubes, primaryCube, joinCubes, query, ctx)
+    return this.ctePlanner.planPreAggregationCTEs(cubes, primaryCube, joinCubes, query, ctx, parents)
   }
 
   /**

@@ -18,12 +18,22 @@ import type {
   SemanticQuery,
   QueryContext,
   JoinKeyInfo,
-  PhysicalQueryPlan
+  PhysicalQueryPlan,
+  PreAggregationCTEInfo
 } from '../types/index.js'
 
 import { resolveSqlExpression } from '../cube-utils.js'
 import { DateTimeBuilder } from './date-time-builder.js'
 import { MeasureBuilder } from './measure-builder.js'
+
+/**
+ * The join key that replaces a CTE's column in GROUP BY. A separate group keeps
+ * the CTE's column, because PostgreSQL rejects a selected column that another
+ * one stands for.
+ */
+function replacedJoinKey(cteInfo: PreAggregationCTEInfo, fieldName: string, queryPlan?: PhysicalQueryPlan): JoinKeyInfo | undefined {
+  return queryPlan?.isSeparateGroup ? undefined : cteInfo.joinKeys.find(key => key.targetColumn === fieldName)
+}
 
 export class GroupByBuilder {
   constructor(private dateTimeBuilder: DateTimeBuilder) {}
@@ -202,7 +212,7 @@ export class GroupByBuilder {
 
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
-      const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
+      const matchingJoinKey = replacedJoinKey(cteInfo, fieldName, queryPlan)
       if (matchingJoinKey && matchingJoinKey.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY instead of the CTE dimension
         return matchingJoinKey.sourceColumnObj
@@ -229,7 +239,7 @@ export class GroupByBuilder {
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
       const timeBucketAlias = cteInfo.timeBucketAliases?.get(fieldName)
-      const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
+      const matchingJoinKey = replacedJoinKey(cteInfo, fieldName, queryPlan)
       if (!timeBucketAlias && matchingJoinKey?.sourceColumnObj) {
         // Use the source column from the main table for GROUP BY with time granularity
         return this.dateTimeBuilder.buildTimeDimensionExpression(

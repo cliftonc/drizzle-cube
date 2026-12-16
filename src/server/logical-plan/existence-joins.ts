@@ -50,12 +50,14 @@ interface CubeFilter {
  * @param cubes - Every registered cube
  * @param query - Query to split
  * @param ctx - Query context, for dimensions that are functions of it
+ * @param primary - Cube that the plan has to start from, which keeps its filters
  * @returns The split, or null when no filter moves
  */
 export function splitExistenceFilters(
   cubes: Map<string, Cube>,
   query: SemanticQuery,
-  ctx: QueryContext
+  ctx: QueryContext,
+  primary?: string
 ): ExistenceSplit | null {
   const cubeFilters: CubeFilter[] = []
   const kept: Filter[] = []
@@ -82,6 +84,7 @@ export function splitExistenceFilters(
   for (const member of measureDependencies(cubes, [...(query.measures ?? []), ...filteredMeasures])) {
     usedCubes.add(member.split('.')[0])
   }
+  if (primary) usedCubes.add(primary)
 
   const filtersByCube = new Map<string, Filter[]>()
   for (const { cubeName, filter } of cubeFilters) {
@@ -120,10 +123,11 @@ export function multipliesRows(join: PlannedJoin): boolean {
   return join.relationship === 'hasMany' || join.relationship === 'belongsToMany'
 }
 
-function relationName(relation: QueryableRelation): string | undefined {
-  if (is(relation, Table)) return getTableName(relation)
-  if (is(relation, View)) return getViewName(relation)
-  if (is(relation, Subquery)) return relation._.alias
+/** A relation's name in lower case, because some engines resolve names without regard to case. Undefined for raw SQL. */
+export function relationName(relation: QueryableRelation): string | undefined {
+  if (is(relation, Table)) return getTableName(relation).toLowerCase()
+  if (is(relation, View)) return getViewName(relation).toLowerCase()
+  if (is(relation, Subquery)) return relation._.alias.toLowerCase()
 }
 
 function cubesNeedingRelationScope(primaryCube: Cube, joins: PlannedJoin[], context: QueryContext): Set<string> {
@@ -132,8 +136,7 @@ function cubesNeedingRelationScope(primaryCube: Cube, joins: PlannedJoin[], cont
   const isolated = new Set<string>()
   let hasUnnamedRelation = false
   const recordRelation = (relation: QueryableRelation, cubeName: string) => {
-    // Some engines resolve identifiers without regard to case.
-    const name = relationName(relation)?.toLowerCase()
+    const name = relationName(relation)
     if (name === undefined) {
       hasUnnamedRelation = true
       return
@@ -335,11 +338,20 @@ export function followPreAggregations(
   return followed
 }
 
+/** Test the path from the primary cube even when the group no longer uses measure CTEs. */
+export function subtotalCheck(path: Cube[], joins: { joinDef: CubeJoin }[], cubes: Map<string, Cube>, index = 0): ExistenceJoin {
+  const cube = path[index]
+  const { joinDef } = joins[index]
+  const reversed = resolveCubeReference(joinDef.targetCube, cubes)?.name !== cube.name
+  const onward = index + 1 < path.length ? [subtotalCheck(path, joins, cubes, index + 1)] : []
+  return { cube, joinDef, reversed, joinType: 'inner', filters: [], joins: onward }
+}
+
 export function listExistenceJoins(joins: ExistenceJoin[]): ExistenceJoin[] {
   return joins.flatMap(join => [join, ...listExistenceJoins(join.joins)])
 }
 
-function needsRowLevelJoin(join: Pick<ExistenceJoin, 'joinDef' | 'joinType'>): boolean {
+export function needsRowLevelJoin(join: Pick<ExistenceJoin, 'joinDef' | 'joinType'>): boolean {
   const keys: CubeJoin['on'] = [
     ...join.joinDef.on,
     ...(join.joinDef.through?.sourceKey ?? []),

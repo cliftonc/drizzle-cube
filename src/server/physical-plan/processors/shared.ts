@@ -75,6 +75,9 @@ export function getCubesFromPlan(queryPlan: PhysicalQueryPlan): Map<string, Cube
       cubes.set(joinCube.cube.name, joinCube.cube)
     }
   }
+  for (const group of queryPlan.multiFactMerge?.groups ?? []) {
+    for (const [name, cube] of getCubesFromPlan(group.queryPlan)) cubes.set(name, cube)
+  }
 
   return cubes
 }

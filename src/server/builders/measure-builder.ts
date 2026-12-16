@@ -356,6 +356,22 @@ export class MeasureBuilder {
   }
 
   /**
+   * A measure read back from the stacked rows of a merge of separate groups.
+   * Each total is in one row, so MAX reads it unchanged. A selected total of no
+   * values reads as in the plan that the groups replace. In a formula or a
+   * filter, such an average is 0.
+   */
+  buildMergedMeasure(measureName: string, queryPlan: PhysicalQueryPlan, context: QueryContext, forFilter = false): SQL {
+    const shownAsZero = queryPlan.multiFactMerge?.zeroWhenEmpty ?? []
+    return this.buildResolvedMeasures([measureName], getCubesFromPlan(queryPlan), context, (member, measure) => {
+      const total = max(sql`${sql.identifier(member)}`)
+      const isShown = member === measureName && (!forFilter || shownAsZero.includes(member))
+      const readsZero = measure.type === 'countDistinctApprox' || (isShown ? shownAsZero.includes(member) : measure.type === 'avg')
+      return readsZero ? sql`COALESCE(${total}, 0)` : coalesceEmptyCount(measure, total)
+    }).get(measureName)!()
+  }
+
+  /**
    * Build measure expression for HAVING clause, handling CTE references correctly
    */
   buildHavingMeasureExpression(
@@ -365,6 +381,10 @@ export class MeasureBuilder {
     context: QueryContext,
     queryPlan?: PhysicalQueryPlan
   ): SQL {
+    if (queryPlan?.multiFactMerge?.mergeStrategy === 'stack') {
+      return this.buildMergedMeasure(`${cubeName}.${fieldKey}`, queryPlan, context, true)
+    }
+
     // Check if this measure is from a CTE cube - reference the CTE alias instead of the table
     const cteInfo = queryPlan?.preAggregationCTEs?.find(cte => cte.cube.name === cubeName)
     if (cteInfo && cteInfo.measures.includes(`${cubeName}.${fieldKey}`) && queryPlan) {

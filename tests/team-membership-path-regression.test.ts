@@ -16,6 +16,13 @@ describe(`Team Membership Path Regression (${dbType})`, () => {
     dimensions: ['Teams.name']
   }
 
+  // Each team's members in the seeded assignments.
+  const teamSizes = {
+    'Backend Team': 3, 'Data Team': 1, 'DevOps Team': 2, 'Frontend Team': 3, 'Mobile Team': 2, 'Security Team': 1
+  }
+  const byTeam = (data: Record<string, unknown>[], measure: string) =>
+    Object.fromEntries(data.map(row => [row['Teams.name'], Number(row[measure])]))
+
   beforeAll(async () => {
     const created = await createTestSemanticLayer()
     semanticLayer = created.semanticLayer
@@ -37,21 +44,14 @@ describe(`Team Membership Path Regression (${dbType})`, () => {
   })
 
   it('executes Teams.name + Employees.count + EmployeeTeams.count without invalid alias joins', async () => {
-    const result = await semanticLayer.execute(query, testSecurityContexts.org1)
-
-    expect(result.data.length).toBeGreaterThan(0)
-    for (const row of result.data) {
-      expect(Number(row['Employees.count'] ?? 0)).toBeGreaterThanOrEqual(0)
-      expect(Number(row['EmployeeTeams.count'] ?? 0)).toBeGreaterThanOrEqual(0)
-      expect(typeof row['Teams.name']).toBe('string')
-    }
+    const { data } = await semanticLayer.execute(query, testSecurityContexts.org1)
+    expect(byTeam(data, 'Employees.count')).toEqual(teamSizes)
+    expect(byTeam(data, 'EmployeeTeams.count')).toEqual(teamSizes)
 
     const sqlResult = await semanticLayer.dryRun(query, testSecurityContexts.org1)
     const sqlText = sqlResult.sql.toLowerCase()
 
     expect(sqlText).toContain('employee_teams')
-    expect(sqlText).toContain('employees_agg')
-    expect(sqlText).toContain('employeeteams_agg')
     expect(sqlText).not.toContain('departments')
   })
 
@@ -80,22 +80,13 @@ describe(`Team Membership Path Regression (${dbType})`, () => {
       dimensions: ['Teams.name']
     }
 
-    const result = await semanticLayer.execute(multiMeasureQuery, testSecurityContexts.org1)
-    expect(result.data.length).toBeGreaterThan(0)
+    const { data } = await semanticLayer.execute(multiMeasureQuery, testSecurityContexts.org1)
+    expect(byTeam(data, 'Employees.count')).toEqual(teamSizes)
+    expect(byTeam(data, 'EmployeeTeams.count')).toEqual(teamSizes)
 
-    for (const row of result.data) {
-      expect(typeof row['Teams.name']).toBe('string')
-      expect(Number(row['Employees.count'] ?? 0)).toBeGreaterThanOrEqual(0)
-      expect(Number(row['Productivity.totalLinesOfCode'] ?? 0)).toBeGreaterThanOrEqual(0)
-      expect(Number(row['EmployeeTeams.count'] ?? 0)).toBeGreaterThanOrEqual(0)
-    }
-
-    const sqlResult = await semanticLayer.dryRun(multiMeasureQuery, testSecurityContexts.org1)
-    const sqlText = sqlResult.sql.toLowerCase()
-
-    expect(sqlText).toContain('productivity_agg')
-    expect(sqlText).toContain('employees_agg')
-    expect(sqlText).toContain('employeeteams_agg')
+    const lines = 'Productivity.totalLinesOfCode'
+    const alone = await semanticLayer.execute({ ...multiMeasureQuery, measures: [lines] }, testSecurityContexts.org1)
+    expect(byTeam(data, lines)).toEqual(byTeam(alone.data, lines))
   })
 
   it('uses membership path for Teams.name + Productivity.avgLinesOfCode by month', async () => {

@@ -70,7 +70,7 @@ describe('countDistinctApprox counts distinct values', () => {
   it.each(['Productivity.approxDays', 'Productivity.approxDaysTwice'])(
     'counts distinct values inside the existing hasMany subtotal for %s', async measure => {
       const statement = (await executor.generateMultiCubeSQL(cubes, {
-        measures: [measure], dimensions: ['Employees.name']
+        measures: [measure], dimensions: ['Employees.id']
       }, testSecurityContexts.org1)).sql
       expect(statement).toMatch(/productivity_agg/i)
       expect(statement).toMatch(/count\(distinct/i)

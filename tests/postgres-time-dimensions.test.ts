@@ -261,13 +261,10 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       order: { [label]: 'asc' },
       timeDimensions: [{ dimension, granularity: 'hour', fillMissingDates: false }]
     }
-    const tenant = { organisationId: 3 }
-    const { sql: querySql } = await compiler.dryRun(query, tenant)
-    expect(querySql).toContain('"events_agg"')
-    const result = await compiler.execute(query, tenant)
-    expect(JSON.parse(JSON.stringify(result.data))).toMatchObject([
-      { 'Events.count': 1, [dimension]: '2026-12-07T08:00:00.000Z', [label]: 'exact' },
-      { 'Events.count': 1, [dimension]: '2026-12-07T08:00:00.000Z', [label]: 'within hour' }
+    const result = await compiler.execute(query, { organisationId: 3 })
+    expect(JSON.parse(JSON.stringify(result.data))).toEqual([
+      { 'EventTenants.count': 1, 'Events.count': 1, [dimension]: '2026-12-07T08:00:00.000Z', [label]: 'exact' },
+      { 'EventTenants.count': 1, 'Events.count': 1, [dimension]: '2026-12-07T08:00:00.000Z', [label]: 'within hour' }
     ])
   })
 

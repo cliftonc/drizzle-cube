@@ -72,6 +72,7 @@ src/server/
 ├── logical-plan/            Semantic → logical plan
 │   ├── logical-planner.ts   LogicalPlanner — planning phases
 │   ├── logical-plan-builder.ts  LogicalPlanBuilder — plan composition + analysis
+│   ├── separate-totals.ts   When measures need a group of their own, so that no row counts twice
 │   ├── optimiser.ts         PlanOptimiser, OptimiserPipeline, IdentityOptimiser
 │   └── types.ts             LogicalNode variants (QueryNode, SimpleSource, CTEPreAggregate, etc.)
 │

@@ -20,9 +20,11 @@ import type {
   PropagatingFilter,
   IntermediateJoinInfo,
   DownstreamJoinKeyInfo,
-  ExistenceJoin
+  ExistenceJoin,
+  PreAggregationCTEInfo
 } from '../types/cube.js'
-import type { Filter } from '../types/query.js'
+import type { Filter, SemanticQuery } from '../types/query.js'
+import type { QueryAnalysis } from '../types/analysis.js'
 import type { QueryWarning, TimeGranularity } from '../types/core.js'
 
 // ---------------------------------------------------------------------------
@@ -110,6 +112,8 @@ export interface JoinRef {
    */
   joinDef: CubeJoin
   sourceCubeName?: string
+  /** Filters and date ranges on the target that the join applies to its rows, so that it keeps a row whose matches they leave out. */
+  restrictions?: Pick<SemanticQuery, 'filters' | 'timeDimensions'>
   /** Relationship type from the join definition */
   relationship?: 'belongsTo' | 'hasOne' | 'hasMany' | 'belongsToMany'
   /**
@@ -151,6 +155,11 @@ export interface LogicalNodeBase {
 }
 
 // ---- Root node ----
+
+export interface LogicalPlanWithAnalysis {
+  plan: QueryNode
+  analysis: QueryAnalysis
+}
 
 /**
  * Root query node — represents the outermost SELECT.
@@ -226,6 +235,8 @@ export interface CTEPreAggregate extends LogicalNodeBase {
   cteAlias: string
   /** Keys connecting CTE back to the main query */
   joinKeys: JoinKeyInfo[]
+  /** The join that the join keys come from. The planned join can name another cube. */
+  joinedFrom?: PreAggregationCTEInfo['joinedFrom']
   /** Measure names included in this CTE */
   measures: string[]
   /** Cross-cube filter propagation */
@@ -269,8 +280,10 @@ export interface MultiFactMerge extends LogicalNodeBase {
   groups: LogicalNode[]
   /** Shared dimensions for the merge */
   sharedDimensions: DimensionRef[]
-  /** How to combine the groups */
-  mergeStrategy: 'fullJoin' | 'leftJoin' | 'innerJoin'
+  /** How to combine the groups. `stack` unions their rows and groups them again, and applies measure filters to the merged totals. */
+  mergeStrategy: 'fullJoin' | 'leftJoin' | 'innerJoin' | 'stack'
+  /** Measures that the plan replaced by a `stack` shows as 0 for a group without values. */
+  zeroWhenEmpty?: string[]
 }
 
 // ---------------------------------------------------------------------------

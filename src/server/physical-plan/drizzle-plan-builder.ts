@@ -1,3 +1,4 @@
+import { and } from 'drizzle-orm'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DrizzleSqlBuilder } from './drizzle-sql-builder.js'
 import type { CTEBuilder } from '../builders/cte-builder.js'
@@ -92,10 +93,11 @@ export class DrizzlePlanBuilder {
    * clause) at build time with the request's security context.
    */
   private materializeJoin(join: JoinRef): JoinCubePlanEntry {
+    const cube = this.restrictedCube(join)
     if (join.junctionTable) {
       const expanded = expandBelongsToManyJoin(join.joinDef)
       return {
-        cube: join.target.cube,
+        cube,
         alias: join.alias,
         joinType: join.joinType,
         // junctionJoins[1] = junction -> target cube condition
@@ -114,11 +116,23 @@ export class DrizzlePlanBuilder {
     }
 
     return {
-      cube: join.target.cube,
+      cube,
       alias: join.alias,
       joinType: join.joinType,
       joinCondition: buildRegularJoinCondition(join.joinDef),
       relationship: join.relationship
+    }
+  }
+
+  /** The joined cube with the join's restrictions next to its security filter, which every join applies to the cube's rows. */
+  private restrictedCube({ target: { name, cube }, restrictions }: JoinRef): Cube {
+    if (!restrictions) return cube
+    return {
+      ...cube,
+      sql: context => {
+        const base = resolveCubeBase(cube, context)
+        return { ...base, where: and(base.where, ...this.queryBuilder.buildWhereConditions(new Map([[name, cube]]), restrictions, context)) }
+      }
     }
   }
 
@@ -134,6 +148,7 @@ export class DrizzlePlanBuilder {
 
         const groupQueryNode = groupNode as QueryNode
         const groupPhysicalPlan = this.derivePhysicalPlanContext(groupQueryNode)
+        groupPhysicalPlan.isSeparateGroup = source.mergeStrategy === 'stack'
         const groupQuery = this.toSemanticQuery(groupQueryNode)
 
         return {
@@ -158,6 +173,7 @@ export class DrizzlePlanBuilder {
       warnings: plan.warnings.length > 0 ? plan.warnings : undefined,
       multiFactMerge: {
         mergeStrategy: source.mergeStrategy,
+        zeroWhenEmpty: source.zeroWhenEmpty,
         sharedDimensions: source.sharedDimensions.map(dimension => dimension.name),
         groups
       }

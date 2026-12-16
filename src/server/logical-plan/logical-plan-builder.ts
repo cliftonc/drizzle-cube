@@ -29,6 +29,7 @@ import {
 } from './schema-builder.js'
 import type {
   LogicalNode,
+  LogicalPlanWithAnalysis,
   QueryNode,
   SimpleSource,
   CTEPreAggregate,
@@ -45,6 +46,7 @@ import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-me
 import { refusal } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 import { measuredCubes } from './planner-utils.js'
+import { planTotals, type GroupJoins, type Step } from './separate-totals.js'
 
 /** The joins that lead from the primary cube to a cube in a join plan, in order. */
 function routeTo(joins: PlannedJoin[], cubeName: string): PlannedJoin[] {
@@ -60,10 +62,7 @@ function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
   )
 }
 
-export interface LogicalPlanWithAnalysis {
-  plan: QueryNode
-  analysis: QueryAnalysis
-}
+export type { LogicalPlanWithAnalysis } from './types.js'
 
 type MeasureStrategy = 'simple' | 'keysDeduplication' | 'ctePreAggregateFallback' | 'multiFactMerge'
 
@@ -77,6 +76,13 @@ interface SourceBuildResult {
   source: LogicalNode
   strategy: MeasureStrategy
   classification: MeasureClassification
+}
+
+/** The joins of a plan that drops a row without one of its parents. */
+function requiring(joins: PlannedJoin[], parents: Step[]): PlannedJoin[] {
+  return joins.map(join => parents.some(({ from, to }) => from === join.sourceCubeName && to === join.target.name)
+    ? { ...join, joinType: 'inner' }
+    : join)
 }
 
 export class LogicalPlanBuilder {
@@ -107,19 +113,44 @@ export class LogicalPlanBuilder {
       throw refusal(unappliedFilter)
     }
 
-    const split = splitExistenceFilters(cubes, query, ctx)
+    const planned = this.planTogether(cubes, query, ctx)
+    return planTotals(planned, cubes, query, ctx, (related, group, joins) => this.planTogether(related, group, ctx, joins))
+  }
+
+  /**
+   * Plan a query as one aggregation, with existence checks for cubes it uses only for filtering.
+   *
+   * @param group - For a separate group: `joinedParents`, steps to cubes that a
+   *   row has to belong to, which the plan joins even when the query doesn't name
+   *   them; `checkedParents`, the same for the cubes in an existence check, which
+   *   then tests them as well; and `primary`, the cube to start from
+   */
+  private planTogether(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    ctx: QueryContext,
+    { joinedParents = [], checkedParents = [], primary }: GroupJoins = {}
+  ): LogicalPlanWithAnalysis {
+    const parents = [...joinedParents, ...checkedParents]
+    const split = splitExistenceFilters(cubes, query, ctx, primary)
     if (!split) {
-      return this.planRowLevel(cubes, query, ctx)
+      return this.planRowLevel(cubes, query, ctx, parents, primary)
     }
+    for (const { to } of joinedParents) split.usedCubes.add(to)
     // A measured cube's own route to a filter-only cube applies only where that cube becomes an
     // existence check; otherwise the plan uses the routes it would use without that preference.
     const measured = Array.from(measuredCubes(query))
     const routeTargets = new Set(Array.from(split.filtersByCube.keys()).filter(target => measured.some(name =>
       Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
     )))
-    return (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets) : null) ??
-      this.planWithExistenceJoins(cubes, query, ctx, split, new Set()) ??
-      this.planRowLevel(cubes, query, ctx)
+    return (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets, parents, primary) : null) ??
+      this.planWithExistenceJoins(cubes, query, ctx, split, new Set(), parents, primary) ??
+      this.planRowLevel(cubes, query, ctx, parents, primary)
+  }
+
+  private selectPrimaryCube(cubeNames: string[], query: SemanticQuery, cubes: Map<string, Cube>, primary?: string): PrimaryCubeAnalysis {
+    const selection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
+    return primary ? { ...selection, selectedCube: primary } : selection
   }
 
   /**
@@ -128,20 +159,25 @@ export class LogicalPlanBuilder {
    * @param cubes - Every registered cube
    * @param query - Query to plan
    * @param ctx - Query context
+   * @param parents - Steps to cubes that a row has to belong to, which the plan joins even when the query doesn't name them
+   * @param primary - Cube to start from instead of the one that the planner would choose
    * @returns The plan and its decision trace
    * @throws Error when the query names no cube or the primary cube is missing
    */
   private planRowLevel(
     cubes: Map<string, Cube>,
     query: SemanticQuery,
-    ctx: QueryContext
+    ctx: QueryContext,
+    parents: Step[],
+    primary?: string
   ): LogicalPlanWithAnalysis {
-    const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(query))
-    if (cubeNames.length === 0) {
+    const usedCubes = Array.from(this.queryPlanner.analyzeCubeUsage(query))
+    if (usedCubes.length === 0) {
       throw new Error(t('server.errors.noCubesInQuery'))
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
+    const cubeNames = Array.from(new Set([...usedCubes, ...parents.map(({ to }) => to)]))
+    const primaryCubeSelection = this.selectPrimaryCube(usedCubes, query, cubes, primary)
     const primaryCubeName = primaryCubeSelection.selectedCube
     const primaryCube = cubes.get(primaryCubeName)
     if (!primaryCube) {
@@ -155,10 +191,10 @@ export class LogicalPlanBuilder {
 
     const joinCubes =
       cubeNames.length > 1
-        ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, query)
+        ? requiring(this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, query), parents)
         : []
 
-    return this.assemblePlan(cubes, query, ctx, { cubeNames, primaryCubeSelection, primaryCube, joinPaths, joinCubes })
+    return this.assemblePlan(cubes, query, ctx, { cubeNames, primaryCubeSelection, primaryCube, joinPaths, joinCubes, parents })
   }
 
   /**
@@ -172,6 +208,8 @@ export class LogicalPlanBuilder {
    * @param ctx - Query context
    * @param split - Filters on filter-only cubes taken out of the query
    * @param existenceCubes - Filter-only cubes a measured cube may reach by its own preferred route
+   * @param parents - Steps to cubes that a row has to belong to, which the plan joins even when the query doesn't name them
+   * @param primary - Cube to start from instead of the one that the planner would choose
    * @returns The plan and its decision trace, or null when the query names no used cube, the row-level plan starts from another cube, a filter-only cube is unreachable, needs a row-level join or would lose a restriction of a row-level pre-aggregation, or the plan reads a pre-aggregated, keys-deduplicated or multi-fact source
    */
   private planWithExistenceJoins(
@@ -179,22 +217,25 @@ export class LogicalPlanBuilder {
     requestedQuery: SemanticQuery,
     ctx: QueryContext,
     split: ExistenceSplit,
-    existenceCubes: Set<string>
+    existenceCubes: Set<string>,
+    parents: Step[],
+    primary?: string
   ): LogicalPlanWithAnalysis | null {
     const usedCubes = Array.from(this.queryPlanner.analyzeCubeUsage(split.query))
     if (usedCubes.length === 0) {
       return null
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(usedCubes, split.query, cubes)
+    const primaryCubeSelection = this.selectPrimaryCube(usedCubes, split.query, cubes, primary)
     const primaryCubeName = primaryCubeSelection.selectedCube
     const primaryCube = cubes.get(primaryCubeName)
     if (!primaryCube) {
       return null
     }
 
-    const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(requestedQuery))
-    const rowLevelPrimary = this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes)
+    const requestedCubes = Array.from(this.queryPlanner.analyzeCubeUsage(requestedQuery))
+    const cubeNames = Array.from(new Set([...requestedCubes, ...parents.map(({ to }) => to)]))
+    const rowLevelPrimary = this.selectPrimaryCube(requestedCubes, requestedQuery, cubes, primary)
     if (rowLevelPrimary.selectedCube !== primaryCubeName) {
       return null
     }
@@ -206,10 +247,11 @@ export class LogicalPlanBuilder {
       return null
     }
 
-    const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery, existenceCubes)
-    const legacyJoins = existenceCubes.size > 0
-      ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
-      : plannedJoins
+    const planJoins = (routeCubes?: Set<string>) => requiring(
+      this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery, routeCubes), parents
+    )
+    const plannedJoins = planJoins(existenceCubes)
+    const legacyJoins = existenceCubes.size > 0 ? planJoins() : plannedJoins
     // A measured cube's own route to a filter-only cube applies only when every cube whose route
     // changes is such a target. Every other cube, including cubes that measures read, keeps its
     // route, so nothing row-level hangs below a moved target and it becomes an existence check.
@@ -226,7 +268,7 @@ export class LogicalPlanBuilder {
       }
     }
     const preAggregate = (joins: PlannedJoin[]) => this.queryPlanner.buildPreAggregationCTEs(
-      cubes, primaryCube, joins, requestedQuery, ctx
+      cubes, primaryCube, joins, requestedQuery, ctx, parents
     ) ?? []
     const multiplying = plannedJoins.some(multipliesRows)
     const rowLevelPreAggregations = multiplying ? preAggregate(plannedJoins) : []
@@ -234,7 +276,7 @@ export class LogicalPlanBuilder {
     if (!detached) {
       if (existenceCubes.size > 0) return null
       return this.assemblePlan(cubes, requestedQuery, ctx, {
-        cubeNames, primaryCubeSelection: rowLevelPrimary, primaryCube, joinPaths, joinCubes: plannedJoins
+        cubeNames, primaryCubeSelection: rowLevelPrimary, primaryCube, joinPaths, joinCubes: plannedJoins, parents
       })
     }
     const detachedJoins = listExistenceJoins(detached.existenceJoins)
@@ -252,7 +294,8 @@ export class LogicalPlanBuilder {
       primaryCube,
       joinPaths,
       joinCubes: detached.joins,
-      existenceJoins
+      existenceJoins,
+      parents
     })
     const { cteCount, measureStrategy } = planned.analysis.querySummary
     return cteCount === 0 && (measureStrategy === 'simple' || measureStrategy === 'ctePreAggregateFallback') ? planned : null
@@ -269,12 +312,13 @@ export class LogicalPlanBuilder {
       joinPaths: JoinPathAnalysis[]
       joinCubes: JoinRef[]
       existenceJoins?: ExistenceJoin[]
+      parents: Step[]
     }
   ): LogicalPlanWithAnalysis {
-    const { cubeNames, primaryCubeSelection, primaryCube, joinPaths, joinCubes, existenceJoins } = phases
+    const { cubeNames, primaryCubeSelection, primaryCube, joinPaths, joinCubes, existenceJoins, parents } = phases
     const preAggregationCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']> =
       cubeNames.length > 1
-        ? (this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, joinCubes, query, ctx) ?? [])
+        ? (this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, joinCubes, query, ctx, parents) ?? [])
         : []
 
     const warnings = this.queryPlanner.buildWarnings(query, preAggregationCTEs)
@@ -480,6 +524,7 @@ export class LogicalPlanBuilder {
         alias: cteInfo.alias,
         cteAlias: cteInfo.cteAlias,
         joinKeys: cteInfo.joinKeys,
+        joinedFrom: cteInfo.joinedFrom,
         measures: cteInfo.measures,
         propagatingFilters: cteInfo.propagatingFilters,
         downstreamJoinKeys: cteInfo.downstreamJoinKeys,
