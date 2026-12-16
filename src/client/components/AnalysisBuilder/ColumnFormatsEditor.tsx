@@ -44,6 +44,8 @@ interface ColumnFormatsEditorProps {
   progressBands?: boolean
   /** Lists a Plain kind after Text — see `DisplayOptionConfig.plainKind`. */
   plainKind?: boolean
+  /** The help under a link column's URL template — see `DisplayOptionConfig.linkTemplateHelp`. */
+  linkTemplateHelp?: string
   onChange: (value: Record<string, ColumnFormatConfig> | undefined) => void
   t: (key: string, params?: Record<string, string | number>) => string
 }
@@ -56,6 +58,7 @@ export default function ColumnFormatsEditor({
   colorPalette,
   progressBands = false,
   plainKind = false,
+  linkTemplateHelp,
   onChange,
   t
 }: ColumnFormatsEditorProps) {
@@ -103,6 +106,7 @@ export default function ColumnFormatsEditor({
           isOpen={expanded === column}
           colorPalette={colorPalette}
           showProgressBands={progressBands}
+          linkTemplateHelp={linkTemplateHelp}
           onToggle={() => setExpanded(expanded === column ? null : column)}
           onChange={(format) => commit(column, format)}
           t={t}
@@ -120,6 +124,7 @@ interface ColumnFormatRowProps {
   isOpen: boolean
   colorPalette?: ColorPalette
   showProgressBands: boolean
+  linkTemplateHelp?: string
   onToggle: () => void
   onChange: (format: ColumnFormatConfig) => void
   t: (key: string, params?: Record<string, string | number>) => string
@@ -133,6 +138,7 @@ function ColumnFormatRow({
   isOpen,
   colorPalette,
   showProgressBands,
+  linkTemplateHelp,
   onToggle,
   onChange,
   t
@@ -158,6 +164,7 @@ function ColumnFormatRow({
             format={format}
             colorPalette={colorPalette}
             showProgressBands={showProgressBands}
+            linkTemplateHelp={linkTemplateHelp}
             onChange={onChange}
             t={t}
           />
@@ -185,12 +192,14 @@ function KindControls({
   format,
   colorPalette,
   showProgressBands,
+  linkTemplateHelp = 'chart.recordsTable.columnFormats.linkTemplateHelp',
   onChange,
   t
 }: {
   format: ColumnFormatConfig
   colorPalette?: ColorPalette
   showProgressBands: boolean
+  linkTemplateHelp?: string
   onChange: (format: ColumnFormatConfig) => void
   t: (key: string, params?: Record<string, string | number>) => string
 }) {
@@ -242,7 +251,7 @@ function KindControls({
           className="dc:w-full dc:px-2 dc:py-1 dc:text-sm dc:border border-dc-border dc:rounded-sm bg-dc-surface text-dc-text"
         />
         <span className="dc:block dc:text-xs text-dc-text-muted">
-          {t('chart.recordsTable.columnFormats.linkTemplateHelp')}
+          {t(linkTemplateHelp)}
         </span>
       </label>
     )
