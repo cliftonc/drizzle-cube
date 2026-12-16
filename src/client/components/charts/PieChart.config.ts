@@ -1,5 +1,5 @@
 import type { ChartTypeConfig } from '../../charts/chartConfigs.js'
-import { valueFormatDisplayOption } from '../../charts/chartConfigHelpers.js'
+import { valueFormatDisplayOption, sortSeriesDisplayOption } from '../../charts/chartConfigHelpers.js'
 
 /**
  * Configuration for the pie chart type.
@@ -47,6 +47,7 @@ export const pieChartConfig: ChartTypeConfig = {
         { value: '80%', label: 'chart.configText.80_percent' },
       ]
     },
+    sortSeriesDisplayOption,
     valueFormatDisplayOption()
   ]
 }

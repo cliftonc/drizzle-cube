@@ -10,6 +10,7 @@ import { transformChartDataWithSeries, formatTimeValue, getFieldGranularity, for
 import { getDimensionCategories, getCategory, isHexColor, type CategoryEntries } from '../../utils/dimensionCategories.js'
 import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps, CubeQuery } from '../../types.js'
 
 interface PieSlice {
@@ -24,7 +25,9 @@ interface PieSlice {
  * Build pie slices from query data, supporting both series-based (dimension
  * slices) and standard measure-based pies. Returns the slices that survive
  * value filtering plus the pre-filter count (so the caller can explain how
- * many points were dropped). Pure — extracted to keep `PieChart` simple.
+ * many points were dropped). With `sortSeries` the slices are ordered largest
+ * first (ties keep their order), so the largest gets the first palette colour.
+ * Pure — extracted to keep `PieChart` simple.
  */
 function buildPieData(
   data: any[],
@@ -37,7 +40,8 @@ function buildPieData(
     categories?: CategoryEntries
     paletteColors: readonly string[]
     unknownLabel: string
-  }
+  },
+  sortSeries = false
 ): { pieData: PieSlice[]; originalLength: number } {
   let pieData: PieSlice[]
 
@@ -109,6 +113,7 @@ function buildPieData(
     item.value !== 0 &&
     item.value > 0
   )
+  if (sortSeries) pieData.sort((a, b) => b.value - a.value)
 
   return { pieData, originalLength }
 }
@@ -150,6 +155,7 @@ const PieChart = React.memo(function PieChart({
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
   const metadata = useContext(CubeMetaContext)
+  const sortSeries = useSortSeries(displayConfig)
 
   // Resolve + validate axis fields (hooks-first to satisfy React rules)
   const { xAxisField, yAxisFields, seriesFields, errorCode } = useMemo(
@@ -192,7 +198,8 @@ const PieChart = React.memo(function PieChart({
         categories: getDimensionCategories(metadata?.meta, xField, metadata?.dimensionAnnotations),
         paletteColors,
         unknownLabel: t('chart.runtime.unknownValue')
-      }
+      },
+      sortSeries
     )
 
     if (pieData.length === 0) {
@@ -255,7 +262,8 @@ const PieChart = React.memo(function PieChart({
             />
           )}
           {safeDisplayConfig.showLegend && (
-            <Legend 
+            <Legend
+              {...(sortSeries ? { itemSorter: null } : {})}
               wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }}
               iconType="circle"
               iconSize={8}

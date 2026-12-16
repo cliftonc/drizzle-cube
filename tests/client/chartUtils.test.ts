@@ -13,7 +13,8 @@ import {
   formatTimeValue,
   getFieldGranularity,
   transformChartData,
-  transformChartDataWithSeries
+  transformChartDataWithSeries,
+  sortSeriesKeysBySize
 } from '../../src/client/utils/chartUtils'
 import type { FieldLabelMap } from '../../src/client/types'
 
@@ -332,6 +333,84 @@ describe('chartUtils', () => {
       )
 
       expect(result.seriesKeys).toEqual(['Total Sales'])
+    })
+  })
+
+  describe('sortSeriesKeysBySize', () => {
+    it('orders series by the sum of absolute values, largest first', () => {
+      const rows = [
+        { name: 'Jan', A: 1, B: -10, C: 4 },
+        { name: 'Feb', A: 2, B: 3, C: 4 }
+      ]
+      expect(sortSeriesKeysBySize(rows, ['A', 'B', 'C'])).toEqual(['B', 'C', 'A'])
+    })
+
+    it('keeps the given order for series with the same total', () => {
+      const rows = [{ name: 'Jan', A: 5, B: 9, C: 5, D: 5 }]
+      expect(sortSeriesKeysBySize(rows, ['A', 'B', 'C', 'D'])).toEqual(['B', 'A', 'C', 'D'])
+    })
+
+    it('ignores nulls, missing cells and non-numeric values', () => {
+      const rows = [
+        { name: 'Jan', A: null, B: 2 },
+        { name: 'Feb', A: 3, C: 'n/a' },
+        { name: 'Mar', A: '4', B: null, C: 1 }
+      ]
+      expect(sortSeriesKeysBySize(rows, ['C', 'B', 'A'])).toEqual(['A', 'B', 'C'])
+    })
+
+    it('does not change the input array', () => {
+      const keys = ['A', 'B']
+      sortSeriesKeysBySize([{ name: 'Jan', A: 1, B: 2 }], keys)
+      expect(keys).toEqual(['A', 'B'])
+    })
+  })
+
+  describe('transformChartDataWithSeries with sortSeries', () => {
+    const query = { measures: ['count'], dimensions: ['category'], timeDimensions: [{ dimension: 'date', granularity: 'month' }] }
+    // Small leads in January; Big leads in total. First-appearance order is Small, Big, Mid.
+    const rows = [
+      { date: '2024-01-15T00:00:00.000', category: 'Small', count: 5 },
+      { date: '2024-01-15T00:00:00.000', category: 'Big', count: 4 },
+      { date: '2024-01-15T00:00:00.000', category: 'Mid', count: 3 },
+      { date: '2024-02-15T00:00:00.000', category: 'Small', count: 1 },
+      { date: '2024-02-15T00:00:00.000', category: 'Big', count: 30 },
+      { date: '2024-02-15T00:00:00.000', category: 'Mid', count: 7 }
+    ]
+
+    it('keeps first-appearance order when sortSeries is off', () => {
+      const result = transformChartDataWithSeries(rows, 'date', ['count'], query, ['category'])
+      expect(result.seriesKeys).toEqual(['Small', 'Big', 'Mid'])
+    })
+
+    it('ranks a time series by its total over the range, not by the first period', () => {
+      const result = transformChartDataWithSeries(rows, 'date', ['count'], query, ['category'], undefined, { sortSeries: true })
+      expect(result.seriesKeys).toEqual(['Big', 'Mid', 'Small'])
+    })
+
+    it('does not change the chart rows', () => {
+      const off = transformChartDataWithSeries(rows, 'date', ['count'], query, ['category'])
+      const on = transformChartDataWithSeries(rows, 'date', ['count'], query, ['category'], undefined, { sortSeries: true })
+      expect(on.data).toEqual(off.data)
+    })
+
+    it('ranks negative values by their size', () => {
+      const losses = [
+        { category: 'Gain', count: 10 },
+        { category: 'Loss', count: -50 }
+      ]
+      const result = transformChartDataWithSeries(
+        losses, 'category', ['count'], { measures: ['count'], dimensions: ['category'] }, ['category'], undefined, { sortSeries: true }
+      )
+      expect(result.seriesKeys).toEqual(['Loss', 'Gain'])
+    })
+
+    it('keeps the configured order of measures-only series', () => {
+      const data = [{ category: 'A', small: 1, big: 100 }]
+      const result = transformChartDataWithSeries(
+        data, 'category', ['small', 'big'], { measures: ['small', 'big'], dimensions: ['category'] }, undefined, undefined, { sortSeries: true }
+      )
+      expect(result.seriesKeys).toEqual(['small', 'big'])
     })
   })
 })

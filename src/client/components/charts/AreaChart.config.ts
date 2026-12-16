@@ -8,7 +8,8 @@ import {
   rightYAxisFormatDisplayOption,
   showSummaryDisplayOption,
   showPointsDisplayOption,
-  xAxisLabelsDisplayOption
+  xAxisLabelsDisplayOption,
+  sortSeriesDisplayOption
 } from '../../charts/chartConfigHelpers.js'
 
 /**
@@ -53,6 +54,7 @@ export const areaChartConfig: ChartTypeConfig = {
     showSummaryDisplayOption,
     showPointsDisplayOption(false),
     stackTypeDisplayOption('chart.configText.how_to_stack_multiple_area_series'),
+    sortSeriesDisplayOption,
     connectNullsDisplayOption,
     fillMissingDatesDisplayOption,
     targetDisplayOption,
