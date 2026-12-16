@@ -214,9 +214,21 @@ describe('ColumnFormatsOption — fixed progress band colours', () => {
 
   const bandsOf = (spy: ReturnType<typeof vi.fn>) => committed(spy)['Employees.completion'].progressBands
 
-  it('shows no fixed colours when the option lists none', () => {
+  it('shows only the palette swatches when the option lists no fixed colours', () => {
     renderBands([{ value: 0, colorIndex: 0 }], { ...option, progressBands: true })
-    expect(screen.queryByLabelText('Colour Red')).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Colour / }).map(button => button.getAttribute('aria-label')))
+      .toEqual(['Colour 1', 'Colour 2', 'Colour 3'])
+  })
+
+  it('keeps the palette swatch of a band selected when the option lists no fixed colours', () => {
+    renderBands([{ value: 0, colorIndex: 2, color: 'red' }], { ...option, progressBands: true })
+    expect(screen.getByLabelText('Colour 3')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keeps the palette swatch of a band selected when its colour is not one the option lists', () => {
+    renderBands([{ value: 0, colorIndex: 2, color: 'purple' }])
+    expect(screen.getByLabelText('Colour 3')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Colour Red')).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('saves a fixed colour without the palette index', () => {
@@ -240,7 +252,15 @@ describe('ColumnFormatsOption — fixed progress band colours', () => {
 
     expect(screen.getByLabelText('Colour Green')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByLabelText('Colour Red')).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByLabelText('Colour 2')).not.toHaveClass('dc:ring-2')
+    expect(screen.getByLabelText('Colour 2')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('keeps the fixed colour of a band when its value is typed', () => {
+    const { onDisplayConfigChange } = renderBands([{ value: 0, color: 'red' }])
+
+    fireEvent.change(screen.getByLabelText('From value'), { target: { value: '40' } })
+
+    expect(bandsOf(onDisplayConfigChange)).toEqual([{ value: 40, color: 'red' }])
   })
 })
 

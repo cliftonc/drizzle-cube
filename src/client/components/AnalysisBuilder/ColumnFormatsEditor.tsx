@@ -540,18 +540,18 @@ function ProgressBandRows({
               &times;
             </button>
           </div>
-          {/* A band holds a palette index or a fixed colour, never both: each pick replaces the other. */}
+          {/* Each pick replaces the other field. A fixed colour this option offers wins over the index. */}
           <PaletteSwatches
             palette={palette}
-            selected={typeof band.color === 'string' ? undefined : band.colorIndex}
+            selected={bandColors.some(choice => choice.color === band.color) ? undefined : band.colorIndex}
             label={t('chart.recordsTable.columnFormats.progressBandColour')}
             onSelect={(colorIndex) => update(bands.map((row, i) => (i === index ? { value: row.value, colorIndex } : row)))}
           />
           {bandColors.length > 0 && (
             <div className="dc:flex dc:flex-wrap dc:gap-1">
-              {bandColors.map(choice => (
+              {bandColors.map((choice, choiceIndex) => (
                 <button
-                  key={choice.color}
+                  key={choiceIndex}
                   type="button"
                   onClick={() => update(bands.map((row, i) => (i === index ? { value: row.value, color: choice.color } : row)))}
                   title={t(choice.label)}
@@ -602,6 +602,7 @@ function PaletteSwatches({
           onClick={() => onSelect(colorIndex)}
           title={color}
           aria-label={`${label} ${colorIndex + 1}`}
+          aria-pressed={selected === colorIndex}
           className={`dc:w-6 dc:h-6 dc:rounded-sm dc:border-2 dc:cursor-pointer dc:transition-transform dc:hover:scale-110 ${
             selected === colorIndex ? 'dc:ring-2 dc:ring-offset-1 dc:scale-110' : ''
           }`}

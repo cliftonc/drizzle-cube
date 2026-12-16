@@ -87,7 +87,8 @@ export interface DisplayOptionConfig {
    * swatches. A choice saves `{ value, color }` without `colorIndex`, and a
    * palette swatch saves `{ value, colorIndex }` without `color`. `label` is a
    * translation key, like the option `label`. `swatch` is the CSS colour of the
-   * button. Set it only when the chart's renderer reads a band `color`.
+   * button. Give each choice its own `color`. Set it only when the chart's
+   * renderer reads a band `color`.
    */
   progressBandColors?: Array<{ color: string; label: string; swatch: string }>
 
