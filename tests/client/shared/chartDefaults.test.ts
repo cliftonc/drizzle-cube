@@ -5,10 +5,13 @@ import {
   getSmartChartDefaults,
   getChartAvailability,
   getAllChartAvailability,
+  resolveChartSwitch,
+  type CardChart,
+  type ChartSwitchContext,
 } from '../../../src/client/shared/chartDefaults'
 import { chartPluginRegistry } from '../../../src/client/charts/chartPlugin'
 import type { ChartConfigBuildContext, ChartTypeConfig } from '../../../src/client/charts/chartConfigs'
-import type { ChartAxisConfig } from '../../../src/client/types'
+import type { ChartAxisConfig, ChartDisplayConfig } from '../../../src/client/types'
 import type { MetricItem, BreakdownItem } from '../../../src/client/components/AnalysisBuilder/types'
 
 const count: MetricItem = { id: 'm1', field: 'Employees.count', label: 'A' }
@@ -232,5 +235,153 @@ describe('chart availability with the current chart', () => {
     })
 
     expect(availability.pivotChart).toEqual(refused)
+  })
+})
+
+describe('availability context of the card', () => {
+  const linkTableConfig: ChartAxisConfig = { xAxis: ['Employees.departmentName', 'Employees.count'] }
+  const withRowLink: ChartDisplayConfig = { rowLink: { urlTemplate: '/employees/{{Employees.departmentName}}' } }
+
+  afterEach(() => {
+    for (const type of chartPluginRegistry.getCustomTypes()) {
+      chartPluginRegistry.unregister(type)
+    }
+  })
+
+  function registerLinkTable() {
+    chartPluginRegistry.register({
+      type: 'linkTable',
+      label: 'Link table',
+      config: {
+        dropZones: [],
+        isAvailable: ({ displayConfig }) =>
+          displayConfig?.rowLink ? { available: true } : { available: false, reason: 'Set a row link' },
+      },
+      component: () => null,
+    })
+  }
+
+  it('keeps a chart whose isAvailable accepts the display config of the card', () => {
+    registerLinkTable()
+
+    expect(
+      shouldAutoSwitchChartType([count], [department], 'linkTable', false, [], {
+        chartType: 'linkTable',
+        chartConfig: linkTableConfig,
+        displayConfig: withRowLink,
+        metadataPending: false,
+      })
+    ).toBeNull()
+  })
+
+  it('keeps the chart type in the smart defaults when isAvailable accepts the display config of the card', () => {
+    registerLinkTable()
+
+    expect(
+      getSmartChartDefaults([count], [department], 'linkTable', [], undefined, {
+        chartType: 'linkTable',
+        chartConfig: linkTableConfig,
+        displayConfig: withRowLink,
+        metadataPending: false,
+      }).chartType
+    ).toBe('linkTable')
+  })
+})
+
+describe('resolveChartSwitch', () => {
+  const barChart: CardChart = {
+    chartType: 'bar',
+    chartConfig: { xAxis: ['Employees.departmentName'], yAxis: ['Employees.count'] },
+    displayConfig: { showLegend: true },
+  }
+  const tableConfig: ChartAxisConfig = { xAxis: ['Employees.departmentName', 'Employees.count'] }
+  const context: ChartSwitchContext = {
+    metrics: [count],
+    breakdowns: [department],
+    query: { measures: ['Employees.count'], dimensions: ['Employees.departmentName'] },
+    metadata: null,
+    metadataPending: false,
+  }
+
+  function registerChart(type: string, config: Partial<ChartTypeConfig>) {
+    chartPluginRegistry.register({
+      type,
+      label: type,
+      config: { dropZones: [], buildChartConfig: () => tableConfig, ...config },
+      component: () => null,
+    })
+  }
+
+  afterEach(() => {
+    for (const type of chartPluginRegistry.getCustomTypes()) {
+      chartPluginRegistry.unregister(type)
+    }
+  })
+
+  it('builds the axes of the chart type the switch goes to when that chart is not available', () => {
+    registerChart('linkTable', { isAvailable: () => ({ available: false, reason: 'Set a row link' }) })
+
+    expect(resolveChartSwitch(barChart, 'linkTable', context)).toEqual({
+      chartType: 'linkTable',
+      chartConfig: tableConfig,
+      displayConfig: { showLegend: true },
+    })
+  })
+
+  it('passes the display config from onChartTypeDeselected to onChartTypeSelected', () => {
+    const onChartTypeSelected = vi.fn(
+      ({ displayConfig }: { displayConfig: ChartDisplayConfig }): ChartDisplayConfig => ({ ...displayConfig, hideHeader: true })
+    )
+    registerChart('legacyTable', { onChartTypeDeselected: (displayConfig) => ({ ...displayConfig, showGrid: false }) })
+    registerChart('customTable', { onChartTypeSelected })
+    const legacyChart: CardChart = { chartType: 'legacyTable', chartConfig: tableConfig, displayConfig: {} }
+
+    expect(resolveChartSwitch(legacyChart, 'customTable', context)).toEqual({
+      chartType: 'customTable',
+      chartConfig: tableConfig,
+      displayConfig: { showGrid: false, hideHeader: true },
+    })
+    expect(onChartTypeSelected).toHaveBeenCalledExactlyOnceWith({
+      previousChartType: 'legacyTable',
+      chartConfig: tableConfig,
+      displayConfig: { showGrid: false },
+      query: context.query,
+      metadata: null,
+      metadataPending: false,
+    })
+  })
+
+  it('returns null when onChartTypeSelected cancels the switch', () => {
+    registerChart('customTable', { onChartTypeSelected: () => undefined })
+
+    expect(resolveChartSwitch(barChart, 'customTable', { ...context, metadataPending: true })).toBeNull()
+  })
+
+  it('uses the axes of the caller and passes them to onChartTypeSelected', () => {
+    const aiConfig: ChartAxisConfig = { xAxis: ['Employees.count'] }
+    const onChartTypeSelected = vi.fn(({ displayConfig }: { displayConfig: ChartDisplayConfig }) => displayConfig)
+    registerChart('customTable', { onChartTypeSelected })
+
+    expect(resolveChartSwitch(barChart, 'customTable', { ...context, chartConfig: aiConfig })).toEqual({
+      chartType: 'customTable',
+      chartConfig: aiConfig,
+      displayConfig: { showLegend: true },
+    })
+    expect(onChartTypeSelected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chartConfig: aiConfig }))
+  })
+
+  it('does not run the hooks when the chart type does not change', () => {
+    const onChartTypeSelected = vi.fn(() => undefined)
+    const onChartTypeDeselected = vi.fn((displayConfig: ChartDisplayConfig) => displayConfig)
+    registerChart('customTable', { onChartTypeSelected, onChartTypeDeselected })
+    const customChart: CardChart = { chartType: 'customTable', chartConfig: {}, displayConfig: { hideHeader: true } }
+
+    expect(resolveChartSwitch(customChart, 'customTable', context)).toEqual({
+      chartType: 'customTable',
+      chartConfig: tableConfig,
+      displayConfig: { hideHeader: true },
+    })
+    expect(onChartTypeSelected).not.toHaveBeenCalled()
+    expect(onChartTypeDeselected).not.toHaveBeenCalled()
   })
 })

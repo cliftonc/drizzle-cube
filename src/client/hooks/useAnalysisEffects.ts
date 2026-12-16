@@ -15,11 +15,13 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useCubeApi } from '../providers/CubeApiProvider.js'
+import { useCubeMeta } from '../providers/CubeProvider.js'
 import { parseShareUrl, clearShareHash, compressWithFallback } from '../utils/shareUtils.js'
 import { sendGeminiMessage, extractTextFromResponse } from '../components/AIAssistant/utils.js'
 import { generateId, generateMetricLabel } from '../components/AnalysisBuilder/utils/index.js'
 import { shouldAutoSwitchChartType, getSmartChartDefaults } from '../shared/chartDefaults.js'
 import { addFieldsToDropZone } from '../shared/chartConfigBuilders.js'
+import { chartPluginRegistry } from '../charts/chartPlugin.js'
 import type { CubeQuery, ChartType, ChartAxisConfig, ChartDisplayConfig } from '../types.js'
 import type { AIState } from '../components/AnalysisBuilder/types.js'
 import type { ServerFunnelQuery } from '../types/funnel.js'
@@ -104,7 +106,8 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
   // =========================================================================
   // Chart-type auto-switch (the sole consumer of hasDebounced)
   // =========================================================================
-  const { combinedMetrics, combinedBreakdowns, chartType, chartConfig, userManuallySelectedChart } = state
+  const { combinedMetrics, combinedBreakdowns, chartType, chartConfig, displayConfig, userManuallySelectedChart } = state
+  const { metaLoading: metadataPending } = useCubeMeta()
   const { hasDebounced } = query
   const { setChartType, setChartConfig } = actions
   const prevMetricsBreakdownsRef = useRef<string>('')
@@ -127,6 +130,10 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
     })
 
     if (currentKey === prevMetricsBreakdownsRef.current) return
+    // A plugin chart can need the metadata to accept the card, so it decides
+    // once the metadata loads. The effect runs again then, as the key is not
+    // stored yet.
+    if (metadataPending && chartPluginRegistry.isCustom(chartType)) return
     prevMetricsBreakdownsRef.current = currentKey
     const fields = [
       ...combinedBreakdowns.map((b) => b.field),
@@ -135,12 +142,16 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
     const previousFields = prevFieldsRef.current
     prevFieldsRef.current = fields
 
+    // Each availability check gets the card's chart, as in the chart picker,
+    // so a saved card that its own chart accepts stays on that chart.
+    const currentChart = { chartType, chartConfig, displayConfig, metadataPending }
     const newChartType = shouldAutoSwitchChartType(
       combinedMetrics,
       combinedBreakdowns,
       chartType,
       userManuallySelectedChart,
-      hiddenChartTypes
+      hiddenChartTypes,
+      currentChart
     )
 
     if (newChartType) {
@@ -148,11 +159,11 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
         combinedMetrics,
         combinedBreakdowns,
         newChartType,
-        hiddenChartTypes
+        hiddenChartTypes,
+        undefined,
+        currentChart
       )
-      setChartType(newChartType)
-      setChartConfig(newConfig)
-      actions.setUserManuallySelectedChart(false)
+      if (setChartType(newChartType, newConfig)) actions.setUserManuallySelectedChart(false)
     } else if (combinedMetrics.length > 0 || combinedBreakdowns.length > 0) {
       if (chartType === 'table' || chartType === 'recordsTable') {
         // Table columns should reflect all selected fields — append any
@@ -184,7 +195,9 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
             combinedMetrics,
             combinedBreakdowns,
             chartType,
-            hiddenChartTypes
+            hiddenChartTypes,
+            undefined,
+            currentChart
           )
           setChartConfig(smartDefaults)
         } else if (previousFields && !chartReplaced) {
@@ -201,6 +214,8 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
     userManuallySelectedChart,
     hiddenChartTypes,
     chartConfig,
+    displayConfig,
+    metadataPending,
     setChartType,
     setChartConfig,
     actions,
@@ -331,11 +346,7 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
 
         // Apply funnel chart type (setUserManuallySelectedChart is intentionally
         // a no-op here — the store owns the manual flag via setChartTypeManual)
-        actions.setChartType('funnel')
-
-        if (aiChartConfig) {
-          actions.setChartConfig(aiChartConfig)
-        }
+        actions.setChartType('funnel', aiChartConfig)
 
         actions.setActiveView('chart')
 
@@ -383,12 +394,11 @@ export function useAnalysisEffects(options: UseAnalysisEffectsOptions) {
         actions.setAnalysisType('query')
       }
 
-      // Apply chart type if provided by AI (manual flag owned by store)
+      // Apply chart type if provided by AI (manual flag owned by store). The
+      // AI axes go with the switch, so a cancelled switch keeps both.
       if (aiChartType) {
-        actions.setChartType(aiChartType)
-      }
-
-      if (aiChartConfig) {
+        actions.setChartType(aiChartType, aiChartConfig)
+      } else if (aiChartConfig) {
         actions.setChartConfig(aiChartConfig)
       }
 
