@@ -15,6 +15,7 @@ import type { SimpleFilter, FilterOperator } from '../../types.js'
 import type { MetaResponse, DateRangeType } from '../../shared/types.js'
 import { DATE_RANGE_OPTIONS } from '../../shared/types.js'
 import { FILTER_OPERATORS, getAvailableOperators } from '../../shared/filters/index.js'
+import { COMBO_OPERATORS } from '../../shared/filters/operators.js'
 import {
   convertDateRangeTypeToValue,
   requiresNumberInput
@@ -29,6 +30,7 @@ import type {
   SimpleInputHandlers
 } from './FilterValueInput.js'
 import { useFilterValues } from '../../hooks/useFilterValues.js'
+import { getDimensionCategories } from '../../utils/dimensionCategories.js'
 import { useDebounce } from '../../hooks/useDebounce.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
 import { useBackdropClose } from '../../hooks/useBackdropClose.js'
@@ -77,6 +79,7 @@ export default function FilterConfigModal({
 
   // Get field info
   const fieldInfo = findFieldInSchema(filter.member, schema)
+  const categories = getDimensionCategories(schema, filter.member)
   const fieldType = fieldInfo?.field.type || 'string'
   const isTimeField = fieldType === 'time'
   const isMeasureField = fieldInfo?.fieldType === 'measure'
@@ -96,8 +99,7 @@ export default function FilterConfigModal({
 
   // Should use combo box for value selection
   const shouldShowComboBox = useCallback(() => {
-    const comboOperators = ['equals', 'notEquals', 'in', 'notIn']
-    return comboOperators.includes(filter.operator) && isDimensionField && !isTimeField
+    return COMBO_OPERATORS.includes(filter.operator) && isDimensionField && !isTimeField
   }, [filter.operator, isDimensionField, isTimeField])()
 
   // Fetch distinct values for combo box
@@ -106,7 +108,7 @@ export default function FilterConfigModal({
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(filter.member, shouldShowComboBox)
+  } = useFilterValues(filter.member, shouldShowComboBox, categories)
 
   // Calculate modal position relative to anchor element
   useEffect(() => {
@@ -361,6 +363,7 @@ export default function FilterConfigModal({
   const comboGroup: ComboBoxGroup = {
     isOpen: isValueDropdownOpen,
     options: distinctValues,
+    categories,
     loading: valuesLoading,
     error: valuesError,
     searchText,

@@ -18,6 +18,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import ActivityGridChart from '../../../../src/client/components/charts/ActivityGridChart'
+import { buildGridData, getGridMapping } from '../../../../src/client/components/charts/ActivityGridChart.helpers'
 import type { ChartAxisConfig } from '../../../../src/client/types'
 import type { ColorPalette } from '../../../../src/client/utils/colorPalettes'
 
@@ -957,6 +958,43 @@ describe('ActivityGridChart', () => {
       // Container should have overflow-x-auto class
       const scrollContainer = container.querySelector('.dc\\:overflow-x-auto')
       expect(scrollContainer).toBeInTheDocument()
+    })
+  })
+
+  describe('cell date placement', () => {
+    const dayMapping = getGridMapping('day')!
+    const cell = (date: Date, label: string) => ({
+      x: dayMapping.extractX(date),
+      y: dayMapping.extractY(date),
+      value: 10,
+      date,
+      label,
+    })
+    const cellsFor = (dateValue: string) =>
+      buildGridData(
+        [{ 'Activity.date': dateValue, 'Activity.count': 10 }],
+        'Activity.date',
+        'Activity.count',
+        dayMapping,
+        'day'
+      )
+
+    it('should place a date with a UTC offset on the UTC day that its label shows', () => {
+      expect(cellsFor('2024-03-15 00:30:00+02:00')).toEqual([
+        cell(new Date(Date.UTC(2024, 2, 14, 22, 30)), '2024-03-14'),
+      ])
+    })
+
+    it('should place a T-form date with a negative offset on its UTC day', () => {
+      expect(cellsFor('2024-03-14T20:00:00-05:00')).toEqual([
+        cell(new Date(Date.UTC(2024, 2, 15, 1, 0)), '2024-03-15'),
+      ])
+    })
+
+    it('should read a date without seconds or a zone as UTC', () => {
+      expect(cellsFor('2024-03-15T10:00')).toEqual([
+        cell(new Date(Date.UTC(2024, 2, 15, 10, 0)), '2024-03-15T10:00'),
+      ])
     })
   })
 })

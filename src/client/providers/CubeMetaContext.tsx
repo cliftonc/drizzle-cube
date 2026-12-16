@@ -10,6 +10,8 @@ import type { CubeMeta, FieldLabelMap } from '../types.js'
 
 export interface CubeMetaContextValue {
   meta: CubeMeta | null
+  /** Dimension annotations from a query result when the full catalog is unavailable. */
+  dimensionAnnotations?: unknown
   labelMap: FieldLabelMap
   metaLoading: boolean
   metaError: string | null

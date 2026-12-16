@@ -85,7 +85,7 @@ export const RECORDS_TABLE_DISPLAY_CONFIG_SCHEMA = {
         },
         badgeColors: {
           type: 'array',
-          description: 'kind "badge": an ARRAY of { value, colorIndex } entries, not an object keyed by value. colorIndex is a number index into the dashboard palette (0, 1, 2, …), never a colour name like "green" — the palette is themed, so names would not follow it. A value with no entry renders neutral rather than being assigned a guessed colour.',
+          description: 'kind "badge": array of { value, colorIndex } entries. Use the stored value for value and a zero-based dashboard palette index for colorIndex. A usable override takes precedence over the cube category color. The badge uses the cube category color when no usable override is present and renders neutral when neither supplies a color.',
           items: {
             type: 'object',
             required: ['value', 'colorIndex'],

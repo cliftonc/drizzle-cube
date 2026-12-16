@@ -8,6 +8,7 @@
  */
 
 import { parseAggregate } from '../../server/ossie/aggregates.js'
+import { readDimensionCategories } from '../../server/dimension-category-meta.js'
 import { findExtension } from '../../server/ossie/validate.js'
 import {
   findReferences,
@@ -468,6 +469,7 @@ class OssieNormalizer {
       format: extString(ext, 'format'),
       granularities: granularitiesOf(ext),
       fillMissingDates: typeof ext?.fillMissingDates === 'boolean' ? ext.fillMissingDates : undefined,
+      categories: type === 'string' ? readDimensionCategories(ext?.categories) : undefined,
       meta: this.mergeMeta(ext?.meta, ossie)
     }
   }

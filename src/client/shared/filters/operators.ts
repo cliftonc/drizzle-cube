@@ -9,6 +9,8 @@
 
 import type { FilterOperator } from '../../types.js'
 
+export const COMBO_OPERATORS: readonly string[] = ['equals', 'notEquals', 'in', 'notIn']
+
 export interface FilterOperatorMeta {
   label: string
   description: string

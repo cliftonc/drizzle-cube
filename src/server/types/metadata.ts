@@ -4,6 +4,7 @@
  */
 
 import type { MeasureType, MeasureFormat, DimensionFormat, TimeGranularity } from './core.js'
+import type { DimensionMeta } from './dimension-categories.js'
 
 /**
  * Cube relationship metadata for ERD visualization
@@ -74,6 +75,7 @@ export interface DimensionMetadata {
   shortTitle: string
   type: string
   format?: DimensionFormat
+  meta?: DimensionMeta
   description?: string
   /**
    * Alternative names for this dimension

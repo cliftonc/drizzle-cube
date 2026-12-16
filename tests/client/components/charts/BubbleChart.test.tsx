@@ -15,6 +15,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import BubbleChart from '../../../../src/client/components/charts/BubbleChart'
+import { transformBubbleData } from '../../../../src/client/components/charts/BubbleChart.helpers'
 
 // Mock the useCubeFieldLabel hook
 vi.mock('../../../../src/client/hooks/useCubeFieldLabel', () => ({
@@ -707,6 +708,56 @@ describe('BubbleChart', () => {
 
       const svg = container.querySelector('svg')
       expect(svg).toBeInTheDocument()
+    })
+  })
+
+  describe('time value placement', () => {
+    const fields = {
+      xAxisField: 'Orders.createdAt',
+      yAxisField: 'Sales.revenue',
+      seriesField: 'Products.category',
+      sizeFieldName: 'Sales.count',
+    }
+    const timeQuery = { timeDimensions: [{ dimension: 'Orders.createdAt' }] }
+    const row = (createdAt: string, category: string) => ({
+      'Orders.createdAt': createdAt,
+      'Sales.revenue': 100,
+      'Products.category': category,
+      'Sales.count': 5,
+    })
+    const point = (x: number, xLabel: string, category: string) => ({
+      x,
+      xLabel,
+      y: 100,
+      size: 5,
+      color: category,
+      series: category,
+      label: category,
+    })
+
+    it('should place a time with a UTC offset at the UTC time that its label shows', () => {
+      const points = transformBubbleData(
+        [row('2024-03-15 01:00:00+02:00', 'A'), row('2024-03-14T23:30:00Z', 'B')],
+        fields,
+        timeQuery
+      )
+
+      expect(points).toEqual([
+        point(Date.UTC(2024, 2, 14, 23, 0), '2024-03-14 23:00', 'A'),
+        point(Date.UTC(2024, 2, 14, 23, 30), '2024-03-14 23:30', 'B'),
+      ])
+    })
+
+    it('should place a T-form time with a negative offset at its UTC time', () => {
+      const points = transformBubbleData([row('2024-03-14T20:00:00-05:00', 'A')], fields, timeQuery)
+
+      expect(points).toEqual([point(Date.UTC(2024, 2, 15, 1, 0), '2024-03-15 01:00', 'A')])
+    })
+
+    it('should read a time without seconds or a zone as UTC', () => {
+      const points = transformBubbleData([row('2024-03-15T10:00', 'A')], fields, timeQuery)
+
+      expect(points).toEqual([point(Date.UTC(2024, 2, 15, 10, 0), '2024-03-15T10:00', 'A')])
     })
   })
 })

@@ -5,8 +5,7 @@
  * Picks the right input control for the current operator/field type (no-value,
  * date range, between, date, number, dimension combo-box, or plain text). The
  * date-range and combo-box variants are split into their own sub-components to
- * keep each piece flat. Behaviour and markup are identical to the previous
- * inline `renderValueInput`.
+ * keep each piece flat.
  */
 
 import type { ChangeEvent } from 'react'
@@ -16,6 +15,7 @@ import type { DateRangeType } from '../../shared/types.js'
 import { DATE_RANGE_OPTIONS } from '../../shared/types.js'
 import { requiresNumberInput } from '../../shared/utils.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { createCategoryLabeler, type CategoryEntries } from '../../utils/dimensionCategories.js'
 
 const CloseIcon = getIcon('close')
 const ChevronDownIcon = getIcon('chevronDown')
@@ -51,6 +51,7 @@ export interface DashboardFilterValueInputProps {
   // Combo box
   isValueDropdownOpen: boolean
   distinctValues: unknown[]
+  categories?: CategoryEntries
   valuesLoading: boolean
   valuesError: unknown
   searchText: string
@@ -149,7 +150,9 @@ function DateRangeInput(props: DashboardFilterValueInputProps) {
   )
 }
 
-function ComboBoxValuesList(props: DashboardFilterValueInputProps) {
+function ComboBoxValuesList({ formatLabel, ...props }: DashboardFilterValueInputProps & {
+  formatLabel: (value: unknown) => string
+}) {
   const { t } = useTranslation()
   const {
     filter,
@@ -181,7 +184,7 @@ function ComboBoxValuesList(props: DashboardFilterValueInputProps) {
               isSelected ? 'bg-dc-primary/10 text-dc-primary' : 'text-dc-text'
             }`}
           >
-            {String(value)}
+            {formatLabel(value)}
             {isSelected && <span className="dc:float-right">✓</span>}
           </button>
         )
@@ -194,6 +197,7 @@ function ComboBoxInput(props: DashboardFilterValueInputProps) {
   const { t } = useTranslation()
   const {
     filter,
+    categories,
     isValueDropdownOpen,
     valuesLoading,
     searchText,
@@ -203,6 +207,7 @@ function ComboBoxInput(props: DashboardFilterValueInputProps) {
     setIsDateRangeDropdownOpen,
     handleValueRemove
   } = props
+  const formatLabel = createCategoryLabeler(categories, [...props.distinctValues, ...(filter.values ?? [])])
 
   return (
     <div className="dc:space-y-2">
@@ -214,7 +219,7 @@ function ComboBoxInput(props: DashboardFilterValueInputProps) {
               key={index}
               className="dc:inline-flex dc:items-center dc:gap-1 bg-dc-primary/10 text-dc-primary dc:text-sm dc:px-2 dc:py-1 dc:rounded-sm"
             >
-              <span className="dc:max-w-[150px] dc:truncate">{String(value)}</span>
+              <span className="dc:max-w-[150px] dc:truncate" title={formatLabel(value)}>{formatLabel(value)}</span>
               <button
                 onClick={() => handleValueRemove(value)}
                 className="hover:text-dc-danger"
@@ -259,7 +264,7 @@ function ComboBoxInput(props: DashboardFilterValueInputProps) {
             </div>
 
             {/* Values list */}
-            <ComboBoxValuesList {...props} />
+            <ComboBoxValuesList {...props} formatLabel={formatLabel} />
           </div>
         )}
       </div>

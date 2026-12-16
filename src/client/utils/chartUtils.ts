@@ -205,6 +205,35 @@ export interface ChartSeriesResult {
   hasDimensions: boolean
 }
 
+/**
+ * Order series keys largest first, by the sum of the absolute values of each
+ * series over all rows. Null and non-numeric cells count as 0. Series with the
+ * same total keep their given order.
+ */
+export function sortSeriesKeysBySize(rows: Record<string, unknown>[], seriesKeys: string[]): string[] {
+  return sortSeriesGroupsBySize(rows, seriesKeys.map(key => [key])).flat()
+}
+
+/**
+ * Order groups of series keys largest first, with the rule of
+ * `sortSeriesKeysBySize`. The size of a group is the total of all its keys.
+ * The keys in a group keep their order.
+ */
+export function sortSeriesGroupsBySize(rows: Record<string, unknown>[], groups: string[][]): string[][] {
+  const totals = new Map<string[], number>()
+  for (const group of groups) {
+    let total = 0
+    for (const key of group) {
+      for (const row of rows) {
+        const value = parseNumericValue(row[key])
+        if (value !== null) total += Math.abs(value)
+      }
+    }
+    totals.set(group, total)
+  }
+  return [...groups].sort((a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0))
+}
+
 // Advanced data transformation that handles both measures and dimensions on Y-axis
 // NOTE: Preserves null values to allow charts to handle gaps/missing data appropriately
 export function transformChartDataWithSeries(
@@ -213,7 +242,8 @@ export function transformChartDataWithSeries(
   yAxisFields: string[],
   queryObject: any,
   seriesFields?: string[], // New optional parameter for explicit series fields
-  getFieldLabelFn: (fieldName: string) => string = (fieldName) => fieldName // Function to get field labels
+  getFieldLabelFn: (fieldName: string) => string = (fieldName) => fieldName, // Function to get field labels
+  options: { sortSeries?: boolean } = {} // sortSeries: order dimension series largest first (sortSeriesKeysBySize)
 ): ChartSeriesResult {
   if (!data || data.length === 0) {
     return { data: [], seriesKeys: [], hasDimensions: false }
@@ -310,7 +340,7 @@ export function transformChartDataWithSeries(
     
     return {
       data: chartData,
-      seriesKeys: dimensionSeries,
+      seriesKeys: options.sortSeries ? sortSeriesKeysBySize(chartData, dimensionSeries) : dimensionSeries,
       hasDimensions: true
     }
   }

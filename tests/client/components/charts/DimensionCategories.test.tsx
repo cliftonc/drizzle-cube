@@ -1,0 +1,454 @@
+import { cloneElement, type ReactElement } from 'react'
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import DataTable from '../../../../src/client/components/charts/DataTable.js'
+import PieChart from '../../../../src/client/components/charts/PieChart.js'
+import RecordsTable from '../../../../src/client/components/charts/RecordsTable.js'
+import FilterConfigModal from '../../../../src/client/components/AnalysisBuilder/FilterConfigModal.js'
+import AnalysisFilterItem from '../../../../src/client/components/AnalysisBuilder/AnalysisFilterItem.js'
+import PortletFilterConfigModal from '../../../../src/client/components/PortletFilterConfigModal.js'
+import DashboardFilterPanel from '../../../../src/client/components/DashboardFilterPanel.js'
+import FilterChip from '../../../../src/client/components/DashboardFilters/FilterChip.js'
+import { buildDrillQuery } from '../../../../src/client/utils/drillQueryBuilder.js'
+import type { ChartDataPointClickEvent } from '../../../../src/client/types/drill.js'
+import type { SimpleFilter } from '../../../../src/client/types.js'
+import { server } from '../../../client-setup/msw-server.js'
+import { renderWithProviders } from '../../../client-setup/test-utils.js'
+
+// Give Recharts fixed geometry in jsdom.
+vi.mock('../../../../src/client/components/charts/ChartContainer.js', () => ({
+  default: ({ children }: { children: ReactElement<{ width?: number; height?: number }> }) =>
+    <div data-testid="pie">{cloneElement(children, { width: 800, height: 400 })}</div>
+}))
+
+const member = 'PREvents.eventType'
+const measure = 'PREvents.count'
+const rawId = 'changes_requested'
+const label = 'Changes requested'
+const color = '#b45309'
+const paletteColor = '#ef4444'
+const palette = { name: 'sample', label: 'Sample', colors: ['#3b82f6', paletteColor], gradient: [] }
+const equalityFilter = { member, operator: 'equals', values: [rawId] } satisfies SimpleFilter
+const labelSearch = { or: [
+  { member, operator: 'contains', values: [label] },
+  equalityFilter
+] }
+const metadata = {
+  cubes: [{
+    name: 'PREvents',
+    title: 'PR Events',
+    description: 'Pull request lifecycle events',
+    measures: [{ name: measure, title: 'Event Count', shortTitle: 'Count', type: 'count' }],
+    dimensions: [
+      {
+        name: member,
+        title: 'Event Type',
+        shortTitle: 'Event Type',
+        type: 'string',
+        meta: { categories: {
+          [rawId]: { label, color: { paletteIndex: 1, fallback: color } },
+          '': { label: 'Changes requested (missing ID)', color: '#6b7280' },
+          'invalid\x00id': { label: 'Changes requested (invalid ID)' },
+          reviewed: { label: 'Reviewed', color: '#0369a1' },
+          Unknown: { label: 'Unclassified' }
+        } }
+      },
+      { name: 'PREvents.prNumber', title: 'PR Number', shortTitle: 'PR', type: 'number' }
+    ],
+    segments: []
+  }]
+}
+const rows = [
+  { [member]: rawId, [measure]: 2 },
+  { [member]: 'future_event', [measure]: 1 },
+  { [member]: 'reviewed', [measure]: 1 },
+  { [member]: 'Unknown', [measure]: 1 },
+  { [member]: '', [measure]: 0 },
+  { [member]: null, [measure]: 1 }
+]
+
+describe('PREvents.eventType categories', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    { name: 'uses the hex fallback without a palette', colorPalette: undefined, expectedColor: color },
+    { name: 'uses the selected swatch', colorPalette: palette, expectedColor: paletteColor },
+    {
+      name: 'uses the hex fallback when the palette lacks the swatch',
+      colorPalette: { ...palette, colors: [palette.colors[0]] },
+      expectedColor: color
+    }
+  ])('$name in both renderers and drills by the raw ID', async ({ colorPalette, expectedColor }) => {
+    const user = userEvent.setup()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)))
+    const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
+    const query = { dimensions: [member], measures: [measure] }
+    renderWithProviders(
+      <>
+        <DataTable data={rows} queryObject={query} colorPalette={colorPalette} />
+        <PieChart
+          data={rows}
+          queryObject={query}
+          chartConfig={{ xAxis: [member], yAxis: [measure] }}
+          colorPalette={colorPalette}
+          drillEnabled
+          onDataPointClick={onClick}
+        />
+      </>
+    )
+
+    const cell = await screen.findByRole('cell', { name: label })
+    expect(cell.querySelector('[aria-hidden]')).toHaveStyle({ backgroundColor: expectedColor })
+    expect(screen.getByRole('cell', { name: 'Reviewed' }).querySelector('[aria-hidden]'))
+      .toHaveStyle({ backgroundColor: '#0369a1' })
+    expect(screen.getByRole('cell', { name: 'future_event' })).toBeInTheDocument()
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText(label)).toBeInTheDocument()
+    expect(within(pie).getByText('future_event')).toBeInTheDocument()
+    expect(within(pie).getByText('Unclassified')).toBeInTheDocument()
+    expect(within(pie).getByText('Unknown')).toBeInTheDocument()
+    const slice = await waitFor(() => {
+      const sector = pie.querySelector(`.recharts-pie-sector path[fill="${expectedColor}"]`)
+      if (!sector) throw new Error('Mapped pie slice was not rendered')
+      return sector
+    })
+    await user.click(slice)
+    expect(onClick).toHaveBeenCalledOnce()
+    const drill = buildDrillQuery(
+      { id: 'details', label: 'Details', type: 'details', scope: 'portlet', targetDimension: 'PREvents.prNumber' },
+      onClick.mock.calls[0][0],
+      query,
+      metadata
+    )
+    expect(drill.query.filters).toEqual([equalityFilter])
+  })
+
+  it.each([rawId, 200, 200n])('keeps pie hover for raw value %s when metadata arrives', async rawValue => {
+    const user = userEvent.setup()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    const dimension = metadata.cubes[0].dimensions[0]
+    const sharedLabels = { ...dimension, meta: { categories: {
+      [String(rawValue)]: { label, color }, reviewed: { label, color: '#0369a1' }
+    } } }
+    let sendMetadata = () => {}
+    const pendingMetadata = new Promise<void>(resolve => { sendMetadata = resolve })
+    server.use(http.get('*/cubejs-api/v1/meta', async () => {
+      await pendingMetadata
+      return HttpResponse.json({ cubes: [{ ...metadata.cubes[0], dimensions: [sharedLabels] }] })
+    }))
+    const props = {
+      data: [{ [member]: rawValue, [measure]: 1250 }, { [member]: 'reviewed', [measure]: 750 }],
+      chartConfig: { xAxis: [member], yAxis: [measure] },
+      queryObject: { dimensions: [member], measures: [measure] }
+    }
+    const { rerender } = renderWithProviders(<PieChart {...props} />)
+
+    try {
+      await user.hover(await screen.findByText(String(rawValue)))
+    } finally {
+      sendMetadata()
+    }
+    expect(await screen.findAllByLabelText(`${label} legend icon`)).toHaveLength(2)
+    const items = screen.getAllByRole('listitem')
+    const pie = screen.getByTestId('pie')
+    const findSlice = (fill: string) => pie.querySelector(`.recharts-pie-sector path[fill="${fill}"]`)
+
+    await waitFor(() => {
+      expect(findSlice(color)).toHaveAttribute('fill-opacity', '1')
+      expect(findSlice('#0369a1')).toHaveAttribute('fill-opacity', '0.3')
+    })
+    await user.hover(items[1])
+    await waitFor(() => {
+      expect(findSlice(color)).toHaveAttribute('fill-opacity', '0.3')
+      expect(findSlice('#0369a1')).toHaveAttribute('fill-opacity', '1')
+    })
+
+    // Leaving the legend can replace sector nodes while Recharts restores their styles.
+    await user.unhover(items[1])
+    const firstSlice = findSlice(color)
+    if (!firstSlice) throw new Error('Expected the first pie slice')
+    await user.hover(firstSlice)
+    const tooltipValue = await within(pie).findByText('1,250')
+    expect(tooltipValue.parentElement).toHaveTextContent(label)
+
+    rerender(<PieChart {...props} displayConfig={{ showLegend: false }} />)
+    expect(await within(pie).findByText(`${label} 63%`)).toBeInTheDocument()
+  })
+
+  it('reserves explicit category colors for pie slices and labels unmapped empty values', async () => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444']
+    const dimension = { ...metadata.cubes[0].dimensions[0], meta: { categories: {
+      [rawId]: { label, color: { paletteIndex: 3 } }
+    } } }
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({
+      cubes: [{ ...metadata.cubes[0], dimensions: [dimension] }]
+    })))
+
+    renderWithProviders(<PieChart
+      data={[rawId, 'created', 'merged', ''].map(value => ({ [member]: value, [measure]: 1 }))}
+      queryObject={{ dimensions: [member], measures: [measure] }}
+      chartConfig={{ xAxis: [member], yAxis: [measure] }}
+      colorPalette={{ ...palette, colors }}
+    />)
+
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText(label)).toBeInTheDocument()
+    expect(within(pie).getByText('Unknown')).toBeInTheDocument()
+    await waitFor(() => {
+      const fills = Array.from(pie.querySelectorAll('.recharts-pie-sector path'), sector => sector.getAttribute('fill'))
+      expect(fills).toEqual([colors[3], colors[0], colors[1], colors[2]])
+    })
+  })
+
+  it.each([null, 'not-a-color'])('keeps a pie usable with invalid swatch %s', async swatch => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)))
+    const colors = [...palette.colors]
+    Reflect.set(colors, 0, swatch)
+    renderWithProviders(<PieChart
+      data={[rawId, 'unmapped'].map(value => ({ [member]: value, [measure]: 1 }))}
+      queryObject={{ dimensions: [member], measures: [measure] }}
+      chartConfig={{ xAxis: [member], yAxis: [measure] }}
+      colorPalette={{ ...palette, colors }}
+    />)
+
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText(label)).toBeInTheDocument()
+    await waitFor(() => {
+      const fills = Array.from(pie.querySelectorAll('.recharts-pie-sector path'), sector => sector.getAttribute('fill'))
+      expect(fills).toHaveLength(2)
+      expect(fills[0]).toBe(paletteColor)
+      expect(fills[1]).toMatch(/^#[\da-f]{6}$/i)
+      expect(fills[1]).not.toBe(paletteColor)
+    })
+  })
+
+  it('does not drill an unmapped empty pie slice using its display label', async () => {
+    const user = userEvent.setup()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({ cubes: [] })))
+    const onClick = vi.fn()
+    renderWithProviders(<PieChart
+      data={[{ [member]: '', [measure]: 1 }]}
+      queryObject={{ dimensions: [member], measures: [measure] }}
+      chartConfig={{ xAxis: [member], yAxis: [measure] }}
+      drillEnabled
+      onDataPointClick={onClick}
+    />)
+
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText('Unknown')).toBeInTheDocument()
+    const sector = await waitFor(() => {
+      const path = pie.querySelector('.recharts-pie-sector path')
+      if (!path) throw new Error('Unmapped pie slice was not rendered')
+      return path
+    })
+    await user.click(sector)
+    expect(onClick).not.toHaveBeenCalled()
+  })
+
+  it.each([200, 200n])('matches category keys for a stored numeric value %s', async value => {
+    const user = userEvent.setup()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...reducedMotion, matches: true })
+    const dimension = { ...metadata.cubes[0].dimensions[0], meta: { categories: {
+      '200': { label: 'OK', color }
+    } } }
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json({
+      cubes: [{ ...metadata.cubes[0], dimensions: [dimension] }]
+    })))
+    const query = { dimensions: [member], measures: [measure] }
+    const data = [{ [member]: value, [measure]: 1 }]
+    const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
+    renderWithProviders(<>
+      <DataTable data={data} queryObject={query} />
+      <PieChart
+        data={data}
+        queryObject={query}
+        chartConfig={{ xAxis: [member], yAxis: [measure] }}
+        drillEnabled
+        onDataPointClick={onClick}
+      />
+    </>)
+
+    expect(await screen.findByRole('cell', { name: 'OK' })).toBeInTheDocument()
+    const pie = screen.getByTestId('pie')
+    expect(await within(pie).findByText('OK')).toBeInTheDocument()
+    const sector = await waitFor(() => {
+      const path = pie.querySelector(`.recharts-pie-sector path[fill="${color}"]`)
+      if (!path) throw new Error('Mapped numeric pie slice was not rendered')
+      return path
+    })
+    await user.click(sector)
+    expect(onClick).toHaveBeenCalledWith(expect.objectContaining({ xValue: value }))
+  })
+
+  it.each([
+    { operator: 'equals', text: label },
+    { operator: 'contains', text: rawId }
+  ] satisfies { operator: SimpleFilter['operator']; text: string }[])(
+    'renders $operator consistently in the collapsed and portlet filter previews', ({ operator, text }) => {
+    const filter = { ...equalityFilter, operator }
+    renderWithProviders(<>
+      <AnalysisFilterItem filter={filter} schema={metadata} onRemove={vi.fn()} onUpdate={vi.fn()} />
+      <PortletFilterConfigModal
+        isOpen
+        onClose={vi.fn()}
+        dashboardFilters={[{ id: 'pr-events', label: 'Review events', filter }]}
+        currentMapping={[]}
+        onSave={vi.fn()}
+        portletTitle="PR Events"
+        schema={metadata}
+      />
+    </>)
+
+    expect(screen.getByTitle(`Event Type ${operator} ${text}`)).toHaveTextContent(text)
+    expect(screen.getByText(`${member} ${operator} ${text}`)).toBeInTheDocument()
+  })
+
+  it('defaults records-table badges to the cube and keeps raw-value color overrides', async () => {
+    const user = userEvent.setup()
+    server.use(http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)))
+    const onClick = vi.fn<(event: ChartDataPointClickEvent) => void>()
+    const props = {
+      data: rows,
+      chartConfig: { columns: [member] },
+      colorPalette: palette,
+      drillEnabled: true,
+      onDataPointClick: onClick
+    }
+    const { rerender } = renderWithProviders(
+      <RecordsTable {...props} displayConfig={{ columnFormats: { [member]: { kind: 'badge' } } }} />
+    )
+
+    const badge = await screen.findByText(label)
+    expect(badge).toHaveStyle({ color: paletteColor })
+    expect(screen.getByText('Reviewed')).toHaveStyle({ color: '#0369a1' })
+    expect(screen.getByText('Changes requested (missing ID)')).toHaveStyle({ color: '#6b7280' })
+    expect(screen.getByText('future_event')).toBeInTheDocument()
+    await user.click(badge)
+    expect(onClick).toHaveBeenCalledWith(expect.objectContaining({ xValue: rawId }))
+
+    rerender(
+      <RecordsTable
+        {...props}
+        displayConfig={{ columnFormats: { [member]: {
+          kind: 'badge',
+          badgeColors: [{ value: rawId, colorIndex: 4 }, { value: rawId, colorIndex: 0 }]
+        } } }}
+      />
+    )
+    expect(screen.getByText(label)).toHaveStyle({ color: palette.colors[0] })
+
+    rerender(
+      <RecordsTable
+        {...props}
+        colorPalette={undefined}
+        displayConfig={{ columnFormats: { [member]: { kind: 'badge' } } }}
+      />
+    )
+    expect(screen.getByText(label)).toHaveStyle({ color })
+  })
+
+  it('searches by display label and saves an equality filter on the raw ID', async () => {
+    const queries: unknown[] = []
+    server.use(
+      http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(metadata)),
+      http.get('*/cubejs-api/v1/load', ({ request }) => {
+        const params = new URL(request.url).searchParams
+        const query = JSON.parse(params.get('query') ?? '{}')
+        queries.push(query)
+        const searched = JSON.stringify(query.filters) === JSON.stringify([labelSearch])
+        return HttpResponse.json({ data: searched ? rows.filter(row => row[member] === rawId) : rows })
+      })
+    )
+    const user = userEvent.setup()
+    const onSave = vi.fn()
+    renderWithProviders(
+      <FilterConfigModal
+        filter={{ member, operator: 'equals', values: [] }}
+        schema={metadata}
+        onSave={onSave}
+        onCancel={() => {}}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Select value...' }))
+    expect(await screen.findByRole('button', { name: 'future_event' })).toBeInTheDocument()
+    await user.type(screen.getByRole('textbox'), label)
+    await waitFor(() => expect(queries).toContainEqual(expect.objectContaining({
+      filters: [labelSearch]
+    })))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'future_event' })).not.toBeInTheDocument())
+    await user.click(await screen.findByRole('button', { name: label }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledWith(equalityFilter)
+  })
+
+  it.each(['inline', 'setup'] as const)('searches and saves stored IDs in the dashboard %s picker', async (picker) => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const legacyId = 'legacy_changes_requested'
+    const otherId = 'another_event'
+    const otherLabel = `${label} (${rawId})`
+    const selectedLabel = `${otherLabel} [2]`
+    const categoryIds = Array.from({ length: 450 }, (_, index) => `workflow-${String(index).padStart(32, '0')}`)
+    const categories = {
+      ...Object.fromEntries(categoryIds.map((id, index) => [id, { label: `${label} for workflow ${index}` }])),
+      '': { label },
+      'invalid\x00id': { label },
+      [legacyId]: { label: 'Changes   requested ' },
+      [rawId]: { label },
+      [otherId]: { label: otherLabel }
+    }
+    const dashboardSchema = { cubes: [{ ...metadata.cubes[0], dimensions: [
+      { ...metadata.cubes[0].dimensions[0], meta: { categories } }
+    ] }] }
+    const initialFilter = { id: 'events', label: 'Event type', filter: { member, operator: 'equals' as const, values: [] } }
+    const searchedQueries: unknown[] = []
+    server.use(
+      http.get('*/cubejs-api/v1/meta', () => HttpResponse.json(dashboardSchema)),
+      http.get('*/cubejs-api/v1/load', () => HttpResponse.json({ data: [{ [member]: 'future_event' }] })),
+      http.post('*/cubejs-api/v1/load', async ({ request }) => {
+        searchedQueries.push(await request.json())
+        return HttpResponse.json({ data: [{ [member]: legacyId }, { [member]: rawId }, { [member]: otherId }] })
+      })
+    )
+    renderWithProviders(picker === 'inline'
+      ? <FilterChip filter={initialFilter} schema={dashboardSchema} isEditMode={false} onChange={onChange} />
+      : <DashboardFilterPanel dashboardFilters={[initialFilter]} schema={dashboardSchema} editable isEditMode
+          dashboardConfig={{ portlets: [{
+            id: 'events-table', title: 'Events', query: JSON.stringify({ dimensions: [member] }), w: 1, h: 1, x: 0, y: 0
+          }] }} onDashboardFiltersChange={() => {}} onFilterDefinitionsChange={onChange} />)
+
+    if (picker === 'inline') await user.click(screen.getByRole('button', { name: 'Event type' }))
+    else await user.click(screen.getAllByRole('button', { name: 'Edit filter' })[0])
+    await user.click(screen.getByRole('button', { name: 'Select value...' }))
+    expect(await screen.findByRole('button', { name: 'future_event' })).toBeInTheDocument()
+    await user.type(screen.getByPlaceholderText(/search/i), label)
+    await waitFor(() => expect(searchedQueries).toContainEqual({ query: expect.objectContaining({
+      limit: 25,
+      filters: [{ or: [labelSearch.or[0], { ...equalityFilter, values: [...categoryIds, legacyId, rawId, otherId] }] }]
+    }) }))
+    expect(await screen.findByRole('button', { name: otherLabel })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `${label} (${legacyId})` })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: selectedLabel }))
+    expect(screen.getByText(selectedLabel, { selector: 'span' })).toBeInTheDocument()
+    const savedFilter = { ...initialFilter, filter: equalityFilter }
+    if (picker === 'setup') {
+      await user.click(screen.getByRole('button', { name: 'Done' }))
+      expect(onChange).toHaveBeenCalledWith([expect.objectContaining(savedFilter)])
+    } else {
+      expect(onChange).toHaveBeenCalledWith(savedFilter)
+    }
+  })
+})

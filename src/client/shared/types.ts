@@ -3,6 +3,7 @@
  */
 
 import type { CubeQuery } from '../types.js'
+import type { DimensionMeta } from '../../server/types/dimension-categories.js'
 
 // ============================================================================
 // Meta endpoint response types
@@ -30,7 +31,7 @@ export interface MetaCube {
   title: string                     // e.g., "Employee Analytics"
   description: string               // e.g., "Employee data and metrics"
   measures: MetaField[]             // e.g., "Employees.count"
-  dimensions: MetaField[]           // e.g., "Employees.name"
+  dimensions: Array<MetaField & { meta?: DimensionMeta }> // e.g., "Employees.name"
   segments: MetaField[]             // Currently empty in examples
   relationships?: MetaCubeRelationship[]  // Optional join relationships to other cubes
 }

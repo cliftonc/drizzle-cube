@@ -22,6 +22,7 @@ import type {
 import type { DisplayOptionConfig } from '../../charts/chartConfigs.js'
 import { AxisFormatControls } from '../charts/AxisFormatControls.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import StringArrayInput from './StringArrayInput.js'
 import { parseThresholds } from '../charts/gaugeChartHelpers.js'
 import ColumnFormatsEditor from './ColumnFormatsEditor.js'
@@ -402,6 +403,7 @@ function ColumnFormatsOption({ option, displayConfig, chartConfig, colorPalette,
         columns={option.columns}
         colorPalette={colorPalette}
         progressBands={option.progressBands}
+        plainKind={option.plainKind}
         onChange={setValue}
         t={t}
       />
@@ -486,6 +488,10 @@ export default function DisplayOptionControl({
   onDisplayConfigChange,
 }: DisplayOptionControlProps) {
   const { t } = useTranslation()
+  const sortSeries = useSortSeries(displayConfig)
+  // An unset sortSeries shows the host default (features.sortSeries); only a
+  // click saves a value into the chart config.
+  const shownConfig = option.key === 'sortSeries' ? { ...displayConfig, sortSeries } : displayConfig
   const Renderer = OPTION_RENDERERS[option.type]
 
   // The standard control of the option. It sends the display config with its
@@ -493,7 +499,7 @@ export default function DisplayOptionControl({
   const renderInput = (onChange: (config: ChartDisplayConfig) => void) => {
     if (!Renderer) return null
     const setValue: SetValue = (value) => onChange({ ...displayConfig, [option.key]: value })
-    return <Renderer option={option} displayConfig={displayConfig} colorPalette={colorPalette} chartConfig={chartConfig} setValue={setValue} t={t} />
+    return <Renderer option={option} displayConfig={shownConfig} colorPalette={colorPalette} chartConfig={chartConfig} setValue={setValue} t={t} />
   }
 
   const Editor = option.editor

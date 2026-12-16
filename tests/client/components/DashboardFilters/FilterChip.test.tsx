@@ -107,6 +107,19 @@ describe('FilterChip', () => {
       expect(screen.getByText('= active')).toBeInTheDocument()
     })
 
+    it('labels a numeric value using its string dimension category', () => {
+      const cube = mockSchema.cubes[0]
+      const status = { ...cube.dimensions[0], meta: { categories: { '200': { label: 'OK' } } } }
+      const schema = { cubes: [{ ...cube, dimensions: [status] }] }
+      const filter = createDashboardFilter('filter-1', 'Status', {
+        member: 'Users.status', operator: 'equals', values: [200],
+      })
+
+      render(<FilterChip {...defaultProps} filter={filter} schema={schema} />)
+
+      expect(screen.getByText('= OK')).toBeInTheDocument()
+    })
+
     it('should render multiple values display for in operator', () => {
       const filter = createDashboardFilter(
         'filter-1',

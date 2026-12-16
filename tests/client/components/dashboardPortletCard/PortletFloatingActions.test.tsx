@@ -3,10 +3,11 @@
  * (features.portletActionOrder).
  */
 
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import React from 'react'
 import PortletFloatingActions from '../../../../src/client/components/dashboardPortletCard/PortletFloatingActions'
+import { CubeFeaturesProvider } from '../../../../src/client/providers/CubeFeaturesProvider'
 import type { PortletActionId, PortletConfig } from '../../../../src/client/types'
 
 const MockIcon = ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
@@ -28,7 +29,7 @@ const EXPAND = 'Expand'
 const COPY = 'Copy chart to clipboard'
 const DOWNLOAD = 'Download data as XLSX'
 
-function renderStrip(overrides: Partial<React.ComponentProps<typeof PortletFloatingActions>> = {}) {
+function renderStrip(overrides: Partial<React.ComponentProps<typeof PortletFloatingActions>> = {}, shiftClickCacheBypass?: boolean) {
   return render(
     <PortletFloatingActions
       portlet={portlet}
@@ -47,7 +48,12 @@ function renderStrip(overrides: Partial<React.ComponentProps<typeof PortletFloat
       onDelete={vi.fn()}
       onExpand={vi.fn()}
       {...overrides}
-    />
+    />,
+    {
+      wrapper: ({ children }) => (
+        <CubeFeaturesProvider features={{ shiftClickCacheBypass }}>{children}</CubeFeaturesProvider>
+      )
+    }
   )
 }
 
@@ -87,4 +93,19 @@ describe('PortletFloatingActions action order', () => {
       'Delete portlet'
     ])
   })
+})
+
+it.each([
+  { feature: undefined, bustCache: true },
+  { feature: true, bustCache: true },
+  { feature: false, bustCache: false }
+])('should follow the host configuration for Shift-click ($feature)', ({ feature, bustCache }) => {
+  const onRefresh = vi.fn()
+  renderStrip({ onRefresh }, feature)
+  const button = screen.getByTitle(REFRESH)
+  fireEvent.click(button)
+  fireEvent.click(button, { shiftKey: true })
+  expect(onRefresh).toHaveBeenCalledTimes(2)
+  expect(onRefresh).toHaveBeenNthCalledWith(1, { bustCache: false })
+  expect(onRefresh).toHaveBeenNthCalledWith(2, { bustCache })
 })

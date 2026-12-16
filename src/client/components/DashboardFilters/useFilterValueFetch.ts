@@ -6,14 +6,13 @@
  * when the value dropdown opens or the search text changes, and the
  * select/remove handlers that write the chosen value(s) back onto the filter.
  *
- * Behaviour is identical to the previous inline implementation — same effects,
- * same dependency arrays, same handler bodies.
  */
 
 import { useState, useEffect, useCallback } from 'react'
 import type { SimpleFilter } from '../../types.js'
 import { useFilterValues } from '../../hooks/useFilterValues.js'
 import { useDebounce } from '../../hooks/useDebounce.js'
+import type { CategoryEntries } from '../../utils/dimensionCategories.js'
 
 interface OperatorMetaLike {
   supportsMultipleValues?: boolean
@@ -21,6 +20,7 @@ interface OperatorMetaLike {
 
 interface UseFilterValueFetchParams {
   localFilter: SimpleFilter
+  categories?: CategoryEntries
   setLocalFilter: (filter: SimpleFilter) => void
   operatorMeta: OperatorMetaLike | undefined
   shouldShowComboBox: boolean
@@ -30,6 +30,7 @@ interface UseFilterValueFetchParams {
 
 export function useFilterValueFetch({
   localFilter,
+  categories,
   setLocalFilter,
   operatorMeta,
   shouldShowComboBox,
@@ -47,7 +48,7 @@ export function useFilterValueFetch({
     loading: valuesLoading,
     error: valuesError,
     searchValues
-  } = useFilterValues(localFilter.member, shouldShowComboBox)
+  } = useFilterValues(localFilter.member, shouldShowComboBox, categories)
 
   // Load values when dropdown opens
   useEffect(() => {
@@ -84,6 +85,7 @@ export function useFilterValueFetch({
   }, [localFilter, setLocalFilter])
 
   return {
+    categories,
     searchText,
     setSearchText,
     distinctValues,

@@ -36,6 +36,7 @@ const FilterValueSelector: React.FC<FilterValueSelectorProps> = (props) => {
     dropdownRef,
     isTimeDimension,
     shouldShowComboBox,
+    categories,
     distinctValues,
     valuesLoading,
     valuesError,
@@ -109,6 +110,7 @@ const FilterValueSelector: React.FC<FilterValueSelectorProps> = (props) => {
         valuesLoading={valuesLoading}
         valuesError={valuesError}
         distinctValues={distinctValues}
+        categories={categories}
         onValuesChange={onValuesChange}
         onValueRemove={handleValueRemove}
         onValueSelect={handleValueSelect}

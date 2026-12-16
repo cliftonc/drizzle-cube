@@ -61,7 +61,7 @@ export function resolveMobilePortletDisplay(params: {
   // Stored h * rowHeight (80px), with a floor. A group member carries the
   // group's full desktop height because members sit side by side there;
   // stacking them here would make the card N times taller, so share it out.
-  const memberFloor = hasIntrinsicChartHeight(chartType, displayConfig) ? 96 : 200
+  const memberFloor = hasIntrinsicChartHeight(chartType) ? 96 : 200
   const height = framed
     ? Math.max(300, portlet.h * 80)
     : Math.max(memberFloor, (portlet.h * 80) / memberCount)

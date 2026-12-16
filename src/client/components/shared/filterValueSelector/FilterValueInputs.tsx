@@ -6,6 +6,7 @@
 import React from 'react'
 import { getIcon } from '../../../icons/index.js'
 import { useTranslation } from '../../../hooks/useTranslation.js'
+import { createCategoryLabeler, type CategoryEntries } from '../../../utils/dimensionCategories.js'
 
 const ChevronDownIcon = getIcon('chevronDown')
 const CloseIcon = getIcon('close')
@@ -112,15 +113,15 @@ export function TextInput({ values, onChange, valueType }: TextInputProps) {
 }
 
 interface ValueChipProps {
-  value: any
+  label: string
   onRemove: () => void
 }
 
 /** A single removable selected-value chip. */
-function ValueChip({ value, onRemove }: ValueChipProps) {
+function ValueChip({ label, onRemove }: ValueChipProps) {
   return (
     <div className="dc:inline-flex dc:items-center bg-dc-time-dimension text-dc-time-dimension dc:text-xs dc:px-2 dc:py-1 dc:rounded-sm dc:border border-dc-time-dimension">
-      <span className="dc:mr-1">{String(value)}</span>
+      <span className="dc:mr-1">{label}</span>
       <button onClick={onRemove} className="text-dc-accent hover:text-dc-accent focus:outline-hidden">
         <CloseIcon className="dc:w-3 dc:h-3" />
       </button>
@@ -141,7 +142,7 @@ export function MultiDateInput({ values, onValuesChange, onValueRemove }: MultiD
       {values.length > 0 && (
         <div className="dc:flex dc:flex-wrap dc:gap-1 dc:max-w-full">
           {values.map((value, index) => (
-            <ValueChip key={index} value={value} onRemove={() => onValueRemove(value)} />
+            <ValueChip key={index} label={String(value)} onRemove={() => onValueRemove(value)} />
           ))}
         </div>
       )}
@@ -172,6 +173,7 @@ interface ComboBoxInputProps {
   valuesLoading: boolean
   valuesError: any
   distinctValues: any[]
+  categories?: CategoryEntries
   onValuesChange: (values: any[]) => void
   onValueRemove: (value: any) => void
   onValueSelect: (value: any) => void
@@ -183,11 +185,13 @@ interface ComboBoxInputProps {
 function ComboBoxSelection({
   supportsMultipleValues,
   values,
+  formatLabel,
   onValueRemove,
   onClear
 }: {
   supportsMultipleValues: boolean
   values: any[]
+  formatLabel: (value: unknown) => string
   onValueRemove: (value: any) => void
   onClear: () => void
 }) {
@@ -197,7 +201,7 @@ function ComboBoxSelection({
     return (
       <div className="dc:flex dc:flex-wrap dc:gap-1 dc:mb-2 dc:max-w-full">
         {values.map((value, index) => (
-          <ValueChip key={index} value={value} onRemove={() => onValueRemove(value)} />
+          <ValueChip key={index} label={formatLabel(value)} onRemove={() => onValueRemove(value)} />
         ))}
       </div>
     )
@@ -205,7 +209,7 @@ function ComboBoxSelection({
 
   return (
     <div className="dc:mb-2">
-      <ValueChip value={values[0]} onRemove={onClear} />
+      <ValueChip label={formatLabel(values[0])} onRemove={onClear} />
     </div>
   )
 }
@@ -216,6 +220,7 @@ function ComboBoxMenu({
   valuesLoading,
   valuesError,
   distinctValues,
+  formatLabel,
   values,
   onValueSelect,
   onSearchChange
@@ -224,6 +229,7 @@ function ComboBoxMenu({
   valuesLoading: boolean
   valuesError: any
   distinctValues: any[]
+  formatLabel: (value: unknown) => string
   values: any[]
   onValueSelect: (value: any) => void
   onSearchChange: ChangeHandler
@@ -262,7 +268,7 @@ function ComboBoxMenu({
             isSelected ? 'bg-dc-accent-bg text-dc-accent' : 'text-dc-text-secondary'
           }`}
         >
-          {String(value)}
+          {formatLabel(value)}
           {isSelected && <span className="dc:float-right text-dc-accent">✓</span>}
         </button>
       )
@@ -299,6 +305,7 @@ export function ComboBoxInput({
   valuesLoading,
   valuesError,
   distinctValues,
+  categories,
   onValuesChange,
   onValueRemove,
   onValueSelect,
@@ -306,12 +313,14 @@ export function ComboBoxInput({
   onSearchChange
 }: ComboBoxInputProps) {
   const { t } = useTranslation()
+  const formatLabel = createCategoryLabeler(categories, [...distinctValues, ...values])
 
   return (
     <div className="dc:relative dc:min-w-0 dc:max-w-full" ref={dropdownRef}>
       <ComboBoxSelection
         supportsMultipleValues={supportsMultipleValues}
         values={values}
+        formatLabel={formatLabel}
         onValueRemove={onValueRemove}
         onClear={() => onValuesChange([])}
       />
@@ -334,6 +343,7 @@ export function ComboBoxInput({
           valuesLoading={valuesLoading}
           valuesError={valuesError}
           distinctValues={distinctValues}
+          formatLabel={formatLabel}
           values={values}
           onValueSelect={onValueSelect}
           onSearchChange={onSearchChange}

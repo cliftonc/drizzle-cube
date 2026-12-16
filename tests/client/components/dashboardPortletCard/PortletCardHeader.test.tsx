@@ -3,7 +3,7 @@
  * (features.portletActionOrder).
  */
 
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import React from 'react'
 
@@ -15,6 +15,7 @@ vi.mock('../../../../src/client/components/DebugModal', () => ({
 
 import PortletCardHeader from '../../../../src/client/components/dashboardPortletCard/PortletCardHeader'
 import type { PortletActionId, PortletConfig } from '../../../../src/client/types'
+import { CubeFeaturesProvider } from '../../../../src/client/providers/CubeFeaturesProvider'
 import type { PortletDebugDataEntry } from '../../../../src/client/stores/dashboardStore'
 
 const MockIcon = ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
@@ -45,7 +46,7 @@ const EXPAND = 'Expand'
 const COPY = 'Copy chart to clipboard'
 const DOWNLOAD = 'Download data as XLSX'
 
-function renderHeader(overrides: Partial<React.ComponentProps<typeof PortletCardHeader>> = {}) {
+function renderHeader(overrides: Partial<React.ComponentProps<typeof PortletCardHeader>> = {}, shiftClickCacheBypass?: boolean) {
   return render(
     <PortletCardHeader
       portlet={portlet}
@@ -72,7 +73,12 @@ function renderHeader(overrides: Partial<React.ComponentProps<typeof PortletCard
       onDelete={vi.fn()}
       onExpand={vi.fn()}
       {...overrides}
-    />
+    />,
+    {
+      wrapper: ({ children }) => (
+        <CubeFeaturesProvider features={{ shiftClickCacheBypass }}>{children}</CubeFeaturesProvider>
+      )
+    }
   )
 }
 
@@ -148,4 +154,19 @@ describe('PortletCardHeader class names', () => {
       DOWNLOAD
     ])
   })
+})
+
+it.each([
+  { feature: undefined, title: 'Click to refresh and bypass cache', bustCache: true },
+  { feature: true, title: 'Click to refresh and bypass cache', bustCache: true },
+  { feature: false, title: 'Refresh portlet', bustCache: false }
+])('should follow the host configuration for Shift-click ($feature)', ({ feature, title, bustCache }) => {
+  const onRefresh = vi.fn()
+  renderHeader({ onRefresh, showCacheBustIndicator: true }, feature)
+  const button = screen.getByTitle(title)
+  fireEvent.click(button)
+  fireEvent.click(button, { shiftKey: true })
+  expect(onRefresh).toHaveBeenCalledTimes(2)
+  expect(onRefresh).toHaveBeenNthCalledWith(1, { bustCache: false })
+  expect(onRefresh).toHaveBeenNthCalledWith(2, { bustCache })
 })
