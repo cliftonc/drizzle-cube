@@ -7,8 +7,8 @@
  * deliberately matches the default KPI layout so the two read as a set.
  */
 
-import { render, screen } from '@testing-library/react'
-import { describe, it, expect, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import KpiNumber from '../../../src/client/components/charts/KpiNumber'
 import KpiDelta from '../../../src/client/components/charts/KpiDelta'
 
@@ -22,6 +22,71 @@ vi.mock('../../../src/client/hooks/useCubeFieldLabel', () => ({
 }))
 
 const valueConfig = { yAxis: ['Metrics.engineers'] }
+
+/** A parent box with a fixed content height. jsdom gives no layout. */
+function boxOfHeight(height: number): HTMLDivElement {
+  const box = document.createElement('div')
+  Object.defineProperty(box, 'clientHeight', { configurable: true, value: height })
+  document.body.appendChild(box)
+  return box
+}
+
+/** A parent box whose content height a test can change. */
+function boxOfChangingHeight(height: number): { box: HTMLDivElement; setHeight: (next: number) => void } {
+  let current = height
+  const box = document.createElement('div')
+  Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => current })
+  document.body.appendChild(box)
+  return { box, setHeight: (next) => { current = next } }
+}
+
+/**
+ * A ResizeObserver that keeps its callbacks. The global mock does nothing,
+ * so without this a test cannot report a resize to the KPI.
+ */
+class RecordingResizeObserver implements ResizeObserver {
+  static instances = new Set<RecordingResizeObserver>()
+  private readonly targets = new Set<Element>()
+
+  constructor(private readonly callback: ConstructorParameters<typeof ResizeObserver>[0]) {
+    RecordingResizeObserver.instances.add(this)
+  }
+
+  observe(target: Element) {
+    this.targets.add(target)
+  }
+
+  unobserve(target: Element) {
+    this.targets.delete(target)
+  }
+
+  disconnect() {
+    this.targets.clear()
+    RecordingResizeObserver.instances.delete(this)
+  }
+
+  /**
+   * Calls the callback of each observer that watches an element on the page.
+   * A browser does not report a resize of a detached element.
+   */
+  static resizeConnectedTargets() {
+    for (const observer of RecordingResizeObserver.instances) {
+      if ([...observer.targets].some((target) => target.isConnected)) {
+        observer.callback([], observer)
+      }
+    }
+  }
+}
+
+/** Replaces the global ResizeObserver mock until the end of the test. */
+function installRecordingResizeObserver() {
+  RecordingResizeObserver.instances.clear()
+  vi.stubGlobal('ResizeObserver', RecordingResizeObserver)
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 const series = [
   { 'Metrics.engineers': 160 },
@@ -92,6 +157,68 @@ describe('KPI compact layout', () => {
       // 0x0 in jsdom, so it clamps to the hook's minimum rather than 30px.
       expect(screen.getByText('604').style.fontSize).not.toBe('30px')
     })
+
+    it('uses the compact layout when the box is shorter than the default layout needs', async () => {
+      render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{ layout: 'auto' }}
+        />,
+        { container: boxOfHeight(100) }
+      )
+      await waitFor(() => expect(screen.getByText('604').style.fontSize).toBe('30px'))
+    })
+
+    it('keeps the auto layout when the box is as tall as the default layout needs', async () => {
+      render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{}}
+        />,
+        { container: boxOfHeight(200) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.getByText('604').style.fontSize).not.toBe('30px')
+    })
+
+    it('keeps the auto layout at a pixel height in a box that has no set height', async () => {
+      const { container } = render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{ layout: 'auto' }}
+          height={150}
+        />,
+        { container: boxOfHeight(150) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(container.firstElementChild).toHaveStyle({ height: '150px' })
+      expect(screen.getByText('604').style.fontSize).not.toBe('30px')
+    })
+
+    it('switches between the compact and the default layout when the box height changes', async () => {
+      installRecordingResizeObserver()
+      const { box, setHeight } = boxOfChangingHeight(150)
+      render(
+        <KpiNumber
+          data={[{ 'Metrics.engineers': 604 }]}
+          chartConfig={valueConfig}
+          displayConfig={{}}
+        />,
+        { container: box }
+      )
+      await waitFor(() => expect(screen.getByText('604').style.fontSize).toBe('30px'))
+
+      setHeight(260)
+      act(() => RecordingResizeObserver.resizeConnectedTargets())
+      await waitFor(() => expect(screen.getByText('604').style.fontSize).not.toBe('30px'))
+
+      setHeight(150)
+      act(() => RecordingResizeObserver.resizeConnectedTargets())
+      await waitFor(() => expect(screen.getByText('604').style.fontSize).toBe('30px'))
+    })
   })
 
   describe('KpiDelta', () => {
@@ -127,6 +254,55 @@ describe('KPI compact layout', () => {
         />
       )
       expect(screen.queryByText('160 → 140')).not.toBeInTheDocument()
+    })
+
+    it('uses the compact layout when the box is shorter than the default layout needs', async () => {
+      render(
+        <KpiDelta
+          data={series}
+          chartConfig={valueConfig}
+          displayConfig={{ decimals: 0 }}
+        />,
+        { container: boxOfHeight(160) }
+      )
+      await waitFor(() => expect(screen.getByText('140').style.fontSize).toBe('30px'))
+    })
+
+    it('keeps the auto layout at a pixel height in a box that has no set height', async () => {
+      const { container } = render(
+        <KpiDelta
+          data={series}
+          chartConfig={valueConfig}
+          displayConfig={{ decimals: 0 }}
+          height={150}
+        />,
+        { container: boxOfHeight(150) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(container.firstElementChild).toHaveStyle({ height: '150px' })
+      expect(screen.getByText('140').style.fontSize).not.toBe('30px')
+    })
+
+    it('switches between the compact and the default layout when the box height changes', async () => {
+      installRecordingResizeObserver()
+      const { box, setHeight } = boxOfChangingHeight(150)
+      render(
+        <KpiDelta
+          data={series}
+          chartConfig={valueConfig}
+          displayConfig={{ decimals: 0 }}
+        />,
+        { container: box }
+      )
+      await waitFor(() => expect(screen.getByText('140').style.fontSize).toBe('30px'))
+
+      setHeight(260)
+      act(() => RecordingResizeObserver.resizeConnectedTargets())
+      await waitFor(() => expect(screen.getByText('140').style.fontSize).not.toBe('30px'))
+
+      setHeight(150)
+      act(() => RecordingResizeObserver.resizeConnectedTargets())
+      await waitFor(() => expect(screen.getByText('140').style.fontSize).toBe('30px'))
     })
   })
 })

@@ -20,6 +20,17 @@ interface KpiDimensions {
   valueRef: RefObject<HTMLDivElement | null>
   fontSize: number
   textWidth: number
+  /**
+   * Content height of the element that holds the KPI card, in pixels.
+   * 0 until the first measurement, or when the browser gives no layout.
+   */
+  availableHeight: number
+}
+
+/** The content height of an element: its client height without the vertical padding. */
+function contentHeight(element: HTMLElement): number {
+  const style = getComputedStyle(element)
+  return element.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0)
 }
 
 /**
@@ -39,12 +50,17 @@ export function useKpiDimensions({
 }: KpiDimensionOptions): KpiDimensions {
   const [fontSize, setFontSize] = useState(32)
   const [textWidth, setTextWidth] = useState(250)
+  const [availableHeight, setAvailableHeight] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
   const valueRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const updateDimensions = () => {
       if (!containerRef.current) return
+      // The parent box, not the card: the default layout has a min height,
+      // so the card itself never reports a box that is shorter than that.
+      const parent = containerRef.current.parentElement
+      if (parent) setAvailableHeight(Math.max(0, contentHeight(parent)))
       const rect = containerRef.current.getBoundingClientRect()
       const containerWidth = rect.width
       const containerHeight = rect.height
@@ -70,6 +86,10 @@ export function useKpiDimensions({
     })
     if (containerRef.current) {
       resizeObserver.observe(containerRef.current)
+      // The parent stays the same when the card switches between layouts.
+      if (containerRef.current.parentElement) {
+        resizeObserver.observe(containerRef.current.parentElement)
+      }
     }
 
     return () => {
@@ -79,5 +99,5 @@ export function useKpiDimensions({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
 
-  return { containerRef, valueRef, fontSize, textWidth }
+  return { containerRef, valueRef, fontSize, textWidth, availableHeight }
 }
