@@ -6,6 +6,8 @@
  * and transform them for visualization in either 'separate' or 'overlay' mode.
  */
 
+import { sortSeriesGroupsBySize } from './chartUtils.js'
+
 /**
  * Check if data contains comparison period metadata
  */
@@ -174,12 +176,17 @@ function getUniqueDimensionValues(
  *       'Sales - value (Prior)': 40,
  *     },
  *   ]
+ *
+ * With `sortSeries`, the dimension combinations are ordered largest first, by
+ * the total of all their series (all measures, all periods). The series of one
+ * combination stay together in their order, so Current comes before Prior.
  */
 export function transformForOverlayMode(
   data: any[],
   measures: string[],
   timeDimensionKey: string,
-  getFieldLabel?: (fieldName: string) => string
+  getFieldLabel?: (fieldName: string) => string,
+  options: { sortSeries?: boolean } = {}
 ): { data: any[], seriesKeys: string[], xAxisKey: string } {
   if (!isComparisonData(data)) {
     return { data, seriesKeys: measures, xAxisKey: timeDimensionKey }
@@ -204,15 +211,18 @@ export function transformForOverlayMode(
     getFieldLabel
   })
 
-  const seriesKeys = buildOverlaySeriesKeys(measures, periodLabels, periodIndices, {
+  const seriesKeyGroups = buildOverlaySeriesKeys(measures, periodLabels, periodIndices, {
     dimensionFields,
     uniqueDimensionValues,
     getFieldLabel
   })
+  const orderedGroups = options.sortSeries
+    ? sortSeriesGroupsBySize(transformedData, seriesKeyGroups)
+    : seriesKeyGroups
 
   return {
     data: transformedData,
-    seriesKeys,
+    seriesKeys: orderedGroups.flat(),
     xAxisKey: '__periodDayIndex'
   }
 }
@@ -294,7 +304,8 @@ function pivotByDayIndex(
 
 /**
  * Generate the overlay-mode series keys (matching the data column names) for
- * each measure/dimension-combination/period.
+ * each measure/dimension-combination/period. Returns one group of keys for
+ * each dimension combination (one group when there are no dimensions).
  */
 function buildOverlaySeriesKeys(
   measures: string[],
@@ -305,9 +316,9 @@ function buildOverlaySeriesKeys(
     uniqueDimensionValues: Map<string, Set<any>> | null
     getFieldLabel?: (fieldName: string) => string
   }
-): string[] {
+): string[][] {
   const { dimensionFields, uniqueDimensionValues, getFieldLabel } = opts
-  const seriesKeys: string[] = []
+  const seriesKeyGroups: string[][] = []
 
   // When dimensions are present, prefix each series key with the combination;
   // otherwise use a single empty prefix to share the measure/period loop.
@@ -316,6 +327,7 @@ function buildOverlaySeriesKeys(
     : ['']
 
   for (const dimCombo of dimensionCombinations) {
+    const seriesKeys: string[] = []
     for (const measure of measures) {
       const displayName = getFieldLabel ? getFieldLabel(measure) : measure
       for (let i = 0; i < periodIndices.length; i++) {
@@ -327,9 +339,10 @@ function buildOverlaySeriesKeys(
         )
       }
     }
+    seriesKeyGroups.push(seriesKeys)
   }
 
-  return seriesKeys
+  return seriesKeyGroups
 }
 
 /**

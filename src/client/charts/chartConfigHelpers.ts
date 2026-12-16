@@ -50,6 +50,17 @@ export const connectNullsDisplayOption: DisplayOptionConfig = {
 }
 
 /**
+ * Largest-series-first toggle for the charts that colour series by position.
+ * No `defaultValue`: an unset value follows `features.sortSeries`.
+ */
+export const sortSeriesDisplayOption: DisplayOptionConfig = {
+  key: 'sortSeries',
+  label: 'chart.option.sortSeries.label',
+  type: 'boolean',
+  description: 'chart.option.sortSeries.description'
+}
+
+/**
  * Gap-filling control for time-series charts (issue #1368). `auto` follows the
  * query, then the cube time dimension's `fillMissingDates`, then fills.
  */

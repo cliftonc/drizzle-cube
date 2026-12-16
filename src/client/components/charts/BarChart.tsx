@@ -23,6 +23,7 @@ import { transformChartDataWithSeries } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
 import { CubeMetaContext } from '../../providers/CubeMetaContext.js'
 import { createCategoryLabeler, getCategory, getDimensionCategories } from '../../utils/dimensionCategories.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps } from '../../types.js'
 
 const BarChart = React.memo(function BarChart({
@@ -40,6 +41,7 @@ const BarChart = React.memo(function BarChart({
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
   const metadata = useContext(CubeMetaContext)
+  const sortSeries = useSortSeries(displayConfig)
 
   // Determine stacking from stackType (new) or stacked (legacy)
   const { shouldStack, isPercentStack } = resolveStackMode(displayConfig)
@@ -76,7 +78,8 @@ const BarChart = React.memo(function BarChart({
       yAxisFields,
       queryObject,
       seriesFields,
-      getFieldLabel
+      getFieldLabel,
+      { sortSeries }
     )
     return {
       ...result,
@@ -84,7 +87,7 @@ const BarChart = React.memo(function BarChart({
         result.data.map((row, index) => [row, data[index][xAxisField]])
       )
     }
-  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode, presentation])
+  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode, presentation, sortSeries])
 
   // Dual Y-axis support: extract yAxisAssignment from chartConfig (memoized to prevent object recreation)
   const yAxisAssignment = useMemo(() =>
@@ -181,7 +184,13 @@ const BarChart = React.memo(function BarChart({
     return (
       <div className="dc:relative dc:w-full" style={{ height }}>
         <ChartContainer height={skippedCount > 0 ? `calc(100% - 20px)` : "100%"}>
-          <ComposedChart data={displayData} margin={chartMargins} stackOffset={stackOffset} accessibilityLayer={false}>
+          <ComposedChart
+            key={sortSeries ? JSON.stringify(seriesKeys) : undefined}
+            data={displayData}
+            margin={chartMargins}
+            stackOffset={stackOffset}
+            accessibilityLayer={false}
+          >
           {safeDisplayConfig.showGrid && (
             <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
           )}
@@ -211,7 +220,8 @@ const BarChart = React.memo(function BarChart({
             iconType: 'rect',
             paddingTop: getLegendPaddingTop(xAxisProps.orientation, 25),
             onHover: setHoveredLegend,
-            onLeave: () => setHoveredLegend(null)
+            onLeave: () => setHoveredLegend(null),
+            keepSeriesOrder: sortSeries
           })}
           {seriesKeys.map((seriesKey, index) => {
             // Look up the original field name to get its axis assignment

@@ -12,6 +12,7 @@
 import { sql, SQL, and } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
+import { isPostgresTimestampWithTimezone, postgresUtcInstant } from '../adapters/postgres-adapter.js'
 import type {
   RetentionQueryConfig,
   RetentionResultRow,
@@ -31,7 +32,7 @@ import type {
   LogicalFilter,
   AnalysisConfigValidationResult
 } from '../types/index.js'
-import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
+import { isolateSqlExpression, resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
 import { hasRetentionMode } from '../query-modes.js'
 import {
   combineWhere,
@@ -67,6 +68,8 @@ interface ResolvedRetentionConfig {
   cube: Cube
   bindingKeyExpr: SQL
   timeExpr: SQL
+  periodStart: SQL
+  timeBoundary: (boundary: SQL) => SQL
   cohortFilterConditions: SQL[]
   activityFilterConditions: SQL[]
   /** Resolved breakdown expressions with their dimension names */
@@ -377,7 +380,13 @@ export class RetentionQueryBuilder {
       throw new Error(t('server.validation.retention.timeDimNotFound', { dimName }))
     }
 
-    const timeExpr = resolveSqlExpression(timeDimension.sql, context) as SQL
+    const field = typeof timeDimension.sql === 'function' ? timeDimension.sql(context) : timeDimension.sql
+    const timeExpr = isolateSqlExpression(field)
+    const periodStart = this.dateTimeBuilder.buildTimeDimensionExpression(field, config.granularity, context)
+    // Periods are calendar timestamps. Convert only the boundary when comparing to a raw instant.
+    const timeBoundary = this.databaseAdapter.getEngineType() === 'postgres' && isPostgresTimestampWithTimezone(field)
+      ? postgresUtcInstant
+      : (boundary: SQL) => boundary
     const bindingKeyExpr = resolveBindingKeyExpr(config.bindingKey, cube, context, RETENTION_BINDING_KEY_ERRORS, cubes)
     const cohortFilterConditions = this.buildFilterConditions(config.cohortFilters, cube, cubes, context)
     const activityFilterConditions = this.buildFilterConditions(config.activityFilters, cube, cubes, context)
@@ -395,7 +404,7 @@ export class RetentionQueryBuilder {
       }
     }
 
-    return { cube, bindingKeyExpr, timeExpr, cohortFilterConditions, activityFilterConditions, breakdowns }
+    return { cube, bindingKeyExpr, timeExpr, periodStart, timeBoundary, cohortFilterConditions, activityFilterConditions, breakdowns }
   }
 
   /**
@@ -492,21 +501,18 @@ export class RetentionQueryBuilder {
     if (config.dateRange) {
       const dateRangeCondition = this.buildDateRangeCondition(
         resolvedConfig.timeExpr,
-        config.dateRange
+        config.dateRange,
+        resolvedConfig.timeBoundary
       )
       whereConditions.push(dateRangeCondition)
     }
 
-    // Build truncated cohort entry date (use same granularity for viewing)
-    const truncatedCohortDate = this.databaseAdapter.buildTimeDimension(
-      config.granularity,
-      resolvedConfig.timeExpr
-    )
+    const cohortEntry = sql`MIN(${resolvedConfig.periodStart})`
 
     // Build SELECT fields
     const selectFields: Record<string, any> = {
       binding_key: sql`${resolvedConfig.bindingKeyExpr}`.as('binding_key'),
-      cohort_entry: sql`MIN(${truncatedCohortDate})`.as('cohort_entry')
+      cohort_entry: cohortEntry.as('cohort_entry')
     }
 
     // Add each breakdown column (using MIN for consistency with first event)
@@ -535,23 +541,20 @@ export class RetentionQueryBuilder {
 
     // Add HAVING clause to ensure cohort_entry falls within the date range
     if (config.dateRange) {
-      const havingCondition = this.buildDateRangeHavingCondition(
-        truncatedCohortDate,
-        config.dateRange
-      )
-      groupedQuery = groupedQuery.having(havingCondition)
+      groupedQuery = groupedQuery.having(this.buildDateRangeCondition(cohortEntry, config.dateRange))
     }
 
     return context.db.$with('cohort_base').as(groupedQuery)
   }
 
   /**
-   * Build date range condition for WHERE clause
-   * Filters records to those within the specified date range
+   * WHERE compares raw events, while HAVING compares calendar periods.
+   * Add the final day before conversion so a DST change cannot shift the upper bound.
    */
   private buildDateRangeCondition(
     timeExpr: SQL,
-    dateRange: RetentionDateRange
+    dateRange: RetentionDateRange,
+    timeBoundary: (boundary: SQL) => SQL = boundary => boundary
   ): SQL {
     // Route through the database adapter so casts/intervals use engine-specific
     // syntax rather than hard-coded PostgreSQL `::date` / `interval '1 day'`.
@@ -560,24 +563,7 @@ export class RetentionQueryBuilder {
       this.databaseAdapter.castToType(sql`${dateRange.end}`, 'timestamp'),
       'P1D'
     )
-    return sql`${timeExpr} >= ${start} AND ${timeExpr} < ${endNextDay}`
-  }
-
-  /**
-   * Build date range condition for HAVING clause
-   * Used to filter aggregated cohort_period values
-   */
-  private buildDateRangeHavingCondition(
-    truncatedDate: SQL,
-    dateRange: RetentionDateRange
-  ): SQL {
-    // Route through the database adapter (see buildDateRangeCondition).
-    const start = this.databaseAdapter.castToType(sql`${dateRange.start}`, 'timestamp')
-    const endNextDay = this.databaseAdapter.buildDateAddInterval(
-      this.databaseAdapter.castToType(sql`${dateRange.end}`, 'timestamp'),
-      'P1D'
-    )
-    return sql`MIN(${truncatedDate}) >= ${start} AND MIN(${truncatedDate}) < ${endNextDay}`
+    return sql`${timeExpr} >= ${timeBoundary(start)} AND ${timeExpr} < ${timeBoundary(endNextDay)}`
   }
 
   /**
@@ -601,18 +587,13 @@ export class RetentionQueryBuilder {
     whereConditions.push(...resolvedConfig.activityFilterConditions)
 
     // Activity must be >= cohort entry
-    whereConditions.push(sql`${resolvedConfig.timeExpr} >= cohort_base.cohort_entry`)
-
-    // Build truncated activity date
-    const truncatedActivityDate = this.databaseAdapter.buildTimeDimension(
-      config.granularity,
-      resolvedConfig.timeExpr
-    )
+    const cohortEntry = sql`cohort_base.cohort_entry`
+    whereConditions.push(sql`${resolvedConfig.timeExpr} >= ${resolvedConfig.timeBoundary(cohortEntry)}`)
 
     // Calculate period number using DATE_DIFF
     const periodNumber = this.buildPeriodNumberExpression(
-      sql`cohort_base.cohort_entry`,
-      truncatedActivityDate,
+      cohortEntry,
+      resolvedConfig.periodStart,
       config.granularity
     )
 

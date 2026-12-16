@@ -30,6 +30,7 @@ import {
 import ChartSummaryHeader from './ChartSummaryHeader.js'
 import { transformChartDataWithSeries } from '../../utils/chartUtils.js'
 import { useCubeFieldLabel } from '../../hooks/useCubeFieldLabel.js'
+import { useSortSeries } from '../../hooks/useSortSeries.js'
 import type { ChartProps } from '../../types.js'
 
 const AreaChart = React.memo(function AreaChart({
@@ -50,6 +51,7 @@ const AreaChart = React.memo(function AreaChart({
   const gradientIdPrefix = `dc-area-${useId().replace(/:/g, '')}`
   // Use specialized hook to avoid re-renders from unrelated context changes
   const getFieldLabel = useCubeFieldLabel()
+  const sortSeries = useSortSeries(displayConfig)
 
   // Resolve + validate axis fields (hooks-first to satisfy React rules)
   const { xAxisField, yAxisFields, seriesFields, errorCode } = useMemo(
@@ -75,9 +77,10 @@ const AreaChart = React.memo(function AreaChart({
       yAxisFields,
       queryObject,
       seriesFields,
-      getFieldLabel
+      getFieldLabel,
+      { sortSeries }
     )
-  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode])
+  }, [data, xAxisField, yAxisFields, queryObject, seriesFields, getFieldLabel, errorCode, sortSeries])
 
   try {
     const safeDisplayConfig = {
@@ -176,7 +179,13 @@ const AreaChart = React.memo(function AreaChart({
             that silently drifts out of sync once the header wraps. */}
         <div className={showSummary ? 'dc:flex-1 dc:min-h-0' : 'dc:contents'}>
         <ChartContainer height={showSummary ? '100%' : height} minHeight={showSummary ? 0 : undefined}>
-        <ComposedChart data={enhancedChartData} margin={chartMargins} stackOffset={stackOffset} accessibilityLayer={false}>
+        <ComposedChart
+          key={sortSeries ? JSON.stringify(seriesKeys) : undefined}
+          data={enhancedChartData}
+          margin={chartMargins}
+          stackOffset={stackOffset}
+          accessibilityLayer={false}
+        >
           {safeDisplayConfig.showGrid && <CartesianGrid strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />}
           <XAxis
             dataKey="name"
@@ -204,7 +213,8 @@ const AreaChart = React.memo(function AreaChart({
             iconType: 'rect',
             paddingTop: getLegendPaddingTop(xAxisProps.orientation, 10),
             onHover: setHoveredLegend,
-            onLeave: () => setHoveredLegend(null)
+            onLeave: () => setHoveredLegend(null),
+            keepSeriesOrder: sortSeries
           })}
           {!effectiveShouldStack && renderAreaGradientDefs(seriesKeys, colorPalette, gradientIdPrefix)}
           {renderAreaSeries({

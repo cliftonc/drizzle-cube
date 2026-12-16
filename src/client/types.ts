@@ -174,8 +174,12 @@ export interface ChartAxisConfig {
  * How a records-table column renders its value. Chosen per column in the chart
  * editor — never inferred from the data, so the same field can be a badge in one
  * dashboard and plain text in another.
+ *
+ * `plain` is offered only by a `columnFormats` option that sets `plainKind`.
+ * That chart shows a `plain` column as written, while `text` keeps the
+ * rendering of a column without a format.
  */
-export type ColumnFormatKind = 'text' | 'number' | 'date' | 'badge' | 'progress' | 'link'
+export type ColumnFormatKind = 'text' | 'plain' | 'number' | 'date' | 'badge' | 'progress' | 'link'
 
 export interface ColumnFormatConfig {
   kind: ColumnFormatKind
@@ -245,6 +249,7 @@ export interface ChartDisplayConfig {
   showAllXLabels?: boolean // Force all X-axis category labels to display (interval=0)
   xAxisLabels?: XAxisLabelMode // X-axis label orientation: 'auto' (default) horizontal when labels fit, else angled
   hideHeader?: boolean // Hide portlet header in non-edit mode
+  sortSeries?: boolean // Bar, Line, Area, Pie, Radar, Treemap: order series largest first (sum of absolute values over the x axis), so the largest gets the first palette colour and legend place. A Line chart in comparison mode ranks each dimension group, with Current before Prior. No effect on a Treemap with a series field or a Radar without xAxis/yAxis config. Unset follows features.sortSeries (default: false)
   
   // Pie chart specific display options
   innerRadius?: string // Inner radius for donut variant (e.g., '0%', '20%', '40%', '60%', '80%')
@@ -289,7 +294,7 @@ export interface ChartDisplayConfig {
   formatValue?: (value: number | null | undefined) => string // Custom value formatter function (takes precedence over prefix/suffix/decimals)
   valueColor?: string // Color for the KPI value (legacy)
   valueColorIndex?: number // Index of color from dashboard palette for KPI value
-  layout?: 'auto' | 'compact' // 'auto' scales the value to the portlet box; 'compact' uses a fixed type scale
+  layout?: 'auto' | 'compact' // 'auto' scales the value to the portlet box, and uses 'compact' when a card with height '100%' has a box less than 200px high; 'compact' uses a fixed type scale
   
   // KPI Delta specific display options
   positiveColorIndex?: number // Index of color from dashboard palette for positive changes
@@ -1041,6 +1046,7 @@ export interface FeaturesConfig {
   dateRangeFilter?: boolean // Offer dashboard date-range filters (the universal time filter): the "+ Date Range" button in edit mode, the date controls of the filter bar, and the chips of saved date-range filters. False removes them all, for a host that owns the time range; saved date-range filters still apply to queries (default: true)
   showDebug?: boolean // Show the "Debug chart configuration" button next to a dashboard card's title in edit mode (and in PortletContainer). False hides it; the debug data is still collected for the XLSX export (default: true)
   portletActionOrder?: PortletActionId[] // Order of the view-mode actions of a dashboard card, in the header and in the hover strip of a grouped card. Listed actions come first, in the listed order; the others follow in the default order. It changes the DOM order, so keyboard focus follows it. It does not show or hide an action (default: ['pauseRefresh', 'refresh', 'expand', 'copy', 'download'])
+  sortSeries?: boolean // Default for displayConfig.sortSeries on every chart that has no value of its own: Bar, Line, Area, Pie, Radar and Treemap order their series largest first (by total over the x axis), so the largest series gets the first palette colour. No effect on a Treemap with a series field or a Radar without xAxis/yAxis config. Saved configs do not change (default: false)
 }
 
 // Grid layout types (simplified)

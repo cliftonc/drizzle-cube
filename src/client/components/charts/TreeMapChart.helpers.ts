@@ -34,6 +34,24 @@ function seriesNumber(value: unknown): number {
   return typeof value === 'string' ? parseFloat(value) : (value as number)
 }
 
+/**
+ * Give each tile a palette colour by its position. With `sortSeries` the tiles
+ * are ordered largest first (ties keep their order), so the largest tile gets
+ * the first colour.
+ */
+function colorTilesByIndex(
+  tiles: { name: string; size: number }[],
+  colorPalette: ColorPalette | undefined,
+  sortSeries: boolean
+): TreemapDatum[] {
+  const ordered = sortSeries ? [...tiles].sort((a, b) => (b.size || 0) - (a.size || 0)) : tiles
+  return ordered.map((tile, index) => ({
+    ...tile,
+    fill: (colorPalette?.colors && colorPalette.colors[index % colorPalette.colors.length]) ||
+      CHART_COLORS[index % CHART_COLORS.length]
+  }))
+}
+
 export interface TreemapBuildResult {
   treemapData: TreemapDatum[]
   isNumericSeries: boolean
@@ -45,7 +63,8 @@ function buildFromConfig(
   data: Record<string, any>[],
   chartConfig: ChartAxisConfig,
   queryObject: CubeQuery | undefined,
-  colorPalette: ColorPalette | undefined
+  colorPalette: ColorPalette | undefined,
+  sortSeries: boolean
 ): TreemapBuildResult {
   const xAxisField = pickField(chartConfig.xAxis)
   const yAxisField = pickField(chartConfig.yAxis)
@@ -57,12 +76,8 @@ function buildFromConfig(
 
   if (!seriesField) {
     // No series grouping - use index-based colors
-    const treemapData = data.map((item, index) => ({
-      name: nameOf(item),
-      size: toNumber(item[yAxisField]),
-      fill: (colorPalette?.colors && colorPalette.colors[index % colorPalette.colors.length]) ||
-        CHART_COLORS[index % CHART_COLORS.length]
-    }))
+    const tiles = data.map((item) => ({ name: nameOf(item), size: toNumber(item[yAxisField]) }))
+    const treemapData = colorTilesByIndex(tiles, colorPalette, sortSeries)
     return { treemapData, isNumericSeries: false, seriesField }
   }
 
@@ -109,7 +124,8 @@ function legacyName(value: unknown): string {
 /** Build treemap rows by auto-detecting name/size fields (legacy format). */
 function buildFromAutoDetect(
   data: Record<string, any>[],
-  colorPalette: ColorPalette | undefined
+  colorPalette: ColorPalette | undefined,
+  sortSeries: boolean
 ): TreemapBuildResult | null {
   const firstRow = data[0]
   const keys = Object.keys(firstRow)
@@ -130,29 +146,27 @@ function buildFromAutoDetect(
 
   if (!sizeField) return null
 
-  const treemapData = data.map((item, index) => ({
-    name: legacyName(item[nameField]),
-    size: toNumber(item[sizeField]),
-    fill: (colorPalette?.colors && colorPalette.colors[index % colorPalette.colors.length]) ||
-      CHART_COLORS[index % CHART_COLORS.length]
-  }))
+  const tiles = data.map((item) => ({ name: legacyName(item[nameField]), size: toNumber(item[sizeField]) }))
+  const treemapData = colorTilesByIndex(tiles, colorPalette, sortSeries)
   return { treemapData, isNumericSeries: false, seriesField: undefined }
 }
 
 /**
  * Build treemap data (config or auto-detect), then drop non-positive sizes.
- * Returns `null` when the legacy path can't find a usable size field.
+ * `sortSeries` orders the tiles of a treemap without a series field largest
+ * first. Returns `null` when the legacy path can't find a usable size field.
  */
 export function buildTreemapData(
   data: Record<string, any>[],
   chartConfig: ChartAxisConfig | undefined,
   queryObject: CubeQuery | undefined,
-  colorPalette: ColorPalette | undefined
+  colorPalette: ColorPalette | undefined,
+  sortSeries = false
 ): TreemapBuildResult | null {
   const result =
     chartConfig?.xAxis && chartConfig?.yAxis
-      ? buildFromConfig(data, chartConfig, queryObject, colorPalette)
-      : buildFromAutoDetect(data, colorPalette)
+      ? buildFromConfig(data, chartConfig, queryObject, colorPalette, sortSeries)
+      : buildFromAutoDetect(data, colorPalette, sortSeries)
 
   if (!result) return null
 

@@ -17,7 +17,8 @@ export interface RadarShape {
 function shapeFromChartConfig(
   data: any[],
   chartConfig: any,
-  queryObject: any
+  queryObject: any,
+  sortSeries: boolean
 ): RadarShape {
   const xAxisField = Array.isArray(chartConfig.xAxis) ? chartConfig.xAxis[0] : chartConfig.xAxis
   const yAxisFields = Array.isArray(chartConfig.yAxis) ? chartConfig.yAxis : [chartConfig.yAxis]
@@ -28,7 +29,9 @@ function shapeFromChartConfig(
     xAxisField,
     yAxisFields,
     queryObject,
-    seriesFields
+    seriesFields,
+    undefined,
+    { sortSeries }
   )
   return { radarData, seriesKeys }
 }
@@ -76,10 +79,13 @@ function shapeFromLegacy(data: any[], queryObject: any): RadarShape {
   return { radarData, seriesKeys: ['value'] }
 }
 
-/** Shape rows for the radar chart via config-driven or legacy auto-detection. */
-export function buildRadarData(data: any[], chartConfig: any, queryObject: any): RadarShape {
+/**
+ * Shape rows for the radar chart via config-driven or legacy auto-detection.
+ * `sortSeries` orders dimension series largest first (config-driven only).
+ */
+export function buildRadarData(data: any[], chartConfig: any, queryObject: any, sortSeries = false): RadarShape {
   if (chartConfig?.xAxis && chartConfig?.yAxis) {
-    return shapeFromChartConfig(data, chartConfig, queryObject)
+    return shapeFromChartConfig(data, chartConfig, queryObject, sortSeries)
   }
   return shapeFromLegacy(data, queryObject)
 }

@@ -42,6 +42,10 @@ interface ColumnFormatsEditorProps {
   colorPalette?: ColorPalette
   /** Shows the colour band picker on progress columns — see `DisplayOptionConfig.progressBands`. */
   progressBands?: boolean
+  /** Lists a Plain kind after Text — see `DisplayOptionConfig.plainKind`. */
+  plainKind?: boolean
+  /** The help under a link column's URL template — see `DisplayOptionConfig.linkTemplateHelp`. */
+  linkTemplateHelp?: string
   onChange: (value: Record<string, ColumnFormatConfig> | undefined) => void
   t: (key: string, params?: Record<string, string | number>) => string
 }
@@ -53,6 +57,8 @@ export default function ColumnFormatsEditor({
   columns: resolveColumns,
   colorPalette,
   progressBands = false,
+  plainKind = false,
+  linkTemplateHelp,
   onChange,
   t
 }: ColumnFormatsEditorProps) {
@@ -71,6 +77,10 @@ export default function ColumnFormatsEditor({
       </p>
     )
   }
+
+  const kinds = plainKind
+    ? KINDS.flatMap((kind): ColumnFormatKind[] => (kind === 'text' ? ['text', 'plain'] : [kind]))
+    : KINDS
 
   const commit = (column: string, format: ColumnFormatConfig | undefined) => {
     const next = { ...value }
@@ -91,10 +101,12 @@ export default function ColumnFormatsEditor({
           key={column}
           column={column}
           format={value[column] ?? { kind: 'text' }}
+          kinds={kinds}
           fallbackLabel={getFieldLabel(column)}
           isOpen={expanded === column}
           colorPalette={colorPalette}
           showProgressBands={progressBands}
+          linkTemplateHelp={linkTemplateHelp}
           onToggle={() => setExpanded(expanded === column ? null : column)}
           onChange={(format) => commit(column, format)}
           t={t}
@@ -107,10 +119,12 @@ export default function ColumnFormatsEditor({
 interface ColumnFormatRowProps {
   column: string
   format: ColumnFormatConfig
+  kinds: ColumnFormatKind[]
   fallbackLabel: string
   isOpen: boolean
   colorPalette?: ColorPalette
   showProgressBands: boolean
+  linkTemplateHelp?: string
   onToggle: () => void
   onChange: (format: ColumnFormatConfig) => void
   t: (key: string, params?: Record<string, string | number>) => string
@@ -119,10 +133,12 @@ interface ColumnFormatRowProps {
 /** One collapsible column, with the controls its chosen kind needs. */
 function ColumnFormatRow({
   format,
+  kinds,
   fallbackLabel,
   isOpen,
   colorPalette,
   showProgressBands,
+  linkTemplateHelp,
   onToggle,
   onChange,
   t
@@ -142,12 +158,13 @@ function ColumnFormatRow({
 
       {isOpen && (
         <div className="dc:px-2 dc:py-2 dc:space-y-2 dc:border-t border-dc-border">
-          <KindSelector kind={format.kind} onSelect={(kind) => onChange({ ...format, kind })} t={t} />
+          <KindSelector kind={format.kind} kinds={kinds} onSelect={(kind) => onChange({ ...format, kind })} t={t} />
 
           <KindControls
             format={format}
             colorPalette={colorPalette}
             showProgressBands={showProgressBands}
+            linkTemplateHelp={linkTemplateHelp}
             onChange={onChange}
             t={t}
           />
@@ -170,17 +187,19 @@ function ColumnFormatRow({
   )
 }
 
-/** The controls specific to a format kind. `text` needs none. */
+/** The controls specific to a format kind. `text` and `plain` need none. */
 function KindControls({
   format,
   colorPalette,
   showProgressBands,
+  linkTemplateHelp = 'chart.recordsTable.columnFormats.linkTemplateHelp',
   onChange,
   t
 }: {
   format: ColumnFormatConfig
   colorPalette?: ColorPalette
   showProgressBands: boolean
+  linkTemplateHelp?: string
   onChange: (format: ColumnFormatConfig) => void
   t: (key: string, params?: Record<string, string | number>) => string
 }) {
@@ -232,7 +251,7 @@ function KindControls({
           className="dc:w-full dc:px-2 dc:py-1 dc:text-sm dc:border border-dc-border dc:rounded-sm bg-dc-surface text-dc-text"
         />
         <span className="dc:block dc:text-xs text-dc-text-muted">
-          {t('chart.recordsTable.columnFormats.linkTemplateHelp')}
+          {t(linkTemplateHelp)}
         </span>
       </label>
     )
@@ -300,16 +319,18 @@ function ProgressControls({
 
 function KindSelector({
   kind,
+  kinds,
   onSelect,
   t
 }: {
   kind: ColumnFormatKind
+  kinds: ColumnFormatKind[]
   onSelect: (kind: ColumnFormatKind) => void
   t: (key: string) => string
 }) {
   return (
     <div className="dc:flex dc:border border-dc-border dc:rounded-sm dc:overflow-hidden">
-      {KINDS.map(candidate => (
+      {kinds.map(candidate => (
         <button
           key={candidate}
           type="button"

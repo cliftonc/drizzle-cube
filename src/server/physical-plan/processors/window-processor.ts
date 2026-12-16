@@ -118,7 +118,8 @@ function buildPostAggregationWindowExpression(
     if (cteInfo && cteInfo.cteAlias) {
       // Check if this dimension is in the CTE's selections (time dimensions are included)
       // We reference the CTE's pre-computed column directly
-      return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`
+      const cteColumn = cteInfo.timeBucketAliases?.get(fieldName) ?? fieldName
+      return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(cteColumn)}`
     }
     return null
   }

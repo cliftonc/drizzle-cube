@@ -2,6 +2,7 @@
  * Co-located data/config helpers for BubbleChart (no D3 side effects here).
  */
 import { formatTimeValue, getFieldGranularity, parseNumericValue, isValidNumericValue } from '../../utils/chartUtils.js'
+import { parseTimestampParts } from '../../utils/timeValueFormatting.js'
 import type { AxisFormatConfig, ChartAxisConfig, ChartDisplayConfig, CubeQuery } from '../../types.js'
 
 export interface BubbleData {
@@ -72,8 +73,12 @@ function resolveXValue(
 ): { xNum: number; xLabel: string } {
   if (isTimeDimension && rawXValue) {
     const dateStr = String(rawXValue)
+    // Parse as formatTimeValue does, so the point sits where its label says.
     let date: Date
-    if (dateStr.match(/^\d{4}-\d{2}-\d{2}[T ]/)) {
+    const parts = parseTimestampParts(dateStr)
+    if (parts) {
+      date = parts.date
+    } else if (dateStr.match(/^\d{4}-\d{2}-\d{2}[T ]/)) {
       let isoStr = dateStr
       if (dateStr.includes(' ')) {
         isoStr = dateStr.replace(' ', 'T').replace('+00', 'Z').replace(/\+\d{2}:\d{2}$/, 'Z')

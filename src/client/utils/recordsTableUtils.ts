@@ -149,6 +149,8 @@ type CellRenderer = (
 
 const RENDERERS: Record<Exclude<ColumnFormatKind, 'badge'>, CellRenderer> = {
   text: renderText,
+  // The table lists no Plain kind, but a card from a chart that lists one keeps it.
+  plain: value => ({ kind: 'text', text: typeof value === 'number' ? String(value) : stringify(value) }),
   number: renderNumber,
   date: renderDate,
   progress: renderProgress,
