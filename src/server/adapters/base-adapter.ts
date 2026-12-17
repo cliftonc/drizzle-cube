@@ -5,7 +5,7 @@
  */
 
 import { is, sql, SQL, StringChunk, type AnyColumn } from 'drizzle-orm'
-import { parseIsoDuration, type IsoDuration } from '../../shared/iso-duration.js'
+import { parseIsoDuration } from '../../shared/iso-duration.js'
 import type { TimeGranularity } from '../types/index.js'
 import { buildWindowOverClause, buildWindowExpression, standardSortKey, type WindowSortKey } from './window-function-builder.js'
 
@@ -647,7 +647,14 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
    * @param duration - ISO 8601 duration string (e.g., "P7D", "P1W", "PT1H30M", "P1DT2H")
    * @returns Parsed duration components
    */
-  protected parseISODuration(duration: string): IsoDuration {
+  protected parseISODuration(duration: string): {
+    years: number
+    months: number
+    days: number
+    hours: number
+    minutes: number
+    seconds: number
+  } {
     const parsed = parseIsoDuration(duration)
     if (!parsed) {
       throw new Error(`Invalid ISO 8601 duration format: ${duration}`)
