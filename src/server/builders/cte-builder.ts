@@ -567,6 +567,9 @@ export class CTEBuilder {
     if (sourceIsJunction) return undefined
     for (const cte of plan.preAggregationCTEs ?? []) {
       if (cte.cube.name === target.cube.name) continue
+      // Another cube may expose this column through its own joins. Only
+      // the cube on the planned edge can supply the row we joined from.
+      if (sourceCubeName && cte.cube.name !== sourceCubeName) continue
       // With absorbed cubes, the CTE's join keys are columns of those, which can be read outside too
       const ownKey = cte.intermediateJoins?.length ? undefined : cte.joinKeys.find(each => each.targetColumnObj === column)
       const key = ownKey?.targetColumn ??

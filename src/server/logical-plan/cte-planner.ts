@@ -309,7 +309,7 @@ export class CTEPlanner {
       // These keys are columns of an absorbed cube, so they get names of their own: the CTE
       // cube can have a column or dimension with the same name.
       correctJoinKeys: orientJoinKeys(path[0].joinDef.on, path[0].reversed)
-        .map(key => ({ ...key, targetColumn: `__key_${key.targetColumn}` }))
+        .map(key => ({ ...key, sourceCubeName: path[0].sourceCubeName, targetColumn: `__key_${key.targetColumn}` }))
     }
   }
 

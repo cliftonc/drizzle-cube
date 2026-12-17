@@ -78,6 +78,8 @@ interface LayerOptions {
   itemsToParcels?: boolean
   /** Join Tags to an invoice of its own, while Orders still reaches Tags through Parcels */
   tagsToInvoices?: boolean
+  /** Invoices also exposes the order from its own join. */
+  invoiceOrder?: boolean
   /** Join Orders to Items directly too, while Orders still reaches Items through Parcels */
   ordersToItems?: boolean
   /** Join Tags and Items to each other too, while Parcels still has both */
@@ -147,11 +149,18 @@ function createLayer(options: LayerOptions = {}) {
     }
   })
   const invoicesCube: Cube = defineCube('Invoices', {
-    sql: ctx => ({ from: invoices, where: eq(invoices.org, tenant(ctx)) }),
+    sql: ctx => ({
+      from: invoices,
+      where: eq(invoices.org, tenant(ctx)),
+      joins: options.invoiceOrder ? [{ table: orders, type: 'inner', on: eq(invoices.orderId, orders.id) }] : undefined
+    }),
     joins: options.tagsAndItems === 'tags have invoices with items' ? {
       Items: { targetCube: () => itemsCube, relationship: 'hasMany', on: [{ source: invoices.id, target: items.quantity }] }
     } : {},
-    dimensions: { id: primaryKey(invoices.id) },
+    dimensions: {
+      id: primaryKey(invoices.id),
+      ...(options.invoiceOrder && { order: dimension('order', orders.id) })
+    },
     measures: { count: { name: 'count', type: 'count', sql: invoices.id } }
   })
   const depotsCube: Cube = defineCube('Depots', {
@@ -249,6 +258,12 @@ describe('Measures past a joined cube, on exact rows', () => {
     const { data } = await layer.executeMultiCubeQuery(query, { org: 1 })
     return data.map(row => members.map(member => row[member])).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
   }
+
+  it('joins parcels to their order even when the invoice subtotal exposes the same order column', async () => {
+    const layer = createLayer({ invoiceOrder: true })
+    const query = { dimensions: ['Orders.id'], measures: ['Parcels.count', 'Invoices.count'] }
+    expect(await rows(query, layer)).toEqual([[1, 3, 2], [2, 2, 1], [3, 0, 0], [4, 1, 0], [5, 1, 0]])
+  })
 
   describe('a dimension on the cube in between', () => {
     const perCarrier = [

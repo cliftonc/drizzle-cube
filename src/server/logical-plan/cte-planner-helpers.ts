@@ -106,6 +106,7 @@ export function primaryKeyJoinKeys(cube: Cube, target: Cube): CTEJoinKey[] {
     throw new Error(t('server.errors.join.comparisonNeedsPrimaryKey', { cube: cube.name, target: target.name }))
   }
   return columns.map(column => ({
+    sourceCubeName: cube.name,
     sourceColumn: column.name,
     targetColumn: `__key_${column.name}`,
     sourceColumnObj: column,
