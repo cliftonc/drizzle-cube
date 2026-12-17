@@ -788,6 +788,7 @@
   "server.errors.funnelValidationFailed": "Funnel validation failed: {errors}",
   "server.errors.flowValidationFailed": "Flow validation failed: {errors}",
   "server.errors.retentionValidationFailed": "Retention validation failed: {errors}",
+  "server.errors.join.measureFromMany": "Measure '{member}' reads a column from '{cube}', where several records can match. Define the measure on '{cube}' instead.",
   "server.errors.join.totalsRepeatPerLink": "Cubes '{cubeName}' and '{otherCube}' are both linked through the table '{table}'. In one query, every link of one would repeat the totals for each link of the other. Use them in separate queries.",
   "server.errors.join.hiddenRowsUnclear": "Cube '{cubeName}' has its own joins and no primary key, and its access rule has raw SQL or a subquery, so a total through it could include rows that the rule hides. Add a primaryKey dimension to '{cubeName}'.",
   "server.errors.join.tableUsedTwice": "Cubes '{cubeName}' and '{otherCube}' read the same table '{table}' but join it differently, so one query cannot use both. Give the table its own name in one of the cubes, for example with alias(table, 'name').",

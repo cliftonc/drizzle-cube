@@ -1,4 +1,4 @@
-import { and } from 'drizzle-orm'
+import { and, Column, is } from 'drizzle-orm'
 import { buildSemiJoinCondition, toKeyPairs } from './semi-join.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DrizzleSqlBuilder } from './drizzle-sql-builder.js'
@@ -20,11 +20,15 @@ import type {
   MultiFactMerge,
   JoinRef
 } from '../logical-plan/index.js'
+import { refusal } from '../validation-diagnostic.js'
+import { cubeJoinRelation } from './join-relation.js'
+import { visibleRows } from './visible-rows.js'
+import { measureOf, neededTotals } from './processors/merged-totals.js'
 import { t } from '../../i18n/runtime.js'
 import { measureDependencies } from '../measure-classification.js'
 import { collectDimensionCubeNames } from '../logical-plan/cte-planner-helpers.js'
 import { withOwnTableCubes } from './own-table-cubes.js'
-import { buildRegularJoinCondition, expandBelongsToManyJoin, resolveCubeBase } from '../cube-utils.js'
+import { buildRegularJoinCondition, expandBelongsToManyJoin, getPrimaryKeyDimensions, hasOwnComparison, resolveCubeBase } from '../cube-utils.js'
 import {
   buildCTEState,
   buildModifiedSelections,
@@ -301,6 +305,7 @@ export class DrizzlePlanBuilder {
     // Merged groups are built one by one, so this applies to each of them
     queryPlan = preserveOuterGroups(queryPlan, query, context)
     queryPlan = withOwnTableCubes(preserveOptionalChildren(queryPlan, query, context), query, context)
+    queryPlan = withParentMeasures(queryPlan, query, context)
 
     const regroupedQuery = buildRegroupedTotalsQuery(
       queryPlan, query, context, deps, plan => this.prepareRows(plan, query, context, deps)
@@ -437,4 +442,46 @@ function preserveOptionalChildren(plan: PhysicalQueryPlan, query: SemanticQuery,
   })
   const scoped = <T extends { cube: Cube }>(entry: T) => ({ ...entry, cube: children.get(entry.cube.name) ?? entry.cube })
   return { ...plan, joinCubes: joinCubes.map(scoped), preAggregationCTEs: plan.preAggregationCTEs?.map(scoped) }
+}
+
+/**
+ * A child measure can sum a parent's column once per child. The outer
+ * join cannot supply it inside the child's subtotal. Follow that same
+ * join back to one visible parent, only when its whole key is known.
+ */
+function withParentMeasures(plan: PhysicalQueryPlan, query: SemanticQuery, context: QueryContext): PhysicalQueryPlan {
+  if (!plan.preAggregationCTEs?.length) return plan
+  const cubes = getCubesFromPlan(plan)
+  const columns = neededTotals(query, cubes).flatMap(member => {
+    const column = measureOf(member, cubes)?.sql
+    return is(column, Column) ? [{ member, owner: member.split('.')[0], table: column.table }] : []
+  })
+  if (!columns.length) return plan
+  const preAggregationCTEs = plan.preAggregationCTEs.map(cte => {
+    const child = cte.cube
+    const join = plan.joinCubes.find(entry => entry.cube.name === child.name)
+    if (join?.relationship !== 'hasMany' || !join.link?.from || hasOwnComparison(join.link.on)) return cte
+    const parent = cubes.get(join.link.from)
+    if (!parent) return cte
+    const source = resolveCubeBase(parent, context)
+    const target = child.sql(context)
+    if (target.from === source.from) return cte
+    const ambiguous = columns.find(({ owner, table }) => owner === parent.name && table === target.from &&
+      !source.joins?.some(own => own.table === table))
+    if (ambiguous) {
+      throw refusal({ key: 'server.errors.join.measureFromMany', params: { member: ambiguous.member, cube: child.name } })
+    }
+    if (!columns.some(({ owner, table }) => owner === child.name && table === source.from) ||
+        target.joins?.some(own => own.table === source.from) || cte.intermediateJoins?.length) return cte
+    const key = getPrimaryKeyDimensions(parent)
+    if (!key.length || !key.every(field =>
+      cte.joinKeys.some(pair => pair.sourceColumnObj === parent.dimensions[field].sql)
+    )) return cte
+    const visible = visibleRows(parent, source, '__measure_parent', context)
+    const on = and(join.joinCondition, visible.where)!
+    const joins = [...(target.joins ?? []), { table: cubeJoinRelation(visible), type: 'left' as const, on }]
+    // Only the subtotal needs the extra join. The outer query already has the parent.
+    return { ...cte, cube: { ...child, sql: () => ({ ...target, joins }) } }
+  })
+  return { ...plan, preAggregationCTEs }
 }

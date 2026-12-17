@@ -199,7 +199,10 @@ function createLayer(options: LayerOptions = {}) {
       carrier: dimension('carrier', parcels.carrier),
       ...(options.ownJoins?.Parcels && { depotCity: dimension('depotCity', depots.city) })
     },
-    measures: { count: { name: 'count', type: 'count', sql: parcels.id } }
+    measures: {
+      count: { name: 'count', type: 'count', sql: parcels.id },
+      orderNumbers: { name: 'orderNumbers', type: 'sum', sql: orders.id }
+    }
   })
   const ordersCube: Cube = defineCube('Orders', {
     sql: ctx => ({ from: orders, joins: options.ownJoins?.Orders, where: eq(orders.org, tenant(ctx)) }),
@@ -221,7 +224,10 @@ function createLayer(options: LayerOptions = {}) {
       Invoices: { targetCube: () => invoicesCube, relationship: 'hasMany', on: [{ source: orders.id, target: invoices.orderId }] }
     },
     dimensions: { id: primaryKey(orders.id), region: dimension('region', orders.region) },
-    measures: { count: { name: 'count', type: 'count', sql: orders.id } }
+    measures: {
+      count: { name: 'count', type: 'count', sql: orders.id },
+      parcelNumbers: { name: 'parcelNumbers', type: 'sum', sql: parcels.id }
+    }
   })
   const campaignsCube: Cube = defineCube('Campaigns', {
     sql: ctx => ({ from: campaigns, where: eq(campaigns.org, tenant(ctx)) }),
@@ -258,6 +264,19 @@ describe('Measures past a joined cube, on exact rows', () => {
     const { data } = await layer.executeMultiCubeQuery(query, { org: 1 })
     return data.map(row => members.map(member => row[member])).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
   }
+
+  it('reads the order once per parcel inside the parcel subtotal, also beside another collection', async () => {
+    const query = { dimensions: ['Orders.region'], measures: ['Parcels.count', 'Parcels.orderNumbers'] }
+    // North has three parcels on order 1 and one on order 4.
+    expect(await rows(query)).toEqual([['East', 1, 5], ['North', 4, 7], ['South', 2, 4], ['West', 0, null]])
+    expect(await rows({ ...query, measures: [...query.measures, 'Invoices.count'] }))
+      .toEqual([['East', 1, 5, 0], ['North', 4, 7, 2], ['South', 2, 4, 1], ['West', 0, null, 0]])
+  })
+
+  it('refuses an order measure that needs a single parcel when several can match', async () => {
+    await expect(rows({ dimensions: ['Orders.region'], measures: ['Orders.parcelNumbers', 'Parcels.count'] }))
+      .rejects.toThrow(/Orders.parcelNumbers.*Parcels/)
+  })
 
   it('joins parcels to their order even when the invoice subtotal exposes the same order column', async () => {
     const layer = createLayer({ invoiceOrder: true })
@@ -609,7 +628,10 @@ describe('Measures past a joined cube, on the test engine', () => {
         }
       },
       dimensions: { id: primaryKey(employees.id), name: dimension('name', employees.name) },
-      measures: { count: { name: 'count', type: 'count', sql: employees.id } }
+      measures: {
+        count: { name: 'count', type: 'count', sql: employees.id },
+        allocatedBudget: { name: 'allocatedBudget', type: 'sum', sql: departments.budget }
+      }
     })
     const departmentsCube: Cube = defineCube('Departments', {
       sql: ctx => ({ from: departments, where: eq(departments.organisationId, ctx.securityContext.organisationId) }),
@@ -670,6 +692,15 @@ describe('Measures past a joined cube, on the test engine', () => {
   const teamsOf = (employee: Row) => membershipRows
     .filter(row => Number(row.employeeId) === Number(employee.id))
     .map((row): [unknown, number] => [row.teamId, 1])
+
+  it('sums a parent column once for each visible employee', async () => {
+    const expected = totals(department => String(department.name), employee => {
+      const department = departmentRows.find(row => Number(row.id) === Number(employee.departmentId))!
+      return [[employee.id, Number(department.budget)]]
+    })
+    expect(Object.values(expected).some(value => value > 0)).toBe(true)
+    expect(await grouped({ measures: ['Employees.allocatedBudget'], dimensions: ['Departments.name'] })).toEqual(expected)
+  })
 
   it('groups by the cube in between', async () => {
     const expected = totals(

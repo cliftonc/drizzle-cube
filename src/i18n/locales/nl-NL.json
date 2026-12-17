@@ -788,6 +788,7 @@
   "server.errors.funnelValidationFailed": "Funnel validatie mislukt: {errors}",
   "server.errors.flowValidationFailed": "Flow validatie mislukt: {errors}",
   "server.errors.retentionValidationFailed": "Retentie validatie mislukt: {errors}",
+  "server.errors.join.measureFromMany": "Maatstaf '{member}' leest een kolom van '{cube}', waar meerdere records kunnen overeenkomen. Definieer de maatstaf op '{cube}'.",
   "server.errors.join.totalsRepeatPerLink": "Cubes '{cubeName}' en '{otherCube}' zijn allebei gekoppeld via de tabel '{table}'. In één query zou elke koppeling van de ene de totalen herhalen voor elke koppeling van de andere. Gebruik ze in aparte query's.",
   "server.errors.join.hiddenRowsUnclear": "Cube '{cubeName}' heeft eigen joins en geen primaire sleutel, en de toegangsregel bevat ruwe SQL of een subquery. Een totaal via deze cube kan daardoor rijen meetellen die de regel verbergt. Voeg een primaryKey-dimensie toe aan '{cubeName}'.",
   "server.errors.join.tableUsedTwice": "Cubes '{cubeName}' en '{otherCube}' lezen dezelfde tabel '{table}' maar koppelen die verschillend, dus één query kan ze niet samen gebruiken. Geef de tabel in een van de cubes een eigen naam, bijvoorbeeld met alias(table, 'name').",
