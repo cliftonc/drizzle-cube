@@ -164,6 +164,8 @@ eventType: {
 
 An unmapped event such as `reopened` gets an amber **Other** badge. The filter picker shows **Other (reopened)** and filters by the stored ID `reopened`.
 
+To use the same labels and colours in your own components, import `getDimensionCategories`, `getCategory` and `createCategoryLabeler` from `drizzle-cube/client/utils`.
+
 ### 3. Create an API Server
 
 ```typescript

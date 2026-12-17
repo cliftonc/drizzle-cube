@@ -2,6 +2,10 @@ import type { CubeMetaCube } from '../types.js'
 import { CHART_COLORS } from './chartConstants.js'
 import { isDiscardedFilterValue } from '../../shared/filter-values.js'
 
+/**
+ * The `categories` and `unmappedValueDisplay` of a string dimension, as the
+ * cube metadata sends them.
+ */
 export interface CategoryPresentation {
   categories?: Readonly<Record<string, unknown>>
   unmappedValueDisplay?: unknown
@@ -15,6 +19,14 @@ function hasCategoryPresentation(meta: unknown): meta is CategoryPresentation {
   )
 }
 
+/**
+ * Reads the label and colour settings of a string dimension.
+ *
+ * @param meta - The cube metadata, or null before it loads.
+ * @param member - The full member name, for example `Orders.status`.
+ * @param dimensionAnnotations - The `dimensionAnnotations` of a result, read when the metadata has no settings.
+ * @returns The settings, or undefined when the member has none.
+ */
 export function getDimensionCategories(
   meta: { cubes: Array<Pick<CubeMetaCube, 'name' | 'dimensions'>> } | null | undefined,
   member: string,
@@ -31,7 +43,14 @@ export function getDimensionCategories(
   }
 }
 
-/** Distinguish values with shared labels without changing their stored IDs. */
+/**
+ * Creates a function that labels the values of one column. When two values
+ * get the same label, it adds the stored ID, so each label stays unique.
+ *
+ * @param presentation - The settings from `getDimensionCategories`.
+ * @param values - Every value that the column shows.
+ * @returns A function from a stored value to its label.
+ */
 export function createCategoryLabeler(presentation: CategoryPresentation | undefined, values: readonly unknown[]) {
   if (!presentation) return String
 
@@ -88,6 +107,16 @@ export function createCategoryLabeler(presentation: CategoryPresentation | undef
   }
 }
 
+/**
+ * Resolves the label and colour of one stored value. A `paletteIndex` colour
+ * uses the palette swatch, or its fallback.
+ *
+ * @param presentation - The settings from `getDimensionCategories`.
+ * @param value - The stored value.
+ * @param paletteColors - The colours of the active palette.
+ * @param formatUnmappedLabel - The label of a value that uses `unmappedValueDisplay`, for example from `createCategoryLabeler`.
+ * @returns The label and colour, or undefined when no setting matches the value.
+ */
 export function getCategory(
   presentation: CategoryPresentation | undefined,
   value: unknown,
