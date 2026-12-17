@@ -195,6 +195,19 @@ export class JoinPlanner {
       : joinDef.relationship
 
     if (effectiveRelationship === 'belongsToMany' && joinDef.through) {
+      const through = joinDef.through
+      if (reversed) {
+        // Normalize both legs once for the CTE, existence and regular join
+        // builders. A custom comparison still takes its declared arguments.
+        const flip = (keys: CubeJoin['on']): CubeJoin['on'] => keys.map(({ source, target, as }) => ({
+          source: target, target: source, as: as && ((left, right) => as(right, left))
+        }))
+        const sourceKey = flip(through.targetKey)
+        joinDef = {
+          ...joinDef, targetCube: cube, on: sourceKey,
+          through: { ...through, sourceKey, targetKey: flip(through.sourceKey) }
+        }
+      }
       // Emit a symbolic junction join. belongsToMany uses a single resolved join type.
       const junctionJoinType = getJoinType('belongsToMany', joinDef.sqlJoinType) as 'inner' | 'left' | 'right' | 'full'
 
@@ -207,7 +220,7 @@ export class JoinPlanner {
         sourceCubeName: pathFromCube,
         relationship: 'belongsToMany',
         junctionTable: {
-          table: joinDef.through.table,
+          table: through.table,
           alias: `junction_${toCube.toLowerCase()}`,
           joinType: junctionJoinType,
           sourceCubeName: pathFromCube

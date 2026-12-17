@@ -89,10 +89,9 @@ export class JoinPathResolver {
    * Build reverse adjacency index: for each cube's outgoing join A→B,
    * store an entry under B pointing back to A.
    *
-   * Excludes belongsToMany joins because reversing them requires swapping
-   * sourceKey/targetKey in the junction table configuration, which is
-   * error-prone. The 2-hop forward path through the junction table handles
-   * these relationships correctly.
+   * A canonical inner junction links the same records in either direction.
+   * Walking it backwards avoids pairing unrelated records through a shared
+   * parent. Optional junctions keep their declared direction.
    */
   private buildReverseIndex(): Map<string, Array<{ definingCube: string; joinDef: CubeJoin }>> {
     const index = new Map<string, Array<{ definingCube: string; joinDef: CubeJoin }>>()
@@ -101,13 +100,11 @@ export class JoinPathResolver {
       if (!cube.joins) continue
 
       for (const [, joinDef] of Object.entries(cube.joins)) {
-        // Skip belongsToMany — reversing junction table joins is complex
-        // and already handled by the forward 2-hop path
-        if (joinDef.relationship === 'belongsToMany') continue
-
         const resolvedTarget = resolveCubeReference(joinDef.targetCube, this.cubes)
         if (!resolvedTarget) continue
         const targetName = resolvedTarget.name
+        if (joinDef.relationship === 'belongsToMany' &&
+            (!joinDef.through || joinDef.sqlJoinType !== 'inner' || !joinDef.preferredFor?.includes(targetName))) continue
 
         let entries = index.get(targetName)
         if (!entries) {
@@ -207,6 +204,7 @@ export class JoinPathResolver {
     // --- Reverse edges: incoming joins that target currentCube ---
     const incomingJoins = this.reverseIndex.get(currentCube) || []
     for (const { definingCube, joinDef } of incomingJoins) {
+      if (joinDef.through && result.some(edge => edge.nextCube === definingCube && !edge.step.reversed)) continue
       result.push({
         nextCube: definingCube,
         step: { fromCube: currentCube, toCube: definingCube, joinDef, reversed: true }

@@ -977,6 +977,47 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     ])
   })
 
+  it('keeps the same empty groups for a column and a computed filter that both require a match', async () => {
+    const query = { dimensions: ['Branches.id'], measures: ['Branches.budget', 'Members.count'], order: { 'Branches.id': 'asc' } as const }
+    const plain = await run({ ...query, filters: [only('Members.branch', 'north')] })
+    expect(plain.map(row => [row['Branches.id'], row['Members.count']])).toEqual([['empty', 0], ['north', 2], ['south', 0]])
+    expect(await run({ ...query, filters: [only('Members.branchOrNone', 'north')] })).toEqual(plain)
+  })
+
+  it('follows a preferred membership back to clubs instead of pairing everyone at the same branch', async () => {
+    db.exec(`
+      ALTER TABLE clubs ADD COLUMN branch TEXT DEFAULT 'north';
+      ALTER TABLE memberships ADD COLUMN org INTEGER DEFAULT 1;
+      INSERT INTO memberships VALUES ('film', 'c', 2);
+    `)
+    const members = sqliteTable('members', { id: text() })
+    const programs = sqliteTable('clubs', { id: text(), org: integer(), branch: text() })
+    const links = sqliteTable('memberships', { club: text(), member: text(), org: integer() })
+    layer.registerCube(defineCube('Programs', {
+      sql: ctx => ({ from: programs, where: eq(programs.org, Number(ctx.securityContext.org)) }),
+      dimensions: { id: { name: 'id', type: 'string', sql: programs.id, primaryKey: true } },
+      measures: { count: { name: 'count', type: 'count', sql: programs.id } },
+      joins: {
+        Branches: { targetCube: 'Branches', relationship: 'belongsTo', on: [{ source: programs.branch, target: branches.id }] },
+        Members: {
+          targetCube: 'Members', relationship: 'belongsToMany', sqlJoinType: 'inner', preferredFor: ['Members'], on: [],
+          through: {
+            table: links,
+            sourceKey: [{ source: programs.id, target: links.club }],
+            targetKey: [{ source: links.member, target: members.id }],
+            securitySql: ctx => eq(links.org, Number(ctx.org))
+          }
+        }
+      }
+    }))
+    for (const measures of [['Badges.awards', 'Members.count'], ['Members.count', 'Badges.awards']]) {
+      expect(await run({ measures, dimensions: ['Programs.id'], order: { 'Programs.id': 'asc' } })).toEqual([
+        { 'Programs.id': 'chess', 'Badges.awards': 3, 'Members.count': 2 },
+        { 'Programs.id': 'film', 'Badges.awards': 2, 'Members.count': 1 }
+      ])
+    }
+  })
+
   it('checks a computed filter against a missing row of an aliased table', async () => {
     layer = newLayer()
     registerLibrary(layer, { membersAlias: 'borrowers' })

@@ -347,6 +347,16 @@ describe('One table joined twice in a query', () => {
         .toEqual(sorted(visible.map(([id, department]) => [id, department, 1])))
     })
 
+    it('refuses to reuse a narrower own join for the full set of departments', async () => {
+      const hidden = (await pairs()).find(([, department]) => department !== null)![1]!
+      const cube = named()
+      const cubes = [employeesIn(cube, 'inner', () => and(sameKey(), ne(departments.id, hidden))!), cube]
+      const dimensions = ['Employees.id', 'Departments.id']
+      expect((await run(cubes, { dimensions })).some(([, department]) => department === hidden)).toBe(true)
+      await expect(run(cubes, { dimensions, measures: ['Employees.count'] }))
+        .rejects.toThrow(/read the same table 'departments'/)
+    })
+
     it('refuses to read a different key from an own join that must stay in the query', async () => {
       const hidden = (await pairs()).find(([, department]) => department !== null)![1]!
       const cube = named(hidden)

@@ -7,7 +7,7 @@ import { isPostAggregationWindow, isWindowFunction, totalsOfOtherCubes } from '.
 import { getMemberReferences } from '../../template-substitution.js'
 import { flattenFilters, getFilterKey } from '../../filter-cache.js'
 import type { BaseQueryDefinition, Cube, Filter, FilterCondition, Measure, PhysicalQueryPlan, PreAggregationCTEInfo, QueryContext, SemanticQuery } from '../../types/index.js'
-import { canPassWithoutRecord, resultWithoutRecord } from '../../logical-plan/existence-joins.js'
+import { canPassWithoutRecord, MISSING_ROW_OPERATORS, resultWithoutRecord } from '../../logical-plan/existence-joins.js'
 import { sqliteKeyCanMatchSeveralRows } from '../../logical-plan/sqlite-join-keys.js'
 import { refusal } from '../../validation-diagnostic.js'
 import { aliasedRelationNames, missingRow } from '../join-relation.js'
@@ -99,15 +99,46 @@ export function buildRegroupedTotalsQuery(
 
   // Restore optional groups lost to an inner join, but keep the tests that
   // distinguish a missing record from a present record that failed a filter.
-  const allGroups = narrowed.size === outside.size || keyColumns.size === 0 || filtersAcrossCubes(query).length > 0
-    ? groups[0]
-    : { keysAlias: 'all_groups', ctes: selectGroups('all_groups', prepareRows({ ...narrowedPlan, joinCubes: linkedPlan.joinCubes }), keyColumns, {}, context) }
+  let allGroups = groups[0]
+  if (narrowed.size && keyColumns.size && !filtersAcrossCubes(query).length) {
+    const groupCTEs = narrowedPlan.preAggregationCTEs?.map(cte => forOptionalGroups(cte, query, context, deps))
+    if (narrowed.size !== outside.size || groupCTEs?.some(cte => cte.groupFilter)) {
+      const rows = prepareRows({ ...linkedPlan, preAggregationCTEs: groupCTEs })
+      allGroups = { ...groups[0], keysAlias: 'all_groups', ctes: selectGroups('all_groups', rows, keyColumns, {}, context) }
+    }
+  }
   // Each cube's keys read the other cubes' pre-aggregations, which are the same for all
   const ctes = [...new Map([allGroups, ...groups].flatMap(group => group.ctes).map(cte => [cte._.alias, cte])).values()]
   return selectMergedTotals(
     { ctes, groups, keyColumns, keysAlias: allGroups.keysAlias, zeroSums: Boolean(queryPlan.keysDeduplication) },
     queryPlan, query, context, deps, cubes
   )
+}
+
+/**
+ * A computed filter can require a match (coalesce(name, 'none') = 'A') or
+ * select missing records (= 'none'). Let the database decide for the whole
+ * predicate. In the first case filter before the left join, keeping empty
+ * groups. In the second, keep real rows until the outer test rejects them.
+ */
+function forOptionalGroups(
+  cte: PreAggregationCTEInfo,
+  query: SemanticQuery,
+  context: QueryContext,
+  deps: PhysicalBuildDependencies
+): PreAggregationCTEInfo {
+  if (!cte.filtersOutside || !cte.tests?.some(test => typeof test.whenMissing !== 'boolean')) return cte
+  const { cube } = cte
+  const filters = query.filters ?? []
+  if (flattenFilters(filters).some(filter => filter.member.startsWith(`${cube.name}.`) &&
+      MISSING_ROW_OPERATORS.has(filter.operator))) return cte
+  const matches = and(...deps.queryBuilder.buildWhereConditions(cube, { filters }, context))
+  if (!matches) return cte
+  const missing = sql`exists (select 1 from ${missingRow(resolveCubeBase(cube, context))} where ${matches})`
+  return {
+    ...cte, cteAlias: `${cte.cteAlias}_groups`, groupFilter: or(matches, missing),
+    tests: cte.tests.map(test => ({ ...test, whenMissing: true }))
+  }
 }
 
 /**

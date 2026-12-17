@@ -237,9 +237,10 @@ export class JoinedTables {
       })
     }
     if (own) {
-      // The own join may narrow the same link, but must already require every
-      // part of the cube's key. Otherwise the shared row could be a different record.
-      if (own.present === undefined || this.parts(own.on, condition) !== own.link) {
+      // The own join must require the whole key and cannot exclude a row
+      // that the cube would show. Its rule may already be in the ON clause.
+      if (own.present === undefined || this.parts(own.on, condition) !== own.link ||
+          this.parts(own.on, condition, base.where) !== this.parts(condition, base.where)) {
         return this.refuse(cube, other.cube, table)
       }
       return this.share(cube, other.cube, table, {

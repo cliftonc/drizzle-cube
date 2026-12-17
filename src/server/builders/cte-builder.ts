@@ -354,6 +354,7 @@ export class CTEBuilder {
     if (cubeBase.where) {
       allCteConditions.push(cubeBase.where)
     }
+    if (cteInfo.groupFilter) allCteConditions.push(cteInfo.groupFilter)
     allCteConditions.push(...whereConditions, ...cteTimeFilters)
     return allCteConditions
   }
