@@ -118,8 +118,8 @@ export class LogicalPlanBuilder {
     if (!split) {
       return this.planRowLevel(cubes, query, ctx)
     }
-    // A measured cube's own route to a filter-only cube applies only where that cube becomes an
-    // existence check; otherwise the plan uses the routes it would use without that preference.
+    // Prefer the measured record's route only for filters that can be
+    // tested independently of the requested groups and other measures.
     const measured = Array.from(measuredCubes(query))
     const routeTargets = new Set(Array.from(split.filtersByCube.keys()).filter(target => measured.some(name =>
       Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
@@ -200,7 +200,7 @@ export class LogicalPlanBuilder {
    * @param ctx - Query context
    * @param split - Filters on filter-only cubes taken out of the query
    * @param existenceCubes - Filter-only cubes a measured cube may reach by its own preferred route
-   * @returns The plan and its decision trace, or null when the query names no used cube, the row-level plan starts from another cube, a filter-only cube is unreachable or needs a row-level join, or the plan reads a pre-aggregated, keys-deduplicated or multi-fact source
+   * @returns The plan and its decision trace, or null if the filter path cannot be isolated safely.
    */
   private planWithExistenceJoins(
     cubes: Map<string, Cube>,
@@ -237,7 +237,7 @@ export class LogicalPlanBuilder {
     const joinPaths = this.describePlannedRoutes(scoredPaths, plannedJoins)
     // A measured cube's own route to a filter-only cube applies only when every cube whose route
     // changes is such a target. Every other cube, including cubes that measures read, keeps its
-    // route, so nothing row-level hangs below a moved target and it becomes an existence check.
+    // route, so nothing row-level hangs below a moved target.
     let moved: string[] = []
     if (existenceCubes.size > 0) {
       const otherJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
@@ -274,6 +274,9 @@ export class LogicalPlanBuilder {
       existenceJoins: detached.existenceJoins
     })
     const { cteCount, measureStrategy } = planned.analysis.querySummary
+    // Keep the chosen route when the measured records become a subtotal.
+    // Its existence checks run on those records before aggregation.
+    if (moved.length > 0 && cteCount > 0 && measureStrategy !== 'multiFactMerge') return planned
     return cteCount === 0 && (measureStrategy === 'simple' || measureStrategy === 'ctePreAggregateFallback') ? planned : null
   }
 

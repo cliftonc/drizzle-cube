@@ -25,6 +25,7 @@ import type {
   QueryContext
 } from '../../types/index.js'
 import { JoinedTables, type SharedRow } from '../joined-tables.js'
+import { existenceJoinsForCTE } from '../../logical-plan/existence-joins.js'
 import { aliasedRelationNames, cubeJoinRelation, fromItem, joinRelation } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
 import { applyJoinByType, hasRowPreservingJoin } from './shared.js'
@@ -428,7 +429,14 @@ function applyInterCubeJoin(
   const { joinTarget, joinCondition, securityCondition, joinCubeBase } =
     resolveCubeJoinTarget(joinCube, cteAlias, cteState, queryPlan, context, deps)
 
-  const cubeJoinType = joinCube.joinType || 'left'
+  // A matching record is required even when the filter ran inside a subtotal.
+  let cubeJoinType = joinCube.joinType || 'left'
+  if (cteAlias && queryPlan.existenceJoins?.length && (cubeJoinType === 'left' || cubeJoinType === 'full')) {
+    const cte = queryPlan.preAggregationCTEs?.find(each => each.cube.name === joinCube.cube.name)
+    if (cte && existenceJoinsForCTE(queryPlan, cte).length) {
+      cubeJoinType = cubeJoinType === 'full' ? 'right' : 'inner'
+    }
+  }
   const cubeRelation = filteredRelation(queryPlan, joinCubeBase)
   const securityInJoinCondition = !cubeRelation && cubeJoinType !== 'inner' && securityCondition !== undefined
 

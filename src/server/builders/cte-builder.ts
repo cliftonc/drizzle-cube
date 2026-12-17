@@ -28,6 +28,7 @@ import { buildRegularJoinCondition, conditionInJoin, hasOwnComparison, relationN
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition } from '../physical-plan/semi-join.js'
 import { ownKeyName } from '../logical-plan/cte-planner-helpers.js'
+import { existenceJoinsForCTE } from '../logical-plan/existence-joins.js'
 import { cubeJoinRelation } from '../physical-plan/join-relation.js'
 import { visibleRows } from '../physical-plan/visible-rows.js'
 
@@ -355,6 +356,10 @@ export class CTEBuilder {
       allCteConditions.push(cubeBase.where)
     }
     if (cteInfo.groupFilter) allCteConditions.push(cteInfo.groupFilter)
+    for (const join of existenceJoinsForCTE(queryPlan, cteInfo)) {
+      const condition = this.queryBuilder.buildExistenceCondition(join, context)
+      if (condition) allCteConditions.push(condition)
+    }
     allCteConditions.push(...whereConditions, ...cteTimeFilters)
     return allCteConditions
   }

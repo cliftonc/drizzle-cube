@@ -116,6 +116,8 @@ function collectWhereConditions(
   }
 
   for (const join of queryPlan.existenceJoins ?? []) {
+    if (join.sourceCubeName && (cteState.cteAliasMap.has(join.sourceCubeName) ||
+      joinState.absorbedIntermediateCubes.has(join.sourceCubeName))) continue
     const condition = deps.queryBuilder.buildExistenceCondition(join, context)
     if (condition) allWhereConditions.push(condition)
   }

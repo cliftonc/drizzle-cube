@@ -79,8 +79,11 @@ export class JoinPlanner {
     // nearest come first, and then as they are registered: the order of the query's members means nothing.
     const registered = [...cubes.keys()]
     const distance = new Map(cubeNames.map(name => [name, resolver.findPath(primaryCube.name, name)?.length ?? Infinity]))
+    // Establish the measured rows before following their preferred filter
+    // paths. Otherwise a filter can choose a different join to the measure.
     const cubesToJoin = cubeNames.filter(name => name !== primaryCube.name)
-      .sort((a, b) => (distance.get(a)! - distance.get(b)!) || registered.indexOf(a) - registered.indexOf(b))
+      .sort((a, b) => Number(existenceCubes.has(a)) - Number(existenceCubes.has(b)) ||
+        (distance.get(a)! - distance.get(b)!) || registered.indexOf(a) - registered.indexOf(b))
 
     for (const cubeName of cubesToJoin) {
       if (processedCubes.has(cubeName)) {

@@ -194,6 +194,7 @@ export function detachExistenceJoins(
     (joinsFrom.get(join.target.name) ?? []).some(needsExistence)
   const toExistenceJoin = (join: PlannedJoin): ExistenceJoin => ({
     cube: join.target.cube,
+    sourceCubeName: join.sourceCubeName,
     joinDef: join.joinDef,
     reversed: join.reversed,
     joinType: join.joinType,
@@ -297,6 +298,14 @@ function dimensionNeedsRowLevel(condition: FilterCondition, cubes: Map<string, C
 
 /** Pre-aggregations of a physical plan. */
 type PreAggregations = NonNullable<PhysicalQueryPlan['preAggregationCTEs']>
+
+/** Test a record in the subtotal that reads it, including any intermediate records it absorbed. */
+export function existenceJoinsForCTE(plan: PhysicalQueryPlan, cte: PreAggregations[number]): ExistenceJoin[] {
+  return plan.existenceJoins?.filter(({ sourceCubeName }) =>
+    sourceCubeName === cte.cube.name ||
+    cte.intermediateJoins?.some(({ cube, joinedOutside }) => !joinedOutside && cube.name === sourceCubeName)
+  ) ?? []
+}
 
 export function listExistenceJoins(joins: ExistenceJoin[]): ExistenceJoin[] {
   return joins.flatMap(join => [join, ...listExistenceJoins(join.joins)])

@@ -658,6 +658,8 @@ export interface JoinCubePlanEntry {
  */
 export interface ExistenceJoin {
   cube: Cube
+  /** The record that must have a match, even when it is read inside a subtotal. */
+  sourceCubeName?: string
   /** Join definition, declared on the cube before `cube` or, when `reversed`, on `cube` */
   joinDef: CubeJoin
   /** True when the join is declared on `cube` and points back */
