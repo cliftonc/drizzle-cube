@@ -116,21 +116,25 @@ export function createMcpPostHandler(
       return port.send(400, buildJsonRpcError(null, -32600, 'Accept header must include both application/json and text/event-stream'))
     }
 
-    const protocol = negotiateProtocol({ 'mcp-protocol-version': port.getHeader('mcp-protocol-version') })
-    if (!protocol.ok) {
-      return port.send(426, {
-        error: 'Unsupported MCP protocol version',
-        supported: protocol.supported
-      })
-    }
-
     const rpcRequest = parseJsonRpc(await port.getBody())
     if (!rpcRequest) {
       return port.send(400, buildJsonRpcError(null, -32600, 'Invalid JSON-RPC 2.0 request'))
     }
 
-    const wantsStream = wantsEventStream(acceptHeader)
     const isInitialize = rpcRequest.method === 'initialize'
+
+    // `initialize` negotiates the version from its params, so only later
+    // requests are checked against the header. The MCP spec asks for a 400 here:
+    // a client on a newer revision (2026-07-28) falls back to `initialize` on it.
+    const protocol = negotiateProtocol({ 'mcp-protocol-version': port.getHeader('mcp-protocol-version') })
+    if (!protocol.ok && !isInitialize) {
+      return port.send(400, {
+        error: 'Unsupported MCP protocol version',
+        supported: protocol.supported
+      })
+    }
+
+    const wantsStream = wantsEventStream(acceptHeader)
     const { resources, prompts, instructions } = statics
 
     try {
