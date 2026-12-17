@@ -109,8 +109,10 @@ export function buildRegroupedTotalsQuery(
   }
   // Each cube's keys read the other cubes' pre-aggregations, which are the same for all
   const ctes = [...new Map([allGroups, ...groups].flatMap(group => group.ctes).map(cte => [cte._.alias, cte])).values()]
+  // Regrouping must preserve SUM over missing or all-null values. Turning
+  // it into zero here would also change which groups pass a measure filter.
   return selectMergedTotals(
-    { ctes, groups, keyColumns, keysAlias: allGroups.keysAlias, zeroSums: Boolean(queryPlan.keysDeduplication) },
+    { ctes, groups, keyColumns, keysAlias: allGroups.keysAlias, zeroSums: false },
     queryPlan, query, context, deps, cubes
   )
 }

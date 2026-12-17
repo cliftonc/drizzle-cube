@@ -605,7 +605,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
       measures: ['Loans.days', 'Members.dues'], dimensions: ['Loans.kind'], order: { 'Loans.kind': 'asc' },
       filters: [{ member: 'Branches.budget', operator: 'gt', values: [1] }]
     })).toEqual([
-      { 'Loans.kind': null, 'Loans.days': 0, 'Members.dues': 5 },
+      { 'Loans.kind': null, 'Loans.days': null, 'Members.dues': 5 },
       { 'Loans.kind': 'book', 'Loans.days': 6, 'Members.dues': 20 },
       { 'Loans.kind': 'film', 'Loans.days': 14, 'Members.dues': 50 }
     ])
@@ -1039,7 +1039,18 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
       .toEqual([])
   })
 
-  // KTD2: SUM over no rows is NULL (distinct from 0), so notSet matches member 'd' (no loans, no card) and lte 0 matches none.
+  it('distinguishes an unknown fee from a zero fee when a second total repeats the club', async () => {
+    const query = { measures: ['Branches.avgBudget', 'Clubs.fees'], dimensions: ['Clubs.id'] }
+    const filmFees = async () => (await run(query)).find(row => row['Clubs.id'] === 'film')?.['Clubs.fees']
+    const free = { ...query, filters: [{ member: 'Clubs.fees', operator: 'lte' as const, values: [0] }] }
+    expect(await filmFees()).toBeNull()
+    expect(await run(free)).toEqual([])
+    db.exec("UPDATE clubs SET fee = 0 WHERE id = 'film'")
+    expect(await filmFees()).toBe(0)
+    expect(await run(free)).toEqual([{ 'Clubs.id': 'film', 'Branches.avgBudget': 100, 'Clubs.fees': 0 }])
+  })
+
+  // SUM over no rows is NULL, so notSet matches member 'd' and lte 0 matches none.
   it('filters on null when a member has no loan days', async () => {
     const query = { measures: ['Members.dues', 'Loans.days', 'Cards.credit'], dimensions: ['Members.id'] }
     const member = 'Loans.days'
@@ -1368,13 +1379,13 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
   it.each<[string, SemanticQuery, unknown[][], LibraryOptions?]>([
     ['applies a filter on members to their cards', {
       measures: ['Members.dues', 'Loans.days', 'Cards.credit'], filters: [only('Members.id', 'c'), only('Loans.kind')]
-    }, [[40, 10, 0]]],
+    }, [[40, 10, null]]],
     ['keeps the loans of a member without a card', {
       measures: ['Loans.lengths', 'Loans.avgDays', 'Members.dues'], dimensions: ['Cards.id']
     }, [[null, 1, 10, 45], ['1', 3, 3, 10], ['2', 1, 1, 10]]],
     ['keeps the clubs of a member without a card', {
       measures: ['Clubs.fees', 'Branches.budget'], dimensions: ['Cards.id']
-    }, [[null, 6, 140], ['1', 6, 100], ['2', 0, 100]]],
+    }, [[null, 6, 140], ['1', 6, 100], ['2', null, 100]]],
     ['keeps a member with a card and without a club', {
       measures: ['Cards.credit', 'Members.dues'], dimensions: ['Clubs.id', 'Loans.member']
     }, [[null, 'b', 8, 10], ['chess', 'a', 7, 10], ['film', 'a', 7, 10]], { onlyCardHolders: true }],
@@ -1389,7 +1400,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     }, [[40, 40, null], [100, 100, 15]]],
     ['averages branches once for each joined club', {
       measures: ['Branches.avgBudget', 'Clubs.fees'], dimensions: ['Clubs.id']
-    }, [[null, 80, 0], ['chess', 100, 6], ['film', 100, 0]]],
+    }, [[null, 80, null], ['chess', 100, 6], ['film', 100, null]]],
     ['adds up a member of two hidden clubs once', {
       measures: ['Cards.highest', 'Members.dues'], dimensions: ['Clubs.id']
     }, [[null, 8, 15], ['chess', 7, 50], ['film', 7, 10]]],
@@ -1421,7 +1432,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     }, [['empty', null, null, 0, 0], ['north', 'book', 100, 1, 2], ['north', 'film', 100, 1, 1], ['south', null, null, 0, 0]]],
     ['keeps the member group but counts no member without a matching film loan', {
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Members.id'], filters: [only('Loans.kind', 'film')]
-    }, [['a', 100, 1, 1], ['b', 0, 0, 0], ['c', 100, 1, 1], ['d', 0, 0, 0]]],
+    }, [['a', 100, 1, 1], ['b', null, 0, 0], ['c', 100, 1, 1], ['d', null, 0, 0]]],
     ['applies a filter on loans to every total that their kind groups', {
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Loans.kind'], filters: [only('Loans.kind', 'film')]
     }, [['film', 200, 2, 2]]],
