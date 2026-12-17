@@ -373,7 +373,10 @@ export class JoinPathResolver {
     const directFirst = scored.some(({ path, score }) => score === best && path.length === 1 && leadsToOne(path[0]))
     const ranks = new Map(scored.map(({ path, usesProcessed }) => [path, [
       measuredCubes.has(path.at(-1)!.fromCube) && (leadsToOne(path.at(-1)!) || !path.at(-1)!.reversed),
-      !path.some((step, i) => leadsToOne(step) && path.slice(i + 1).some(later => !leadsToOne(later))),
+      // Prefer fewer expansions through a shared parent. An entry reaches
+      // its employee's work directly, even when its department was joined
+      // first. Going through the department would include every employee.
+      -path.filter((step, i) => !leadsToOne(step) && path.slice(0, i).some(leadsToOne)).length,
       directFirst && path.length === 1,
       usesProcessed
     ].map(Number)]))

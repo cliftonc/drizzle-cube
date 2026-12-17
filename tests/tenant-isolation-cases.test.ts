@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest'
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
-import { alias, integer, QueryBuilder, sqliteTable, sqliteView, text, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
+import { alias, integer, primaryKey, QueryBuilder, sqliteTable, sqliteView, text, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { and, eq, or, isNull, sql, type AnyColumn, type SQL } from 'drizzle-orm'
 import { QueryExecutor } from '../src/server/executor'
 import { createSQLiteExecutor } from '../src/server/executors/sqlite-executor'
@@ -317,6 +317,13 @@ const firstThree = (organisationId: number) => ({
   where: sql`assignments.rowid <= 3`
 })
 const HIDDEN_ASSIGNMENT = [`INSERT INTO assignments VALUES (1, NULL, 1, 1, 30), (1, NULL, 2, 1, 30);`, `INSERT INTO grants VALUES (1, 30, 2, 1);`]
+const keyedAssignments = sqliteTable('assignments', {
+  personId: integer('person_id').notNull(),
+  taskId: integer('task_id'),
+  organisationId: integer('organisation_id').notNull(),
+  departmentId: integer('department_id'),
+  projectId: integer('project_id').notNull()
+}, table => [primaryKey({ columns: [table.personId, table.projectId, table.organisationId] })])
 const aliasedAssignments = alias(assignments, 'people')
 /** Its column names come from the database's `casing` option. */
 const casedAssignments = sqliteTable('assignments', {
@@ -558,6 +565,13 @@ const cases: Case[] = [
     expected: SEVENTY_HOURS,
     hidden: [...HIDDEN_ASSIGNMENT, `INSERT INTO assignments VALUES (2, 9, 1, 1, 20);`]
   })),
+  {
+    name: 'a total through a cube whose table declares a composite primary key',
+    cubes: () => departmentProjects(keyedAssignments, firstThree, []),
+    query: PROJECT_HOURS,
+    expected: SEVENTY_HOURS,
+    hidden: HIDDEN_ASSIGNMENT
+  },
   {
     name: 'a total through a cube limited by its own join: a rule that reads a column the table does not declare',
     cubes: () => departmentProjects(assignments, firstThree, [assignments.personId, assignments.projectId]),

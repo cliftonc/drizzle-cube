@@ -16,6 +16,10 @@ import {
   View
 } from 'drizzle-orm'
 
+import { getTableConfig as mysqlConfig, MySqlTable } from 'drizzle-orm/mysql-core'
+import { getTableConfig as postgresConfig, PgTable } from 'drizzle-orm/pg-core'
+import { getTableConfig as sqliteConfig, SQLiteTable } from 'drizzle-orm/sqlite-core'
+
 import { t } from '../../i18n/runtime.js'
 import { relationName, resolveSqlExpression } from '../cube-utils.js'
 import type { BaseQueryDefinition, Cube, QueryableRelation, QueryContext } from '../types/index.js'
@@ -71,6 +75,12 @@ export function visibleRows(
   }
 
   const columns = ownColumns(from)
+  if (is(from, Table) && !columns.some(column => column.primary)) {
+    // Drizzle sets column.primary only for inline keys. Keep every part of a
+    // table constraint, even when the access rule does not mention it.
+    const key = tableKey(from)
+    for (const column of columns) column.primary = key.includes(column.name)
+  }
   if (columns.length === 0) {
     // Raw SQL has no known columns to list, so its rows can repeat but hidden ones stay out
     return { from, joins, where }
@@ -104,6 +114,16 @@ export function visibleRows(
     return nullable ? sql`(${equal} or (${reference} is null and ${value} is null))` : equal
   }))!
   return { from, joins: [{ table: visible, type: 'inner', on }] }
+}
+
+function tableKey(table: Table): string[] {
+  const config = is(table, PgTable) ? postgresConfig(table)
+    : is(table, MySqlTable) ? mysqlConfig(table)
+      : is(table, SQLiteTable) ? sqliteConfig(table) : undefined
+  const columns = config?.primaryKeys[0]?.columns ?? []
+  // SQLite permits NULLs in a composite primary key unless declared NOT NULL.
+  if (is(table, SQLiteTable) && columns.some(column => !column.notNull)) return []
+  return columns.map(column => column.name)
 }
 
 export function ownColumns(from: QueryableRelation): OwnColumn[] {

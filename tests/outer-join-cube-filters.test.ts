@@ -801,7 +801,7 @@ describe('Cube filters across cube joins', () => {
     const shapes = [
       { shape: 'dimensions only', relationship: 'hasMany', counts: false },
       { shape: 'a count through a pre-aggregation', relationship: 'hasMany', counts: true },
-      { shape: 'a count through keys deduplication', relationship: 'belongsTo', counts: true },
+      { shape: 'a count through a belongsTo join', relationship: 'belongsTo', counts: true },
       { shape: 'a count on a plain join', relationship: 'hasOne', counts: true }
     ] as const
     const pairs = [
@@ -824,10 +824,6 @@ describe('Cube filters across cube joins', () => {
           for (const joinedFilter of ['tenant filter', 'null-passing filter'] as const) {
             for (const { shape, relationship, counts } of shapes) {
               const name = `${joinType} join, ${primary} with ${primaryFilter}, ${joined} with ${joinedFilter}, ${shape}`
-              if (relationship === 'belongsTo' && joinType === 'left') {
-                it.todo(`${name}: keys deduplication applies ${joined}'s filter in WHERE under a left join`)
-                continue
-              }
               it.skipIf(joinType === 'full' && !supportsFullJoin)(name, async () => {
                 const primaryTable = tables[primaryRows]
                 const joinedTable = tables[joinedRows]

@@ -394,6 +394,20 @@ describe('One table joined twice in a query', () => {
     const people = onEmployees('People')
     const shown = (id: number) => id === ids[0] ? null : id
 
+    it('asks for an alias when a second cube joins an already used table in its own SQL', async () => {
+      const teams = defineCube('Departments', {
+        sql: () => ({
+          from: departments,
+          joins: [{ table: employees, type: 'left', on: eq(employees.departmentId, departments.id) }]
+        }),
+        dimensions: { person: { name: 'person', type: 'number', sql: employees.id } },
+        measures: {}
+      })
+      const events = eventsOf([people, productivity.employeeId], [teams, productivity.happinessIndex, departments.id])
+      await expect(run([events, people, teams], { dimensions: ['Events.id', 'People.id', 'Departments.person'] }))
+        .rejects.toThrow(/read the same table 'employees'/)
+    })
+
     it('show one record when both join it in the same way', async () => {
       const cards = onEmployees('Cards')
       const events = eventsOf([people, productivity.employeeId], [cards, productivity.employeeId])

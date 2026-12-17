@@ -66,6 +66,7 @@ describe('measure and dimension order invariance with repeated totals', () => {
   let cubes: Map<string, Cube>
   let org1Entries: JoinedTimeEntry[]
   let org2Entries: JoinedTimeEntry[]
+  let work: { employeeId: number; lines: number | null }[]
   let org1AllSalary: number
   let org1AllEmployees: number
 
@@ -79,7 +80,7 @@ describe('measure and dimension order invariance with repeated totals', () => {
     cubes = await getTestCubes()
 
     const { db } = created.executor
-    const { employees, departments, timeEntries } = await getTestSchema()
+    const { employees, departments, timeEntries, productivity } = await getTestSchema()
 
     const loadEntries = async (orgId: number): Promise<JoinedTimeEntry[]> => {
       const rows = await db
@@ -112,6 +113,10 @@ describe('measure and dimension order invariance with repeated totals', () => {
     org1Entries = await loadEntries(testSecurityContexts.org1.organisationId)
     org2Entries = await loadEntries(testSecurityContexts.org2.organisationId)
 
+    work = await db
+      .select({ employeeId: productivity.employeeId, lines: productivity.linesOfCode })
+      .from(productivity)
+      .where(eq(productivity.organisationId, testSecurityContexts.org1.organisationId))
     const org1Staff = await db
       .select({ id: employees.id, salary: sql<number | null>`${employees.salary}` })
       .from(employees)
@@ -128,6 +133,24 @@ describe('measure and dimension order invariance with repeated totals', () => {
   const AVG_HOURS = 'TimeEntries.avgHours'
   const TOTAL_HOURS = 'TimeEntries.totalHours'
   const ALLOCATION = 'TimeEntries.allocationType'
+
+  it('counts work by the employees who booked time to a department', async () => {
+    const lines = 'Productivity.avgLinesOfCode'
+    const department = 'Departments.name'
+    const names = [...new Set(org1Entries.map(entry => entry.departmentName))]
+    for (const measures of [[TOTAL_HOURS, lines], [lines, TOTAL_HOURS]]) {
+      const rows = await run({ dimensions: [department], measures })
+      expect(rows.map(row => row[department]).sort()).toEqual([...names].sort())
+      for (const row of rows) {
+        const entries = org1Entries.filter(entry => entry.departmentName === row[department])
+        const employees = new Set(entries.map(entry => entry.employeeId))
+        const values = work.filter(item => employees.has(Number(item.employeeId)) && item.lines != null)
+        const average = values.length ? sumNumbers(values.map(item => Number(item.lines))) / values.length : 0
+        expect(Number(row[TOTAL_HOURS])).toBeCloseTo(sumNumbers(entries.map(entry => entry.hours)), 3)
+        expect(Number(row[lines]), String(row[department])).toBeCloseTo(average, 3)
+      }
+    }
+  })
 
   it('keeps totalSalary alone at 1,600,000 across all 19 org-1 employees', async () => {
     const rows = await run({ measures: [SALARY, EMP_COUNT] })

@@ -212,6 +212,14 @@ export class JoinedTables {
   }
 
   sharedRow(cube: Cube, base: BaseQueryDefinition, joinType: string, condition: SQL): SharedRow | undefined {
+    // The joined cube's own tables are in scope alongside the other cubes.
+    // Their joins are nested, so they cannot reuse an outer row.
+    for (const join of base.joins ?? []) {
+      const name = relationName(join.table)
+      if (!name) continue
+      const other = this.cubesOn(name).find(candidate => candidate.name !== cube.name)
+      if (other) return this.refuse(cube, other, name)
+    }
     const table = relationName(base.from)
     if (!table) return undefined
     const link = this.parts(condition)
