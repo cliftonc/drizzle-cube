@@ -410,15 +410,19 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
   })
 
   it('gives a visit none of the links of another tenant\'s visit with the same ID', async () => {
-    const result = await compiler.execute({
+    const query: SemanticQuery = {
       measures: ['TenantLinks.fees', 'Events.count', 'OptionalSchedule.amount'],
       dimensions: ['Events.id'],
       order: { 'Events.id': 'asc' }
-    }, { organisationId: 7 })
+    }
+    const result = await compiler.execute(query, { organisationId: 7 })
     expect(result.data).toEqual([
       { 'Events.id': 14, 'TenantLinks.fees': 13, 'Events.count': 1, 'OptionalSchedule.amount': null },
       { 'Events.id': null, 'TenantLinks.fees': 1100, 'Events.count': 0, 'OptionalSchedule.amount': null }
     ])
+    const { sql: text } = await compiler.dryRun(query, { organisationId: 7 })
+    const distinctLinks = text.slice(text.indexOf('AS "__link_0"'), text.indexOf('"__distinct_links"'))
+    expect(distinctLinks).toContain('"utc_bucket_visits"."tenant" = 7')
   })
 
   it.each([

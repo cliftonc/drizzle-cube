@@ -6,6 +6,7 @@ import { flattenFilters } from '../../filter-cache.js'
 import type { Cube, JoinCubePlanEntry, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
 import { refusal } from '../../validation-diagnostic.js'
 import type { DrizzleSqlBuilder } from '../drizzle-sql-builder.js'
+import { applyBaseJoins } from '../semi-join.js'
 import { filterReadsOnly } from './joins-processor.js'
 import { applyJoinByType, type SelectionMap } from './shared.js'
 
@@ -71,10 +72,10 @@ function distinctLinks(
   const fields: SelectionMap = {}
   columns.forEach((column, index) => { fields[`__link_${index}`] = sql`${column}`.as(`__link_${index}`) })
   linkedKeys.forEach((key, index) => { fields[`__linked_key_${index}`] = key.as(`__linked_key_${index}`) })
-  // The outer query applies the cube's own filter. Here it only avoids reading other rows.
-  const ownFilter = where && filterReadsOnly(where, [from]) ? where : undefined
-  const links = applyJoinByType(context.db.select(fields).from(from), junction.joinType, junction.table, junction.joinCondition)
-    .where(and(ownFilter, ...security))
+  // Read only the rows the cube's own filter keeps. That filter can read the cube's joins too.
+  const rows = applyBaseJoins(context.db.select(fields).from(from), { joins })
+  const links = applyJoinByType(rows, junction.joinType, junction.table, junction.joinCondition)
+    .where(and(where, ...security))
     .groupBy(...Object.keys(fields).map((_, index) => sql`${index + 1}`.inlineParams()))
     .as('__distinct_links')
 
