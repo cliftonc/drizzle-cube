@@ -10,6 +10,7 @@
 
 import type { Cube, SemanticQuery } from '../types/index.js'
 import { JoinPathResolver } from '../resolvers/join-path-resolver.js'
+import type { PlannedJoin } from './types.js'
 
 /**
  * Caches a JoinPathResolver per cubes map to avoid repeated instantiation.
@@ -26,6 +27,12 @@ export class ResolverCache {
     }
     return resolver
   }
+}
+
+/** The joins that lead from the primary cube to a cube in a join plan, in order. */
+export function routeTo(joins: PlannedJoin[], cubeName: string): PlannedJoin[] {
+  const join = joins.find(candidate => candidate.target.name === cubeName)
+  return join ? [...routeTo(joins, join.sourceCubeName), join] : []
 }
 
 /** Cubes whose measures the query selects. */

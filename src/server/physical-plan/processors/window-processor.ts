@@ -1,17 +1,20 @@
-import { sql, SQL } from 'drizzle-orm'
+import { is, sql, SQL, type AnyColumn } from 'drizzle-orm'
 
 import { resolveSqlExpression } from '../../cube-utils.js'
-import { MeasureBuilder } from '../../builders/measure-builder.js'
-import type {
-  Cube,
-  PhysicalQueryPlan,
-  QueryContext,
-  SemanticQuery
-} from '../../types/index.js'
+import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
+import { getDefaultWindowOperation, getWindowBaseMeasure, isPostAggregationWindow, windowOrderMember } from '../../measure-classification.js'
+import type { Cube, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
+import { refusal } from '../../validation-diagnostic.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
 
 /**
- * Applies post-aggregation window measures to the selection map.
+ * Replaces each post-aggregation window measure with its window function.
+ *
+ * The plan selects the base measure and the measures that the window orders by
+ * (`selectWindowMembers`). The window reads those and the query's dimensions from
+ * the selections, so it works on the values that the query returns.
+ *
+ * @param readsRecords - Whether the query selects from the cubes' own tables, and so can read a dimension that it does not select
  */
 export function applyPostAggregationWindows(
   modifiedSelections: SelectionMap,
@@ -19,261 +22,96 @@ export function applyPostAggregationWindows(
   query: SemanticQuery,
   context: QueryContext,
   allCubes: Map<string, Cube>,
-  deps: Pick<PhysicalBuildDependencies, 'queryBuilder' | 'databaseAdapter'>
+  deps: Pick<PhysicalBuildDependencies, 'databaseAdapter'>,
+  readsRecords = true
 ): void {
-  if (!query.measures) {
-    return
-  }
-
-  for (const measureName of query.measures) {
+  for (const measureName of query.measures ?? []) {
     const [cubeName, fieldName] = measureName.split('.')
     const cube = allCubes.get(cubeName)
+    const measure = cube?.measures?.[fieldName]
+    if (!cube || !measure || !isPostAggregationWindow(measure)) continue
 
-    if (!cube?.measures?.[fieldName]) {
-      continue
-    }
+    const base = selected(modifiedSelections, getWindowBaseMeasure(measure, cubeName)!)
+    if (!base) continue
 
-    const measure = cube.measures[fieldName]
-
-    // Check if this is a post-aggregation window function
-    if (!MeasureBuilder.isPostAggregationWindow(measure)) {
-      continue
-    }
-
-    const baseMeasureName = MeasureBuilder.getWindowBaseMeasure(measure, cubeName)
-    if (!baseMeasureName) {
-      continue
-    }
-
-    // Build the base measure expression fresh (without alias)
-    // We can't use modifiedSelections because those are aliased and SQL doesn't
-    // allow referencing SELECT aliases in the same SELECT clause
-    const [baseCubeName, baseFieldName] = baseMeasureName.split('.')
-    const baseCube = allCubes.get(baseCubeName)
-
-    if (!baseCube?.measures?.[baseFieldName]) {
-      continue
-    }
-
-    // Check if the base measure is from a CTE cube (hasMany relationship)
-    // If so, we should reference the CTE column with re-aggregation
-    // because the main query has its own GROUP BY
-    const cteInfo = queryPlan.preAggregationCTEs?.find(
-      cte => cte.cube?.name === baseCubeName && cte.measures?.includes(baseMeasureName)
-    )
-
-    let baseMeasureExpr: SQL
-    if (cteInfo) {
-      // Base measure is from a CTE - reference the CTE column
-      // The CTE already contains the aggregated value (e.g., totalLinesOfCode)
-      // But the main query may have additional GROUP BY, so we need to re-aggregate
-      const cteColumn = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(baseFieldName)}`
-      // Apply sum() to the CTE column to re-aggregate for the main query's GROUP BY
-      baseMeasureExpr = sql`sum(${cteColumn})`
-    } else {
-      baseMeasureExpr = deps.queryBuilder.buildMeasureByName(baseMeasureName, allCubes, context)
-    }
-
-    // Ensure the base measure is also in the selections (for display)
-    if (!modifiedSelections[baseMeasureName]) {
-      modifiedSelections[baseMeasureName] = sql`${baseMeasureExpr}`.as(baseMeasureName) as unknown as SQL
-    }
-
-    // Build the window function expression
-    const windowExpr = buildPostAggregationWindowExpression(
-      measure,
-      baseMeasureExpr,
-      query,
-      context,
-      cube,
-      queryPlan,
-      deps
-    )
-
-    if (windowExpr) {
-      modifiedSelections[measureName] = sql`${windowExpr}`.as(measureName) as unknown as SQL
-    }
+    const member = (name: string) =>
+      selected(modifiedSelections, name) ?? (readsRecords ? determinedDimension(name, queryPlan, query, context, allCubes) : undefined)
+    const windowExpr = buildWindow(measure, measureName, cube, base, member, query, deps)
+    modifiedSelections[measureName] = sql`${windowExpr}`.as(measureName) as unknown as SQL
   }
 }
 
-/**
- * Build post-aggregation window function expression.
- */
-function buildPostAggregationWindowExpression(
-  measure: any,
-  baseMeasureExpr: any,
+/** A selected member's expression. An alias cannot be used in the same SELECT. */
+function selected(selections: SelectionMap, member: string): SQL | AnyColumn | undefined {
+  const selection: unknown = selections[member]
+  return is(selection, SQL.Aliased) ? selection.sql : selections[member]
+}
+
+/** A dimension that the query does not select, when each group has one value for it. */
+function determinedDimension(
+  member: string,
+  queryPlan: PhysicalQueryPlan,
   query: SemanticQuery,
   context: QueryContext,
+  allCubes: Map<string, Cube>
+): SQL | AnyColumn | undefined {
+  const [cubeName, fieldName] = member.split('.')
+  const dimensions = allCubes.get(cubeName)?.dimensions
+  if (!dimensions?.[fieldName] || queryPlan.preAggregationCTEs?.some(cte => cte.cube.name === cubeName)) return undefined
+  const keys = Object.entries(dimensions).filter(([, dimension]) => dimension.primaryKey)
+  const determined = keys.length > 0 && keys.every(([key]) => query.dimensions?.includes(`${cubeName}.${key}`))
+  return determined ? resolveSqlExpression(dimensions[fieldName].sql, context) : undefined
+}
+
+function buildWindow(
+  measure: Measure,
+  measureName: string,
   cube: Cube,
-  queryPlan: PhysicalQueryPlan,
-  deps: Pick<PhysicalBuildDependencies, 'queryBuilder' | 'databaseAdapter'>
-): SQL | null {
-  const windowConfig = measure.windowConfig || {}
-
-  // Helper to check if a dimension's cube is in a CTE
-  // If so, return the CTE's pre-computed column reference instead of re-computing
-  const getCTEDimensionExpr = (dimCubeName: string, fieldName: string): SQL | null => {
-    if (!queryPlan.preAggregationCTEs) return null
-    const cteInfo = queryPlan.preAggregationCTEs.find(cte => cte.cube?.name === dimCubeName)
-    if (cteInfo && cteInfo.cteAlias) {
-      // Check if this dimension is in the CTE's selections (time dimensions are included)
-      // We reference the CTE's pre-computed column directly
-      const cteColumn = cteInfo.timeBucketAliases?.get(fieldName) ?? fieldName
-      return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(cteColumn)}`
+  base: SQL | AnyColumn,
+  member: (name: string) => SQL | AnyColumn | undefined,
+  query: SemanticQuery,
+  deps: Pick<PhysicalBuildDependencies, 'databaseAdapter'>
+): SQL {
+  const config = measure.windowConfig!
+  const resolve = (name: string) => {
+    const expression = member(name)
+    if (!expression) {
+      throw refusal({ key: 'server.validation.query.windowMemberNotSelected', params: { measure: measureName, member: name }, members: [measureName, name] })
     }
-    return null
+    return expression
   }
 
-  // Build ORDER BY expression for the window function
-  // Use time dimensions or specified orderBy fields
-  type OrderByExpr = { field: any; direction: 'asc' | 'desc' }
-  let orderByExprs: OrderByExpr[] | undefined
-
-  if (windowConfig.orderBy && windowConfig.orderBy.length > 0) {
-    orderByExprs = windowConfig.orderBy
-      .map((orderSpec: { field: string; direction: 'asc' | 'desc' }): OrderByExpr | null => {
-        const fieldName = orderSpec.field.includes('.') ? orderSpec.field.split('.')[1] : orderSpec.field
-
-        // First check if it's a time dimension in the query (with granularity)
-        // This takes priority because time dimensions need the granularity-applied expression
-        if (query.timeDimensions) {
-          for (const timeDim of query.timeDimensions) {
-            const [timeDimCubeName, timeDimField] = timeDim.dimension.split('.')
-            if (timeDimField === fieldName) {
-              // Check if this dimension's cube is in a CTE
-              // If so, use the CTE's pre-computed date column
-              const cteExpr = getCTEDimensionExpr(timeDimCubeName, fieldName)
-              if (cteExpr) {
-                return {
-                  field: cteExpr,
-                  direction: orderSpec.direction
-                }
-              }
-
-              // Not from CTE - build the time dimension expression with granularity
-              const timeDimension = cube.dimensions?.[timeDimField]
-              if (timeDimension) {
-                return {
-                  field: deps.queryBuilder.buildTimeDimensionExpression(
-                    timeDimension.sql,
-                    timeDim.granularity,
-                    context
-                  ),
-                  direction: orderSpec.direction
-                }
-              }
-            }
-          }
-        }
-
-        // Fall back to regular dimensions if not a time dimension
-        const dimension = cube.dimensions?.[fieldName]
-        if (dimension) {
-          return {
-            field: resolveSqlExpression(dimension.sql, context),
-            direction: orderSpec.direction
-          }
-        }
-
-        // Check if the ORDER BY field references the base measure itself
-        // This is common for RANK/DENSE_RANK where we order by the aggregated value
-        const baseMeasureFieldName = windowConfig.measure?.includes('.')
-          ? windowConfig.measure.split('.')[1]
-          : windowConfig.measure
-
-        if (fieldName === baseMeasureFieldName || orderSpec.field === windowConfig.measure) {
-          // Use the base measure expression for ordering
-          return {
-            field: baseMeasureExpr,
-            direction: orderSpec.direction
-          }
-        }
-
-        return null
-      })
-      .filter((expr: OrderByExpr | null): expr is OrderByExpr => expr !== null)
-  } else if (query.timeDimensions && query.timeDimensions.length > 0) {
-    // Default to first time dimension for ordering
-    const timeDim = query.timeDimensions[0]
-    const [timeCubeName, timeDimField] = timeDim.dimension.split('.')
-
-    // Check if the time dimension's cube is in a CTE
-    const cteExpr = getCTEDimensionExpr(timeCubeName, timeDimField)
-    if (cteExpr) {
-      orderByExprs = [{
-        field: cteExpr,
-        direction: 'asc' as const
-      }]
-    } else {
-      const timeCube = cube.name === timeCubeName ? cube : undefined
-
-      if (timeCube?.dimensions?.[timeDimField]) {
-        const timeDimension = timeCube.dimensions[timeDimField]
-        orderByExprs = [{
-          field: deps.queryBuilder.buildTimeDimensionExpression(
-            timeDimension.sql,
-            timeDim.granularity,
-            context
-          ),
-          direction: 'asc' as const
-        }]
-      }
-    }
+  const firstTime = query.timeDimensions?.find(td => !isFilterOnlyTimeDimension(td))
+  // In a single row, the window is that row whatever its order, partition and frame
+  const oneRow = !query.dimensions?.length && !firstTime
+  const order = config.orderBy?.length
+    ? config.orderBy.map(({ field, direction }) => ({ name: windowOrderMember(field, measure, cube), direction }))
+    : firstTime && [{ name: firstTime.dimension, direction: 'asc' as const }]
+  if (!order && !oneRow && measure.type !== 'movingSum' && measure.type !== 'movingAvg') {
+    throw refusal({ key: 'server.validation.query.windowOrderMissing', params: { measure: measureName }, members: [measureName] })
   }
-
-  // Build PARTITION BY expression if specified
-  let partitionByExprs: any[] | undefined
-  if (windowConfig.partitionBy && windowConfig.partitionBy.length > 0) {
-    partitionByExprs = windowConfig.partitionBy
-      .map((dimRef: string) => {
-        const dimName = dimRef.includes('.') ? dimRef.split('.')[1] : dimRef
-        const dimension = cube.dimensions?.[dimName]
-        if (dimension) {
-          return resolveSqlExpression(dimension.sql, context)
-        }
-        return null
-      })
-      .filter((expr: any): expr is any => expr !== null)
-  }
-
-  // Build the base window function using the database adapter
-  const windowResult = deps.databaseAdapter.buildWindowFunction(
-    measure.type,
-    baseMeasureExpr,
-    partitionByExprs,
-    orderByExprs,
-    {
-      offset: windowConfig.offset,
-      defaultValue: windowConfig.defaultValue,
-      nTile: windowConfig.nTile,
-      frame: windowConfig.frame
-    }
+  const { offset, defaultValue, nTile, frame } = config
+  const window = deps.databaseAdapter.buildWindowFunction(
+    measure.type as Parameters<typeof deps.databaseAdapter.buildWindowFunction>[0],
+    base,
+    oneRow ? undefined : config.partitionBy?.map(field => resolve(field.includes('.') ? field : `${cube.name}.${field}`)),
+    oneRow ? undefined : order?.map(({ name, direction }) => ({ field: resolve(name), direction })),
+    { offset, defaultValue, nTile, frame: oneRow ? undefined : frame }
   )
-
-  if (!windowResult) {
-    return null
+  if (!window) {
+    throw new Error(`${measure.type} is not supported on ${deps.databaseAdapter.getEngineType()}`)
   }
 
-  // Apply the operation (difference, ratio, percentChange)
-  const operation = windowConfig.operation || MeasureBuilder.getDefaultWindowOperation(measure.type)
-
-  switch (operation) {
+  switch (config.operation ?? getDefaultWindowOperation(measure.type)) {
+    // LAG: current - previous. LEAD: current - next.
     case 'difference':
-      // For LAG: current - previous (baseMeasure - LAG(baseMeasure))
-      // For LEAD: current - next (baseMeasure - LEAD(baseMeasure))
-      return sql`${baseMeasureExpr} - ${windowResult}`
-
+      return sql`${base} - ${window}`
+    // Times 1.0, because Postgres and SQLite divide whole numbers without a remainder
     case 'ratio':
-      // current / window (with NULL protection)
-      return sql`${baseMeasureExpr} / NULLIF(${windowResult}, 0)`
-
+      return sql`${base} * 1.0 / NULLIF(${window}, 0)`
     case 'percentChange':
-      // ((current - window) / window) * 100
-      return sql`((${baseMeasureExpr} - ${windowResult}) / NULLIF(${windowResult}, 0)) * 100`
-
-    case 'raw':
+      return sql`(${base} - ${window}) * 100.0 / NULLIF(${window}, 0)`
     default:
-      // Return the window function result directly
-      return windowResult
+      return window
   }
 }

@@ -407,12 +407,6 @@ describe('validateQuery of the semantic layer', () => {
   })
 
   it.each<[string, SemanticQuery, QueryValidationReason]>([
-    ['an or group across cubes the SQL cannot place',
-      { measures: ['Departments.totalBudget'], filters: [{ or: [
-        { member: 'Employees.salary', operator: 'gt', values: [100000] },
-        { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
-      ] }] },
-      { code: 'server.errors.crossCubeOrFilterUnsupported', members: ['Employees.salary'], operator: 'gt' }],
     ['a funnel on a time dimension its cube lacks',
       { funnel: { bindingKey: 'Employees.id', timeDimension: 'Employees.nope', steps: [
         { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },

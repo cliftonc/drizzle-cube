@@ -23,7 +23,7 @@ import { eq } from 'drizzle-orm'
 import { defineCube } from '../src/server/cube-utils'
 import type { Cube, QueryContext, BaseQueryDefinition } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
-import { createTestDatabaseExecutor, getTestSchema, getTestDatabaseType, skipIfDatabend } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { TestQueryBuilder, TestExecutor } from './helpers/test-utilities'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
@@ -399,25 +399,16 @@ describe('Star Schema: Fact-Dimension-Fact Joins', () => {
       expect(mergeResult.data).toHaveLength(totalProducts)
     })
 
-    it('should use correct SQL strategy per database engine', async () => {
-      const query = TestQueryBuilder.create()
-        .measures(['Sales.totalRevenue', 'Inventory.totalStock'])
-        .dimensions(['Products.name'])
-        .build()
+    it('should keep to the groups that a filter on one fact lets through', async () => {
+      const revenue = (rows: Record<string, unknown>[]) => new Map(rows.map(row => [row['Products.name'], Number(row['Sales.totalRevenue'])]))
+      const query = { measures: ['Sales.totalRevenue', 'Inventory.totalStock'], dimensions: ['Products.name'] }
+      const all = revenue((await testExecutor.executeQuery(query)).data)
+      const limit = [...all.values()].sort((a, b) => a - b)[Math.floor(all.size / 2)]
+      const kept = [...all].filter(([, total]) => total > limit)
+      expect(kept.length).toBeGreaterThan(0)
 
-      const sqlResult = await queryExecutor.dryRunSQL(cubes, query, testSecurityContexts.org1)
-      const sqlText = sqlResult.sql.toLowerCase()
-
-      const dbType = getTestDatabaseType()
-
-      if (dbType === 'postgres' || dbType === 'duckdb') {
-        // PostgreSQL/DuckDB: native FULL OUTER JOIN
-        expect(sqlText).toContain('full join')
-      } else {
-        // MySQL/SQLite: UNION-based fallback with mf_all_keys CTE
-        expect(sqlText).toContain('mf_all_keys')
-        expect(sqlText).toContain('union')
-      }
+      const filtered = await testExecutor.executeQuery({ ...query, filters: [{ member: 'Sales.totalRevenue', operator: 'gt', values: [limit] }] })
+      expect(revenue(filtered.data)).toEqual(new Map(kept))
     })
 
     it('should include multiple dimensions for non-overlapping products', async () => {

@@ -9,7 +9,8 @@
  * methods for the physical-plan/builder call sites.
  */
 
-import type { Cube } from './types/index.js'
+import type { Cube, Measure, SemanticQuery } from './types/index.js'
+import { flattenFilters } from './filter-cache.js'
 import { getMemberReferences } from './template-substitution.js'
 
 /**
@@ -50,6 +51,55 @@ export function getWindowBaseMeasure(measure: any, cubeName: string): string | n
   }
   const ref = measure.windowConfig.measure
   return ref.includes('.') ? ref : `${cubeName}.${ref}`
+}
+
+/**
+ * The member that a window's `orderBy` field names. A short name is a dimension of
+ * the window's cube, else its base measure, else another measure of its cube.
+ */
+export function windowOrderMember(field: string, measure: Measure, cube: Cube): string {
+  if (field.includes('.')) return field
+  const base = getWindowBaseMeasure(measure, cube.name)
+  return !cube.dimensions?.[field] && base?.split('.')[1] === field ? base : `${cube.name}.${field}`
+}
+
+export function selectWindowMembers(query: SemanticQuery, cubes: Map<string, Cube>): SemanticQuery {
+  if (!query.measures) return query
+  const measureOf = (member: string) => {
+    const [cubeName, field] = member.split('.')
+    return { cube: cubes.get(cubeName), measure: cubes.get(cubeName)?.measures?.[field] }
+  }
+  const seen = new Set(query.measures)
+  const withMembers = (member: string): string[] => {
+    const { cube, measure } = measureOf(member)
+    if (!cube || !measure || !isPostAggregationWindow(measure)) return [member]
+    const read = [
+      getWindowBaseMeasure(measure, cube.name)!,
+      ...(measure.windowConfig?.orderBy ?? []).map(({ field }) => windowOrderMember(field, measure, cube))
+    ]
+    const added = read.filter(name => measureOf(name).measure && !seen.has(name) && seen.add(name))
+    return [...added.flatMap(withMembers), member]
+  }
+  const measures = query.measures.flatMap(withMembers)
+  return measures.length === query.measures.length ? query : { ...query, measures }
+}
+
+/** Adds the totals of other cubes that a query's formulas read, so that the plan has those cubes. */
+export function withFormulaTotals(query: SemanticQuery, cubes: Map<string, Cube>): SemanticQuery {
+  const added = totalsOfOtherCubes(query, cubes).filter(member => !query.measures?.includes(member))
+  return added.length === 0 ? query : { ...query, measures: [...query.measures ?? [], ...added] }
+}
+
+/** The totals that a query's formulas, selected or filtered by, read from other cubes than their own. */
+export function totalsOfOtherCubes(query: SemanticQuery, cubes: Map<string, Cube>): string[] {
+  const formulas = [...query.measures ?? [], ...flattenFilters(query.filters ?? []).map(({ member }) => member)].filter(member => {
+    const [cubeName, field] = member.split('.')
+    return Boolean(cubes.get(cubeName)?.measures?.[field]?.calculatedSql) && !cubes.get(cubeName)!.dimensions?.[field]
+  })
+  return [...new Set(formulas.flatMap(formula => [...measureDependencies(cubes, [formula])].filter(member => {
+    const [cubeName, field] = member.split('.')
+    return cubeName !== formula.split('.')[0] && cubes.get(cubeName)?.measures?.[field] && !cubes.get(cubeName)!.measures[field].calculatedSql
+  })))]
 }
 
 /**

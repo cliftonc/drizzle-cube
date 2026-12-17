@@ -3,7 +3,8 @@
  * Provides cache key generation and normalization functions
  */
 
-import type { SemanticQuery, Filter, TimeDimension, SecurityContext } from './types/index.js'
+import type { SemanticQuery, Filter, FilterCondition, TimeDimension, SecurityContext } from './types/index.js'
+import { valuesForCacheKey } from './filter-values.js'
 
 /**
  * Configuration for cache key generation
@@ -84,7 +85,8 @@ export function normalizeQuery(query: SemanticQuery): SemanticQuery {
       : undefined,
     limit: query.limit,
     offset: query.offset,
-    order: query.order ? sortObject(query.order) : undefined,
+    // The key order is the sort priority
+    order: query.order,
     fillMissingDatesValue: query.fillMissingDatesValue,
     // Grouped and ungrouped runs of otherwise-identical queries return
     // structurally different data (aggregates vs raw rows), so they must not
@@ -213,11 +215,11 @@ function sortFilters(filters: Filter[]): Filter[] {
       if ('or' in f && f.or) {
         return { or: sortFilters(f.or) }
       }
-      // FilterCondition - sort values array if present
-      const fc = f as { member: string; operator: string; values?: unknown[] }
+      // FilterCondition - sort the values if their order has no meaning
+      const fc = f as FilterCondition
       return {
         ...fc,
-        values: fc.values ? [...fc.values].sort() : fc.values
+        values: fc.values ? [...valuesForCacheKey(fc.operator, fc.values)] : fc.values
       }
     })
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
@@ -236,13 +238,8 @@ function sortTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension[] {
       granularity: td.granularity,
       dateRange: td.dateRange,
       fillMissingDates: td.fillMissingDates,
+      // Results number the periods in the order given
       compareDateRange: td.compareDateRange
-        ? [...td.compareDateRange].sort((a, b) => {
-            const aStr = Array.isArray(a) ? a.join('-') : a
-            const bStr = Array.isArray(b) ? b.join('-') : b
-            return aStr.localeCompare(bStr)
-          })
-        : undefined
     }))
     .sort((a, b) => a.dimension.localeCompare(b.dimension))
 }

@@ -7,12 +7,14 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import Database from 'better-sqlite3'
 import { sqliteTestSchema, employees, departments, productivity, timeEntries, analyticsPages, teams, employeeTeams, products, sales, inventory } from './schema'
 import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData, enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
+import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
 
-// Shared database path for all SQLite tests
-const SQLITE_TEST_DB_PATH = path.join(os.tmpdir(), 'drizzle-cube-test', 'test.db')
+// Shared database path for all SQLite tests of a checkout. Runs from two checkouts must not delete each other's tables.
+const CHECKOUT = createHash('sha256').update(process.cwd()).digest('hex').slice(0, 8)
+const SQLITE_TEST_DB_PATH = path.join(os.tmpdir(), 'drizzle-cube-test', `test-${CHECKOUT}.db`)
 
 /**
  * Create SQLite connection for testing

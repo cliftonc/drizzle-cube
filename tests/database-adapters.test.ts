@@ -745,7 +745,7 @@ describe('Database Adapters', () => {
         const result = adapter.tryCastToType(mockField, 'timestamp')
         const sqlStr = getSqlString(result)
         expect(sqlStr).toContain(' ~ ')
-        expect(sqlStr).toContain('value::timestamp')
+        expect(sqlStr).toContain('(value)::timestamp')
         expect(sqlStr).toContain('ELSE NULL END')
 
         const pattern = new RegExp(extractGuardPattern(sqlStr, ' ~ '))
@@ -758,7 +758,7 @@ describe('Database Adapters', () => {
         const result = adapter.tryCastToType(mockField, 'decimal')
         const sqlStr = getSqlString(result)
         expect(sqlStr).toContain(' ~ ')
-        expect(sqlStr).toContain('value::decimal')
+        expect(sqlStr).toContain('(value)::decimal')
         expect(sqlStr).toContain('ELSE NULL END')
 
         const pattern = new RegExp(extractGuardPattern(sqlStr, ' ~ '))
@@ -770,7 +770,7 @@ describe('Database Adapters', () => {
         const result = adapter.tryCastToType(mockField, 'integer')
         const sqlStr = getSqlString(result)
         expect(sqlStr).toContain(' ~ ')
-        expect(sqlStr).toContain('value::integer')
+        expect(sqlStr).toContain('(value)::integer')
         expect(sqlStr).toContain('ELSE NULL END')
 
         const pattern = new RegExp(extractGuardPattern(sqlStr, ' ~ '))

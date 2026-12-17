@@ -24,6 +24,7 @@ import type {
 } from '../types/flow.js'
 import type { AnalysisConfigValidationResult } from '../types/validation.js'
 import type {
+  BaseQueryDefinition,
   Cube,
   QueryContext,
   SemanticQuery,
@@ -32,6 +33,7 @@ import type {
   LogicalFilter,
 } from '../types/index.js'
 import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
+import { applyBaseJoins } from '../physical-plan/semi-join.js'
 import { hasFlowMode } from '../query-modes.js'
 import { combineWhere, resolveBindingKeyExpr, bindingKeyErrorsForPrefix, resolveTimeDimensionExpr, asGroupFilter, type WithSubquery } from './analysis-utils.js'
 import { FilterBuilder } from './filter-builder.js'
@@ -42,7 +44,7 @@ import { DateTimeBuilder } from './date-time-builder.js'
  */
 interface ResolvedFlowConfig {
   cube: Cube
-  cubeBase: { from: any; where?: SQL }
+  cubeBase: BaseQueryDefinition
   bindingKeyExpr: SQL
   timeExpr: SQL
   eventExpr: SQL
@@ -541,6 +543,7 @@ export class FlowQueryBuilder {
         event_path: sql`${eventExpr}`.as('event_path'),
       })
       .from(cubeBase.from)
+    query = applyBaseJoins(query, cubeBase)
 
     // Apply WHERE conditions
     if (whereConditions.length > 0) {
@@ -602,7 +605,7 @@ export class FlowQueryBuilder {
             : sql`${sql.identifier(prevAlias)}.event_path || ${'→'} || ${eventExpr}`)
         : sql`${eventExpr}`
 
-      const lateralSubquery = context.db
+      const events = context.db
         .select({
           binding_key: sql`${bindingKeyExpr}`.as('binding_key'),
           step_time: sql`${timeExpr}`.as('step_time'),
@@ -610,6 +613,7 @@ export class FlowQueryBuilder {
           event_path: eventPathExpr.as('event_path'),
         })
         .from(cubeBase.from)
+      const lateralSubquery = applyBaseJoins(events, cubeBase)
         .where(combinedWhere)
         .orderBy(sql`${timeExpr} ${orderDir}`)
         .limit(1)
@@ -685,7 +689,7 @@ export class FlowQueryBuilder {
 
       // Build the CTE using a subquery with ROW_NUMBER window function
       // ROW_NUMBER() OVER (PARTITION BY binding_key ORDER BY time DESC/ASC) gives us the Nth previous/following event
-      const rankedQuery = context.db
+      const events = context.db
         .select({
           binding_key: sql`${bindingKeyExpr}`.as('binding_key'),
           step_time: sql`${timeExpr}`.as('step_time'),
@@ -694,6 +698,7 @@ export class FlowQueryBuilder {
           rn: sql`ROW_NUMBER() OVER (PARTITION BY ${bindingKeyExpr} ORDER BY ${timeExpr} ${orderDir})`.as('rn'),
         })
         .from(cubeBase.from)
+      const rankedQuery = applyBaseJoins(events, cubeBase)
         .innerJoin(
           sql`${sql.identifier(prevAlias)}`,
           sql`${bindingKeyExpr} = ${sql.identifier(prevAlias)}.binding_key`

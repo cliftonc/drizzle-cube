@@ -31,6 +31,15 @@ export const FILTER_VALUE_COUNTS: Record<FilterOperator, 0 | 1 | 2 | 'any' | 'da
 }
 
 /**
+ * A filter's values in the form that cache keys compare. Operators that accept
+ * any number of values ignore their order. The bounds of a range do not, so
+ * those values stay as they are.
+ */
+export function valuesForCacheKey(operator: FilterOperator, values: readonly unknown[]): readonly unknown[] {
+  return FILTER_VALUE_COUNTS[operator] === 'any' ? [...values].sort() : values
+}
+
+/**
  * Operators that test the field itself and take no values (`values` may be
  * omitted or empty).
  */

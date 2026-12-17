@@ -95,6 +95,24 @@ describe('generateCacheKey', () => {
     expect(generateCacheKey(queryA, ctx)).not.toBe(generateCacheKey(queryB, ctx))
   })
 
+  const inBothOrders: Array<[string, SemanticQuery, SemanticQuery]> = [
+    ['sort priority', { order: { 'Sales.id': 'asc', 'Sales.region': 'asc' } }, { order: { 'Sales.region': 'asc', 'Sales.id': 'asc' } }],
+    ...(['between', 'notBetween', 'inDateRange'] as const).map((operator): [string, SemanticQuery, SemanticQuery] => [
+      `${operator} bounds`,
+      { filters: [{ member: 'Sales.date', operator, values: ['2026-01-01', '2026-02-01'] }] },
+      { filters: [{ member: 'Sales.date', operator, values: ['2026-02-01', '2026-01-01'] }] }
+    ]),
+    [
+      'comparison periods',
+      { timeDimensions: [{ dimension: 'Sales.date', compareDateRange: ['this month', 'last month'] }] },
+      { timeDimensions: [{ dimension: 'Sales.date', compareDateRange: ['last month', 'this month'] }] }
+    ]
+  ]
+  it.each(inBothOrders)('separates queries that differ in the order of their %s', (_name, first, second) => {
+    const dimensions = ['Sales.id', 'Sales.region']
+    expect(generateCacheKey({ dimensions, ...first }, { org: 1 })).not.toBe(generateCacheKey({ dimensions, ...second }, { org: 1 }))
+  })
+
   it('separates grouped from ungrouped runs of the same query', () => {
     // `ungrouped` was omitted from normalizeQuery, so an aggregated result
     // could be served for a raw row-level query and vice versa.

@@ -7,6 +7,7 @@
  * Reason why a cube was selected as primary (FROM table)
  */
 export type PrimaryCubeSelectionReason =
+  | 'optional_assignment'    // Count records with and without optional assignments
   | 'most_dimensions'        // Tier 1: Cube with most dimensions in query
   | 'most_connected'         // Tier 2: Most connected cube that can reach all others
   | 'alphabetical_fallback'  // Tier 3: Alphabetical order fallback

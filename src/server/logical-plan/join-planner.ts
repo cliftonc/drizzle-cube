@@ -18,7 +18,8 @@ import {
 } from '../cube-utils.js'
 import { t } from '../../i18n/runtime.js'
 import { refusal } from '../validation-diagnostic.js'
-import { ResolverCache, analyzeCubeUsage } from './planner-utils.js'
+import { ResolverCache, analyzeCubeUsage, routeTo } from './planner-utils.js'
+import { collectDimensionCubeNames } from './cte-planner-helpers.js'
 import type { PlannedJoin } from './types.js'
 
 export class JoinPlanner {
@@ -53,6 +54,8 @@ export class JoinPlanner {
       }
     }
 
+    const selected = analyzeCubeUsage({ ...query, filters: undefined })
+
     // Rust-style hinting: include all query member cubes to drive path selection.
     const preferredPathCubes = analyzeCubeUsage(query)
 
@@ -72,8 +75,12 @@ export class JoinPlanner {
       }
     }
 
-    // Find cubes to join (all except primary)
+    // Find cubes to join (all except primary). Routes can go through cubes that are joined already, so the
+    // nearest come first, and then as they are registered: the order of the query's members means nothing.
+    const registered = [...cubes.keys()]
+    const distance = new Map(cubeNames.map(name => [name, resolver.findPath(primaryCube.name, name)?.length ?? Infinity]))
     const cubesToJoin = cubeNames.filter(name => name !== primaryCube.name)
+      .sort((a, b) => (distance.get(a)! - distance.get(b)!) || registered.indexOf(a) - registered.indexOf(b))
 
     for (const cubeName of cubesToJoin) {
       if (processedCubes.has(cubeName)) {
@@ -96,7 +103,7 @@ export class JoinPlanner {
         cubeName,
         preferredPathCubes,
         effectiveProcessed,
-        cubesWithMeasures,
+        selected.has(cubeName) ? undefined : cubesWithMeasures,
         existenceCubes
       )
       if (!joinPath || joinPath.length === 0) {
@@ -120,6 +127,53 @@ export class JoinPlanner {
     }
 
     return joinCubes
+  }
+
+  /**
+   * Join a cube that each record of a pre-aggregated cube has one record of through that cube,
+   * so a total counts what its own records are linked to. Example: memberships by
+   * team follow each membership's team, not every team of the membership's employee.
+   *
+   * @param joins - The planned joins, each after the join to its source
+   * @param cubes - Registered cubes
+   * @param query - Query to plan
+   * @param isPreAggregated - Whether a join plan pre-aggregates a cube
+   * @returns The joins by their final routes, without cubes that no route needs any more
+   */
+  followPreAggregatedCubes(
+    joins: PlannedJoin[],
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    isPreAggregated: (cubeName: string, joins: PlannedJoin[]) => boolean
+  ): PlannedJoin[] {
+    const targetOf = (joinDef: CubeJoin) => resolveCubeReference(joinDef.targetCube, cubes)?.name
+    const grouped = collectDimensionCubeNames({ ...query, filters: undefined }, '')
+    const measured = new Set(query.measures?.map(member => member.split('.')[0]))
+    const moved = new Set<string>()
+    let routed = joins
+    const pairs = joins.flatMap(({ target: { cube } }) => joins.filter(({ target }) => target.cube !== cube).map(planned => ({ cube, planned })))
+    for (const { cube, planned } of pairs) {
+      const other = planned.target.cube
+      if (moved.has(other.name) || !collectDimensionCubeNames(query, cube.name).has(other.name)) continue
+      // A fact's own to-one link already determines the record, e.g. the
+      // department of a time entry can differ from the employee's department.
+      if (measured.has(planned.sourceCubeName) && planned.relationship && leadsToOne(planned.relationship) && !planned.reversed) continue
+      if (planned.sourceCubeName === cube.name || routeTo(routed, cube.name).some(join => join.target.cube === other)) continue
+      // A group needs a link to one record: with many, such as a company's offices and its staff, every office would
+      // get all of them. A filter asks only whether one of the records that the cube's own link leads to passes.
+      const own = Object.values(cube.joins ?? {}).find(joinDef => targetOf(joinDef) === other.name && (leadsToOne(joinDef.relationship) || !grouped.has(other.name)))
+      const declared = own ?? Object.values(other.joins ?? {}).find(joinDef => targetOf(joinDef) === cube.name && leadsToOne(reverseRelationship(joinDef.relationship)))
+      if (!declared || !isPreAggregated(cube.name, routed) || isPreAggregated(planned.sourceCubeName, routed)) continue
+      moved.add(other.name)
+      const join = this.buildJoinRef(other, other.name, cube.name, declared, !own)
+      routed = routed.map(each => each === planned ? join : each)
+    }
+    if (moved.size === 0) return joins
+
+    const used = analyzeCubeUsage(query)
+    const needed = new Set(routed.filter(join => used.has(join.target.name)).flatMap(join => routeTo(routed, join.target.name)))
+    return routed.filter(join => needed.has(join))
+      .sort((a, b) => routeTo(routed, a.target.name).length - routeTo(routed, b.target.name).length)
   }
 
   /**
@@ -198,4 +252,8 @@ export class JoinPlanner {
 
     return null
   }
+}
+
+function leadsToOne(relationship: string): boolean {
+  return relationship === 'belongsTo' || relationship === 'hasOne'
 }

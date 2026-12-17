@@ -1,19 +1,6 @@
-import {
-  and,
-  eq,
-  sql,
-  SQL
-} from 'drizzle-orm'
-
-import type {
-  PhysicalQueryPlan,
-  QueryContext,
-  SemanticQuery
-} from '../../types/index.js'
-import { applyJoinByType } from './shared.js'
-import type { PhysicalBuildDependencies } from './shared.js'
-
-type MultiFact = NonNullable<PhysicalQueryPlan['multiFactMerge']>
+import type { Filter, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
+import { groupKeys, measuresInFilters, neededTotals, selectMergedTotals } from './merged-totals.js'
+import { getCubesFromPlan, type PhysicalBuildDependencies } from './shared.js'
 
 /**
  * Build a function for `build()` so each group CTE can be materialized through
@@ -26,9 +13,13 @@ export type GroupQueryBuilder = (
 ) => any
 
 /**
- * Build a multi-fact-merge query (joining independent measure groups on shared
- * grain keys), or return null when the plan does not qualify. Falls back to a
- * UNION-of-keys strategy when a FULL OUTER JOIN is requested but unsupported.
+ * Build a multi-fact-merge query: each fact's totals in a CTE of its own, by the
+ * shared dimensions, then brought together. Returns null when the plan does not
+ * qualify.
+ *
+ * A group is there when any fact has records in it. The shared cube can have totals
+ * too, for a filter. A filter on a measure applies to
+ * the merged totals, so a fact without the group cannot bring it back.
  */
 export function buildMultiFactMergeQuery(
   queryPlan: PhysicalQueryPlan,
@@ -42,248 +33,54 @@ export function buildMultiFactMergeQuery(
     return null
   }
 
-  const sharedKeys = [
-    ...(query.dimensions ?? []),
-    ...(query.timeDimensions ?? []).map(timeDimension => timeDimension.dimension)
-  ]
-  const dedupedSharedKeys = Array.from(new Set(sharedKeys))
-  const hasSharedKeys = dedupedSharedKeys.length > 0
-  const supportsFullOuter = supportsFullOuterJoin(deps)
-  const needsFullJoinFallback =
-    hasSharedKeys
-    && multiFact.mergeStrategy === 'fullJoin'
-    && !supportsFullOuter
+  const cubes = new Map(multiFact.groups.flatMap(group => [...getCubesFromPlan(group.queryPlan)]))
+  const keyColumns = new Map(groupKeys(query).map(key => [key, key]))
+  const needed = neededTotals(query, cubes)
+  const factOf = (group: typeof multiFact.groups[number]) => new Set(group.measures.map(member => member.split('.')[0]))
+  const facts = new Set(multiFact.groups.flatMap(group => [...factOf(group)]))
 
-  const groupCTEs = multiFact.groups.map(group => {
-    const groupQuery = buildGroup(group.queryPlan, group.query, context)
-    return context.db.$with(group.alias).as(groupQuery)
+  const groups = multiFact.groups.map(group => {
+    const fact = factOf(group)
+    const totals = needed.filter(member => fact.has(member.split('.')[0]))
+    const groupQuery = {
+      ...group.query,
+      measures: totals,
+      filters: withoutMeasuresOf(facts, group.query.filters, member => measuresInFilters([{ member, operator: 'set', values: [] }], cubes).length > 0),
+      order: undefined,
+      limit: undefined,
+      offset: undefined
+    }
+    // The formulas were planned too, but they run over the merged totals and can read other facts
+    const groupPlan = {
+      ...group.queryPlan,
+      preAggregationCTEs: group.queryPlan.preAggregationCTEs?.map(cte => ({
+        ...cte, measures: cte.measures.filter(member => !fact.has(member.split('.')[0]) || totals.includes(member))
+      }))
+    }
+    return {
+      alias: group.alias,
+      onlyFilters: !neededTotals({ measures: query.measures }, cubes).some(member => fact.has(member.split('.')[0])),
+      totals: new Map(totals.map(member => [member, member])),
+      cte: context.db.$with(group.alias).as(buildGroup(groupPlan, groupQuery, context))
+    }
   })
 
-  if (needsFullJoinFallback) {
-    return buildMultiFactUnionKeysFallbackQuery(
-      query,
-      context,
-      deps,
-      multiFact,
-      groupCTEs,
-      dedupedSharedKeys
-    )
-  }
-
-  const mergeStrategy = selectRuntimeMergeStrategy(
-    multiFact.mergeStrategy,
-    hasSharedKeys,
-    supportsFullOuter
-  )
-
-  return buildMultiFactJoinedQuery(
-    query,
-    context,
-    deps,
-    multiFact,
-    groupCTEs,
-    dedupedSharedKeys,
-    mergeStrategy
+  return selectMergedTotals(
+    { ctes: groups.map(group => group.cte), groups, keyColumns, zeroSums: true },
+    multiFact.groups[0].queryPlan, query, context, deps, cubes
   )
 }
 
-/** Build the shared-key + measure SELECT map for the merged query. */
-function buildMergeSelectMap(
-  multiFact: MultiFact,
-  dedupedSharedKeys: string[],
-  sourceAliases: string[]
-): Record<string, any> {
-  const selectMap: Record<string, any> = {}
-  for (const key of dedupedSharedKeys) {
-    const keyExpr = coalesceQualifiedColumn(sourceAliases, key)
-    selectMap[key] = sql`${keyExpr}`.as(key)
-  }
-
-  for (const group of multiFact.groups) {
-    for (const measureName of group.measures) {
-      const measureExpr = sql`${sql.identifier(group.alias)}.${sql.identifier(measureName)}`
-      selectMap[measureName] = sql`coalesce(${measureExpr}, 0)`.as(measureName)
+/** The filters without conditions on the facts' measures. */
+function withoutMeasuresOf(facts: Set<string>, filters: Filter[] | undefined, isMeasure: (member: string) => boolean): Filter[] | undefined {
+  const kept = (filters ?? []).flatMap((filter): Filter[] => {
+    if ('member' in filter) return facts.has(filter.member.split('.')[0]) && isMeasure(filter.member) ? [] : [filter]
+    if ('or' in filter && filter.or) {
+      const or = withoutMeasuresOf(facts, filter.or, isMeasure)
+      return or ? [{ or }] : []
     }
-  }
-  return selectMap
-}
-
-/** Build the join condition between the running merge and the next group. */
-function buildGroupJoinCondition(
-  groupAlias: string,
-  dedupedSharedKeys: string[],
-  currentKeyExpressions: Map<string, SQL>
-): SQL {
-  if (dedupedSharedKeys.length === 0) {
-    return sql`1 = 1`
-  }
-  const conditions: SQL[] = dedupedSharedKeys.map(key =>
-    eq(
-      currentKeyExpressions.get(key) as any,
-      sql`${sql.identifier(groupAlias)}.${sql.identifier(key)}` as any
-    )
-  )
-  return conditions.length === 1 ? conditions[0] : and(...conditions)!
-}
-
-/** Assemble the chained-join merge query across all measure groups. */
-function buildMultiFactJoinedQuery(
-  query: SemanticQuery,
-  context: QueryContext,
-  deps: PhysicalBuildDependencies,
-  multiFact: MultiFact,
-  groupCTEs: any[],
-  dedupedSharedKeys: string[],
-  mergeStrategy: 'inner' | 'left' | 'full'
-): any {
-  const baseAlias = multiFact.groups[0].alias
-  const sourceAliases = multiFact.groups.map(group => group.alias)
-
-  const selectMap = buildMergeSelectMap(multiFact, dedupedSharedKeys, sourceAliases)
-
-  let finalQuery = context.db
-    .with(...groupCTEs)
-    .select(selectMap)
-    .from(sql`${sql.identifier(baseAlias)}`)
-
-  const currentKeyExpressions = new Map<string, SQL>()
-  for (const key of dedupedSharedKeys) {
-    currentKeyExpressions.set(
-      key,
-      sql`${sql.identifier(baseAlias)}.${sql.identifier(key)}`
-    )
-  }
-
-  for (let i = 1; i < multiFact.groups.length; i++) {
-    const groupAlias = multiFact.groups[i].alias
-    const joinCondition = buildGroupJoinCondition(groupAlias, dedupedSharedKeys, currentKeyExpressions)
-
-    finalQuery = applyJoinByType(
-      finalQuery,
-      mergeStrategy,
-      sql`${sql.identifier(groupAlias)}`,
-      joinCondition
-    )
-
-    if (dedupedSharedKeys.length > 0 && mergeStrategy === 'full') {
-      for (const key of dedupedSharedKeys) {
-        currentKeyExpressions.set(
-          key,
-          sql`coalesce(${currentKeyExpressions.get(key)}, ${sql`${sql.identifier(groupAlias)}.${sql.identifier(key)}`})`
-        )
-      }
-    }
-  }
-
-  const orderBy = deps.queryBuilder.buildOrderBy(query, Object.keys(selectMap))
-  if (orderBy.length > 0) {
-    finalQuery = finalQuery.orderBy(...orderBy)
-  }
-
-  return deps.queryBuilder.applyLimitAndOffset(finalQuery, query)
-}
-
-function buildMultiFactUnionKeysFallbackQuery(
-  query: SemanticQuery,
-  context: QueryContext,
-  deps: PhysicalBuildDependencies,
-  multiFact: MultiFact,
-  groupCTEs: any[],
-  sharedKeys: string[]
-): any {
-  const allKeysAlias = 'mf_all_keys'
-  const unionKeyQueries = multiFact.groups.map(group =>
-    sql`select ${buildSharedKeySelection(group.alias, sharedKeys)} from ${sql.identifier(group.alias)}`
-  )
-  const unionedKeysSql = sql`${sql.join(unionKeyQueries, sql` union `)}`
-  const allKeysCte = context.db.$with(allKeysAlias).as(unionedKeysSql)
-
-  const selectMap: Record<string, any> = {}
-  for (const key of sharedKeys) {
-    selectMap[key] = sql`${sql.identifier(allKeysAlias)}.${sql.identifier(key)}`.as(key)
-  }
-  for (const group of multiFact.groups) {
-    for (const measureName of group.measures) {
-      const measureExpr = sql`${sql.identifier(group.alias)}.${sql.identifier(measureName)}`
-      selectMap[measureName] = sql`coalesce(${measureExpr}, 0)`.as(measureName)
-    }
-  }
-
-  let finalQuery = context.db
-    .with(...groupCTEs, allKeysCte)
-    .select(selectMap)
-    .from(sql`${sql.identifier(allKeysAlias)}`)
-
-  for (const group of multiFact.groups) {
-    const joinConditions: SQL[] = sharedKeys.map(key =>
-      eq(
-        sql`${sql.identifier(allKeysAlias)}.${sql.identifier(key)}` as any,
-        sql`${sql.identifier(group.alias)}.${sql.identifier(key)}` as any
-      )
-    )
-    const joinCondition = joinConditions.length === 1
-      ? joinConditions[0]
-      : and(...joinConditions)
-
-    finalQuery = finalQuery.leftJoin(
-      sql`${sql.identifier(group.alias)}`,
-      joinCondition!
-    )
-  }
-
-  const orderBy = deps.queryBuilder.buildOrderBy(query, Object.keys(selectMap))
-  if (orderBy.length > 0) {
-    finalQuery = finalQuery.orderBy(...orderBy)
-  }
-
-  return deps.queryBuilder.applyLimitAndOffset(finalQuery, query)
-}
-
-function buildSharedKeySelection(groupAlias: string, sharedKeys: string[]): SQL {
-  const selections = sharedKeys.map(key =>
-    sql`${sql.identifier(groupAlias)}.${sql.identifier(key)} as ${sql.identifier(key)}`
-  )
-  return sql.join(selections, sql`, `)
-}
-
-function selectRuntimeMergeStrategy(
-  requestedStrategy: 'fullJoin' | 'leftJoin' | 'innerJoin',
-  hasSharedKeys: boolean,
-  supportsFullOuter: boolean
-): 'inner' | 'left' | 'full' {
-  if (!hasSharedKeys) {
-    return 'inner'
-  }
-
-  if (requestedStrategy === 'innerJoin') {
-    return 'inner'
-  }
-
-  if (requestedStrategy === 'leftJoin') {
-    return 'left'
-  }
-
-  if (supportsFullOuter) {
-    return 'full'
-  }
-
-  return 'left'
-}
-
-function supportsFullOuterJoin(deps: PhysicalBuildDependencies): boolean {
-  const engine = deps.databaseAdapter.getEngineType()
-  return engine === 'postgres' || engine === 'duckdb'
-}
-
-function coalesceQualifiedColumn(aliases: string[], columnName: string): SQL {
-  if (aliases.length === 1) {
-    return sql`${sql.identifier(aliases[0])}.${sql.identifier(columnName)}`
-  }
-
-  const expressions = aliases.map(alias => sql`${sql.identifier(alias)}.${sql.identifier(columnName)}`)
-  let expr = expressions[0]
-  for (let i = 1; i < expressions.length; i++) {
-    expr = sql`coalesce(${expr}, ${expressions[i]})`
-  }
-  return expr
+    const and = 'and' in filter ? withoutMeasuresOf(facts, filter.and, isMeasure) : undefined
+    return and ? [{ and }] : []
+  })
+  return kept.length > 0 ? kept : undefined
 }

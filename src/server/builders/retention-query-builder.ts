@@ -33,6 +33,7 @@ import type {
   AnalysisConfigValidationResult
 } from '../types/index.js'
 import { isolateSqlExpression, resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
+import { applyBaseJoins } from '../physical-plan/semi-join.js'
 import { hasRetentionMode } from '../query-modes.js'
 import {
   combineWhere,
@@ -525,6 +526,7 @@ export class RetentionQueryBuilder {
     let groupedQuery = context.db
       .select(selectFields)
       .from(cubeBase.from)
+    groupedQuery = applyBaseJoins(groupedQuery, cubeBase)
 
     // Apply WHERE conditions
     if (whereConditions.length > 0) {
@@ -609,9 +611,10 @@ export class RetentionQueryBuilder {
     }
 
     // Build query with GROUP BY to get distinct combinations (prevents double-counting)
-    let query = context.db
+    const events = context.db
       .select(selectFields)
       .from(cubeBase.from)
+    let query = applyBaseJoins(events, cubeBase)
       .innerJoin(
         sql`cohort_base`,
         sql`${resolvedConfig.bindingKeyExpr} = cohort_base.binding_key`

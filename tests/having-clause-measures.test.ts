@@ -3,9 +3,10 @@
  * Verifies that filters on measures use HAVING clause after aggregation
  */
 
+import { and, eq, sql } from 'drizzle-orm'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { 
-  createTestDatabaseExecutor
+  createTestDatabaseExecutor, getTestSchema
 } from './helpers/test-database'
 
 import { testSecurityContexts } from './helpers/enhanced-test-data'
@@ -22,10 +23,23 @@ describe('HAVING Clause for Measure Filters', () => {
   let executor: QueryExecutor
   let cubes: Map<string, any>
   let close: () => void
+  let departmentsAboveThreshold: (activeOnly: boolean) => Promise<{ department: number | null; count: number }[]>
 
   beforeAll(async () => {
     const { executor: dbExecutor, close: cleanup } = await createTestDatabaseExecutor()
     
+    const { employees, productivity } = await getTestSchema()
+    const { organisationId } = testSecurityContexts.org1
+    departmentsAboveThreshold = async activeOnly => {
+      const records = await dbExecutor.db.select({
+        department: employees.departmentId,
+        count: sql`count(distinct ${employees.id})`
+      }).from(employees).leftJoin(productivity, and(
+        eq(employees.id, productivity.employeeId), eq(productivity.organisationId, organisationId)
+      )).where(and(eq(employees.organisationId, organisationId), activeOnly ? eq(employees.active, true) : undefined))
+        .groupBy(employees.departmentId).having(sql`avg(${productivity.linesOfCode}) > 100`)
+      return records.map(({ department, count }: { department: number | null; count: unknown }) => ({ department, count: Number(count) }))
+    }
     executor = new QueryExecutor(dbExecutor)
     close = cleanup
     cubes = await getTestCubes(['Employees', 'Productivity'])
@@ -99,7 +113,7 @@ describe('HAVING Clause for Measure Filters', () => {
   })
 
   describe('Multi-Cube Measure Filters', () => {
-    it('should use HAVING for measure filters from non-joined cubes', async () => {
+    it('should apply measure filters from non-joined cubes to the totals', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])
         .dimensions(['Employees.departmentId'])
@@ -112,20 +126,19 @@ describe('HAVING Clause for Measure Filters', () => {
         testSecurityContexts.org1
       )
 
-      // Should join Productivity cube and use HAVING
+      // Should join Productivity cube and filter its average
       expect(sqlResult.sql.toLowerCase()).toContain('join')
       expect(sqlResult.sql.toLowerCase()).toContain('productivity')
-      expect(sqlResult.sql.toLowerCase()).toContain('having')
       expect(sqlResult.sql.toLowerCase()).toContain('avg(')
       expect(sqlResult.sql.toLowerCase()).toContain('lines_of_code')
       
-      // Verify query executes correctly
-      const { validation } = await testExecutor.validateQuery(
-        query,
-        ['Employees.count', 'Employees.departmentId']
-      )
-
-      expect(validation.isValid).toBe(true)
+      const { data } = await testExecutor.executeQuery(query)
+      const expected = await departmentsAboveThreshold(false)
+      expect(expected.length).toBeGreaterThan(0)
+      expect(data).toHaveLength(expected.length)
+      expect(data.map(row => ({
+        department: row['Employees.departmentId'], count: Number(row['Employees.count'])
+      }))).toEqual(expect.arrayContaining(expected))
     })
 
     it('should handle mixed dimension and measure filters across cubes', async () => {
@@ -133,7 +146,7 @@ describe('HAVING Clause for Measure Filters', () => {
         .measures(['Employees.count'])
         .dimensions(['Employees.departmentId'])
         .filter('Employees.active', 'equals', [true]) // Dimension -> WHERE
-        .filter('Productivity.avgLinesOfCode', 'gt', [100]) // Measure -> HAVING
+        .filter('Productivity.avgLinesOfCode', 'gt', [100]) // Measure -> totals
         .build()
 
       const sqlResult = await executor.generateMultiCubeSQL(
@@ -142,19 +155,18 @@ describe('HAVING Clause for Measure Filters', () => {
         testSecurityContexts.org1
       )
 
-      // Should have both WHERE and HAVING clauses
+      // Should filter the records and the average over them
       expect(sqlResult.sql.toLowerCase()).toContain('where')
-      expect(sqlResult.sql.toLowerCase()).toContain('having')
       expect(sqlResult.sql.toLowerCase()).toContain('active')
       expect(sqlResult.sql.toLowerCase()).toContain('avg(')
       
-      // Verify query executes correctly
-      const { validation } = await testExecutor.validateQuery(
-        query,
-        ['Employees.count', 'Employees.departmentId']
-      )
-
-      expect(validation.isValid).toBe(true)
+      const { data } = await testExecutor.executeQuery(query)
+      const expected = await departmentsAboveThreshold(true)
+      expect(expected.length).toBeGreaterThan(0)
+      expect(data).toHaveLength(expected.length)
+      expect(data.map(row => ({
+        department: row['Employees.departmentId'], count: Number(row['Employees.count'])
+      }))).toEqual(expect.arrayContaining(expected))
     })
   })
 

@@ -1,4 +1,6 @@
 import {
+  Column,
+  is,
   sql,
   SQL,
   sum,
@@ -14,6 +16,8 @@ import type {
   QueryContext,
   SemanticQuery
 } from '../../types/index.js'
+import { resolveCubeBase } from '../../cube-utils.js'
+import { missingRow } from '../join-relation.js'
 import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { applyPostAggregationWindows } from './window-processor.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
@@ -43,7 +47,7 @@ export function buildModifiedSelections(
   if (queryPlan.preAggregationCTEs) {
     for (const cteInfo of queryPlan.preAggregationCTEs) {
       rewriteCteMeasures(modifiedSelections, cteInfo, query, context, allCubes, deps)
-      rewriteCteDimensions(modifiedSelections, cteInfo, allCubes)
+      rewriteCteDimensions(modifiedSelections, cteInfo, query, allCubes, context, queryPlan)
     }
   }
 
@@ -144,13 +148,17 @@ function buildCteMeasureAggregate(
 function rewriteCteDimensions(
   modifiedSelections: SelectionMap,
   cteInfo: PreAggregationCTEInfo,
-  allCubes: Map<string, Cube>
+  query: SemanticQuery,
+  allCubes: Map<string, Cube>,
+  context: QueryContext,
+  queryPlan: PhysicalQueryPlan
 ): void {
   const cubeName = cteInfo.cube.name
 
   for (const selectionName in modifiedSelections) {
     const [selectionCubeName, fieldName] = selectionName.split('.')
-    if (selectionCubeName !== cubeName) {
+    // A cube may have a dimension with the name of the selected measure
+    if (selectionCubeName !== cubeName || query.measures?.includes(selectionName)) {
       continue
     }
 
@@ -174,7 +182,20 @@ function rewriteCteDimensions(
 
     if (matchingJoinKey || (isTimeDimension && cube?.dimensions?.[fieldName])) {
       const cteColumn = cteInfo.timeBucketAliases?.get(fieldName) ?? fieldName
-      modifiedSelections[selectionName] = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(cteColumn)}`.as(selectionName) as unknown as SQL
+      let value = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(cteColumn)}`
+      // A missing subtotal has NULL in every field, but a dimension such as
+      // coalesce(category, 'none') still has a value on the unmatched row.
+      const key = cteInfo.joinKeys.find(key => !key.compare)
+      const join = queryPlan.joinCubes.find(join => join.cube.name === cubeName)
+      if (key && (join?.joinType === 'left' || join?.joinType === 'full') &&
+          query.dimensions?.includes(selectionName) && isDimension && !is(isDimension.sql, Column)) {
+        const original = modifiedSelections[selectionName]
+        const expression = is(original, SQL.Aliased) ? original.sql : original
+        const missing = missingRow(resolveCubeBase(cteInfo.cube, context))
+        value = sql`case when ${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(key.targetColumn)} is null
+          then (select ${expression} from ${missing}) else ${value} end`
+      }
+      modifiedSelections[selectionName] = value.as(selectionName)
     }
     // For non-join-key dimensions from CTE cubes that aren't handled above,
     // the original selection is kept (which may cause SQL errors if not properly handled)
@@ -186,7 +207,7 @@ function rewriteCteDimensions(
  * In that case, re-aggregation should use MAX (not SUM) to avoid multiplying values by
  * lower-grain primary cube rows.
  */
-function shouldUseMaxForHasManyAtJoinKeyGrain(
+export function shouldUseMaxForHasManyAtJoinKeyGrain(
   cteInfo: PreAggregationCTEInfo,
   query: SemanticQuery,
   cubes: Map<string, Cube>
@@ -196,7 +217,7 @@ function shouldUseMaxForHasManyAtJoinKeyGrain(
   }
 
   // If CTE includes additional grouping keys, SUM is still required.
-  if (cteInfo.downstreamJoinKeys && cteInfo.downstreamJoinKeys.length > 0) {
+  if (cteInfo.downstreamJoinKeys?.length || cteInfo.tests?.length) {
     return false
   }
 
@@ -231,7 +252,7 @@ function shouldUseMaxForHasManyAtJoinKeyGrain(
 /**
  * Checks whether query grouping includes a dimension backed by the given column.
  */
-function queryGroupsByColumn(column: any, query: SemanticQuery, cubes: Map<string, Cube>): boolean {
+export function queryGroupsByColumn(column: any, query: SemanticQuery, cubes: Map<string, Cube>): boolean {
   if (query.dimensions) {
     for (const dimensionName of query.dimensions) {
       const [cubeName, fieldName] = dimensionName.split('.')

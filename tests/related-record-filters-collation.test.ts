@@ -335,7 +335,7 @@ describe('Filters on cubes used only for filtering, joined on keys with differen
     return result.data.map(row => row['Parents.name'])
   }
 
-  it('should keep the inner key collation for an existing cross-cube OR on composite keys', async () => {
+  it('should match the children that the join matches in an or group over both cubes on composite keys', async () => {
     const layer = layerWithJoinDeclaredOn('Parents', 'two keys')
     const { data } = await layer.execute({
       dimensions: ['Parents.name'],
@@ -343,7 +343,7 @@ describe('Filters on cubes used only for filtering, joined on keys with differen
       filters: [{ or: [{ member: 'Parents.name', operator: 'equals', values: ['Other'] }, flagged] }]
     }, securityContext)
 
-    expect(data).toEqual([{ 'Parents.name': 'Upper', 'Children.count': 1 }])
+    expect(data).toEqual([{ 'Parents.name': 'Lower', 'Children.count': 1 }, { 'Parents.name': 'Upper', 'Children.count': 1 }])
   })
 
   it.each(keyCounts)('should match the parents that the row-level join matches when the parent cube declares the join on %s', async keyCount => {
@@ -506,19 +506,21 @@ describe('Filters on cubes used only for filtering beside a measure cube joined 
     expect(await recordCounts(layer, ['Owners.name'], [flagged])).toEqual(joined)
   })
 
-  it('should match the grouping cube rows that the row-level plan matches when the measure cube joins it with a custom comparator', async () => {
+  it('should compare grouping cube rows with the custom comparator that the measure cube joins it with', async () => {
     const layer = layerWhere({ labelsComparedFirst: true })
     const joined = await recordCounts(layer, ['Owners.name', 'Labels.name'], [onRowLevelJoin(marked)])
 
-    expect(joined).toEqual([['Owner', 'Label', 1]])
+    // The comparator puts the label's case-sensitive code first, so 'a' does not match 'A'
+    expect(joined).toEqual([])
     expect(await recordCounts(layer, ['Owners.name', 'Labels.name'], [marked])).toEqual(joined)
   })
 
-  it('should match the filter cube rows that the row-level plan matches when the measure cube joins it with a custom comparator', async () => {
+  it('should compare filter cube rows with the custom comparator that the measure cube joins it with', async () => {
     const layer = layerWhere({ ownersJoinLabels: 'hasMany', labelsComparedFirst: true })
     const joined = await recordCounts(layer, ['Owners.name'], [onRowLevelJoin(flagged)])
 
-    expect(joined).toEqual([['Owner', 1]])
+    // The comparator puts the label's case-sensitive code first, so 'a' does not match 'A'
+    expect(joined).toEqual([])
     expect(await recordCounts(layer, ['Owners.name'], [flagged])).toEqual(joined)
   })
 })

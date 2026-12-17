@@ -2,6 +2,7 @@
  * PostgreSQL-specific setup utilities with proper migration handling
  */
 
+import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import { migrate } from 'drizzle-orm/postgres-js/migrator'
 import postgres from 'postgres'
@@ -56,19 +57,10 @@ export async function setupPostgresTestData(db: ReturnType<typeof drizzle>) {
     throw new Error('Safety check failed: TEST_DATABASE_URL must contain "test" to prevent accidental production usage')
   }
 
-  // Clear existing data to ensure clean test state
-  await db.delete(productivity)
-  await db.delete(employeeTeams)
-  await db.delete(employees)
-  await db.delete(teams)
-  await db.delete(departments)
-  await db.delete(analyticsPages)
+  // Clear existing data to ensure clean test state. Tests expect ids from 1, also in a second run.
+  const tables = [productivity, timeEntries, employeeTeams, employees, teams, departments, analyticsPages, sales, inventory, products]
+  await db.execute(sql`truncate table ${sql.join(tables.map(table => sql`${table}`), sql`, `)} restart identity cascade`)
 
-  // Clear star schema tables
-  await db.delete(sales)
-  await db.delete(inventory)
-  await db.delete(products)
-    
   // Insert departments first (dependencies)
   const insertedDepartments = await db.insert(departments)
     .values(enhancedDepartments)

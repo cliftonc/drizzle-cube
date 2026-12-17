@@ -5,6 +5,7 @@
  * generates no SQL. Extracted from LogicalPlanner.
  */
 
+import { t } from '../../i18n/runtime.js'
 import type {
   Cube,
   PhysicalQueryPlan,
@@ -25,6 +26,17 @@ import {
   type PreferredPathSelection
 } from '../resolvers/join-path-resolver.js'
 import { ResolverCache, analyzeCubeUsage, measuredCubes } from './planner-utils.js'
+import type { PlannedJoin } from './types.js'
+
+/** True when two paths join the same cubes by the same columns. */
+function sameSteps(path: JoinPathStep[], other: JoinPathStep[]): boolean {
+  return path.length === other.length && path.every((step, index) => {
+    const { fromCube, toCube, relationship, joinColumns } = other[index]
+    return step.fromCube === fromCube && step.toCube === toCube && step.relationship === relationship &&
+      step.joinColumns.length === joinColumns.length &&
+      step.joinColumns.every((column, at) => column.sourceColumn === joinColumns[at].sourceColumn && column.targetColumn === joinColumns[at].targetColumn)
+  })
+}
 
 export class PlanAnalysisReporter {
   constructor(private readonly resolverCache: ResolverCache) {}
@@ -198,6 +210,30 @@ export class PlanAnalysisReporter {
     }
   }
 
+  /**
+   * Describe the route that the join plan takes to a cube. It can differ from the
+   * route that scores best on its own: every cube is joined once, so a route that
+   * meets a cube already joined goes on from there.
+   *
+   * @param analysis - The cube's scored routes
+   * @param joins - The planned joins from the primary cube to the cube, in order
+   * @returns The analysis with the planned route as its path and selection
+   */
+  describePlannedRoute(analysis: JoinPathAnalysis, joins: PlannedJoin[]): JoinPathAnalysis {
+    if (joins.length === 0) return analysis
+    const path = this.convertInternalPathToJoinPathSteps(joins.map(join => ({
+      fromCube: join.sourceCubeName, toCube: join.target.name, joinDef: join.joinDef, reversed: join.reversed
+    })))
+    const selected = analysis.selection?.candidates?.find(candidate => sameSteps(candidate.path, path))
+    return {
+      ...analysis,
+      path,
+      pathLength: path.length,
+      visitedCubes: [joins[0].sourceCubeName, ...path.map(step => step.toCube)],
+      selection: analysis.selection && { ...analysis.selection, selectedRank: selected?.rank, selectedScore: selected?.score }
+    }
+  }
+
   private convertInternalPathToJoinPathSteps(internalPath: InternalJoinPathStep[]): JoinPathStep[] {
     return internalPath.map(step => {
       // Use effective relationship (reversed if applicable)
@@ -279,18 +315,22 @@ export class PlanAnalysisReporter {
    * Generate warnings for query edge cases that users should be aware of.
    * Currently detects:
    * - FAN_OUT_NO_DIMENSIONS: Query has hasMany CTEs but no dimensions to group by
-   *
-   * Note: AVG measures in hasMany CTEs can produce mathematically imprecise results
-   * (average of averages vs weighted average), but this warning was removed as it
-   * fired too aggressively. The issue only occurs when the outer grouping is coarser
-   * than the CTE grouping, which is rare in practice. The limitation is documented
-   * in executor.ts comments.
    */
   generateWarnings(
     query: SemanticQuery,
     preAggregationCTEs?: PhysicalQueryPlan['preAggregationCTEs']
   ): QueryWarning[] {
     const warnings: QueryWarning[] = []
+
+    // Legacy Cube.js clients send segment names, which cannot be
+    // resolved against a Drizzle Cube definition. Surface that explicitly.
+    if ('segments' in query && Array.isArray(query.segments) && query.segments.length > 0) {
+      warnings.push({
+        code: 'UNSUPPORTED_SEGMENTS',
+        severity: 'warning',
+        message: t('server.validation.query.segmentsNotSupported', { segments: query.segments.join(', ') })
+      })
+    }
 
     // Check for fan-out without dimensions warning
     const fanOutWarning = this.checkFanOutNoDimensions(query, preAggregationCTEs)

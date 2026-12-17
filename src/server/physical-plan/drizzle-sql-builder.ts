@@ -22,17 +22,16 @@ import type {
   Dimension,
   LogicalFilter,
   Cube,
-  CubeJoin,
   QueryContext,
   PhysicalQueryPlan,
+  PreAggregationCTEInfo,
   ExistenceJoin
 } from '../types/index.js'
 
-import { resolveSqlExpression, resolveCubeReference, resolveJunctionSecurity } from '../cube-utils.js'
+import { resolveSqlExpression, resolveJunctionSecurity } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
-import { buildSemiJoinCondition, buildCubeSemiJoin, toKeyPairs, type SemiJoinKeyPair } from './semi-join.js'
-import { JoinPathResolver, type InternalJoinPathStep } from '../resolvers/join-path-resolver.js'
+import { buildSemiJoinCondition, buildCubeSemiJoin, toKeyPairs } from './semi-join.js'
 import { refusal } from '../validation-diagnostic.js'
 import { DateTimeBuilder } from '../builders/date-time-builder.js'
 import { FilterBuilder } from '../builders/filter-builder.js'
@@ -285,6 +284,8 @@ export class DrizzleSqlBuilder {
       // Skip filters for cubes in a pre-aggregation CTE — the filter is applied
       // inside the CTE and the original table isn't in the outer FROM clause.
       if (this.cubeIsInCTE(cubeName, queryPlan)) {
+        const tested = cubeMap.has(cubeName) ? this.buildTest(filter, queryPlan) : null
+        if (tested) conditions.push(tested)
         return
       }
 
@@ -407,11 +408,13 @@ export class DrizzleSqlBuilder {
       }
 
       if (logicalFilter.or) {
-        // An OR whose branches span both sides of a CTE boundary (or reference a
-        // cube not in scope here) cannot be split per cube: rewrite the
-        // out-of-scope branches as semi-join subqueries instead.
-        if (filterType === 'where' && this.orNeedsSemiJoins(logicalFilter.or, cubes, queryPlan)) {
-          return this.buildFilterWithSemiJoins(logicalFilter, cubes, context, queryPlan)
+        const cubeNames = new Set(flattenFilters([filter]).map(({ member }) => member.split('.')[0]))
+        if (filterType === 'where' && cubeNames.size > 1) {
+          // A pre-aggregation has one cube's records. The joined rows test the group.
+          if ([...cubeNames].some(name => !cubes.has(name))) return null
+          if ([...cubeNames].some(name => this.cubeIsInCTE(name, queryPlan))) {
+            return this.buildTestedFilter(logicalFilter, cubes, context, queryPlan)
+          }
         }
         const conditions = logicalFilter.or
           .map(f => this.processFilter(f, cubes, context, filterType, queryPlan))
@@ -459,98 +462,42 @@ export class DrizzleSqlBuilder {
     return null
   }
 
-  /** Whether a cube's rows are directly addressable in this WHERE clause. */
-  private isCubeInScope(cubeName: string, cubes: Map<string, Cube>, queryPlan?: PhysicalQueryPlan): boolean {
-    return cubes.has(cubeName) && !this.cubeIsInCTE(cubeName, queryPlan)
-  }
-
   /**
-   * An OR group needs semi-join rewriting when it references several cubes and
-   * some — but not all — of them are in scope. (All in scope: plain OR. None in
-   * scope: the group belongs entirely to another clause, e.g. inside a CTE.)
+   * Build a filter on the joined rows that reads pre-aggregated cubes too. A
+   * pre-aggregation keeps the outcome of each condition as a column (see
+   * PreAggregationCTEInfo.tests).
    */
-  private orNeedsSemiJoins(
-    orFilters: Filter[],
-    cubes: Map<string, Cube>,
-    queryPlan?: PhysicalQueryPlan
-  ): boolean {
-    const cubeNames = new Set(flattenFilters(orFilters).map(f => f.member.split('.')[0]))
-    if (cubeNames.size < 2) return false
-    const inScope = [...cubeNames].filter(name => this.isCubeInScope(name, cubes, queryPlan))
-    return inScope.length > 0 && inScope.length < cubeNames.size
-  }
-
-  /**
-   * Build a logical filter where in-scope leaves are plain conditions and
-   * out-of-scope leaves become `inScopeKey IN (SELECT key FROM leafCube WHERE
-   * security AND leaf)`. This keeps OR semantics exact across a CTE boundary.
-   */
-  private buildFilterWithSemiJoins(
+  private buildTestedFilter(
     filter: Filter,
     cubes: Map<string, Cube>,
     context: QueryContext,
     queryPlan?: PhysicalQueryPlan
   ): SQL | null {
     if ('and' in filter || 'or' in filter) {
-      const logicalFilter = filter as LogicalFilter
-      const conditions = (logicalFilter.and ?? logicalFilter.or ?? [])
-        .map(f => this.buildFilterWithSemiJoins(f, cubes, context, queryPlan))
+      const { and: all, or: any } = filter as LogicalFilter
+      const conditions = (all ?? any ?? [])
+        .map(each => this.buildTestedFilter(each, cubes, context, queryPlan))
         .filter((condition): condition is SQL => condition !== null)
-      if (conditions.length === 0) return null
-      if (conditions.length === 1) return conditions[0]
-      return (logicalFilter.and ? and(...conditions) : or(...conditions)) as SQL
+      return conditions.length > 0 ? (all ? and(...conditions) : or(...conditions)) as SQL : null
     }
 
     const leaf = filter as FilterCondition
     const [cubeName] = leaf.member.split('.')
-    if (this.isCubeInScope(cubeName, cubes, queryPlan)) {
-      return this.processFilter(leaf, cubes, context, 'where', queryPlan)
-    }
-    return this.buildSemiJoinLeaf(leaf, cubes, context, queryPlan)
-  }
-
-  /** Rewrite one out-of-scope leaf as a semi-join onto an in-scope cube. */
-  private buildSemiJoinLeaf(
-    leaf: FilterCondition,
-    cubes: Map<string, Cube>,
-    context: QueryContext,
-    queryPlan?: PhysicalQueryPlan
-  ): SQL | null {
-    const [leafCubeName, fieldName] = leaf.member.split('.')
-    const known = this.knownCubes(cubes, queryPlan)
-    // Measure leaves belong to HAVING, never WHERE (validation rejects ORs mixing the two)
-    if (known.get(leafCubeName)?.measures?.[fieldName]) return null
-
-    const hops = this.findSemiJoinPath(leafCubeName, cubes, known, queryPlan)
-    if (!hops) {
+    const cte = queryPlan?.preAggregationCTEs?.find(({ cube }) => cube.name === cubeName)
+    if (!cte) return this.processFilter(leaf, cubes, context, 'where', queryPlan)
+    if (!cte.tests) {
       throw refusal({
         key: 'server.errors.crossCubeOrFilterUnsupported',
-        params: {
-          member: leaf.member,
-          operator: leaf.operator,
-          cubeName: leafCubeName,
-          contextCube: [...cubes.keys()].filter(name => this.isCubeInScope(name, cubes, queryPlan)).join(', ')
-        }
+        params: { member: leaf.member, operator: leaf.operator }
       })
     }
+    return buildTest(cte, leaf)
+  }
 
-    // Build the leaf against its own cube (no plan → no CTE skipping)
-    const leafCube = hops[hops.length - 1].cube
-    const leafConditions = this.buildWhereConditions(
-      new Map([[leafCube.name, leafCube]]),
-      { filters: [leaf] },
-      context
-    )
-    if (leafConditions.length === 0) return null
-
-    // Nest one security-scoped semi-join per hop, from the leaf back to the
-    // in-scope cube: a.k IN (SELECT b.k FROM b WHERE b.sec AND b.j IN (...))
-    let condition: SQL | null = null
-    for (let i = hops.length - 1; i >= 0; i--) {
-      const { cube, keyPairs } = hops[i]
-      condition = buildCubeSemiJoin(context, cube, keyPairs, condition ? [condition] : leafConditions)
-    }
-    return condition
+  /** A filter on a pre-aggregated cube that the joined rows apply, see PreAggregationCTEInfo.filtersOutside. */
+  private buildTest(filter: FilterCondition, queryPlan?: PhysicalQueryPlan): SQL | null {
+    const cte = queryPlan?.preAggregationCTEs?.find(({ cube }) => cube.name === filter.member.split('.')[0])
+    return cte?.filtersOutside ? buildTest(cte, filter) : null
   }
 
   /**
@@ -590,72 +537,6 @@ export class DrizzleSqlBuilder {
     ], keyOptions)
   }
 
-  /** Every cube visible from here: the in-scope map plus the rest of the plan. */
-  private knownCubes(cubes: Map<string, Cube>, queryPlan?: PhysicalQueryPlan): Map<string, Cube> {
-    const known = new Map<string, Cube>(cubes)
-    if (queryPlan) {
-      const planCubes = [
-        queryPlan.primaryCube,
-        ...(queryPlan.joinCubes ?? []).map(j => j.cube),
-        ...(queryPlan.preAggregationCTEs ?? []).map(cte => cte.cube)
-      ]
-      for (const cube of planCubes) {
-        if (!known.has(cube.name)) known.set(cube.name, cube)
-      }
-    }
-    return known
-  }
-
-  /**
-   * Find how an out-of-scope cube links to the rows in scope, as a list of
-   * semi-join hops ordered outward from an in-scope cube (the last hop's cube is
-   * the leaf's cube). A pre-aggregated cube links through its CTE join keys;
-   * anything else through the shortest equi-join path (no many-to-many hops).
-   */
-  private findSemiJoinPath(
-    leafCubeName: string,
-    cubes: Map<string, Cube>,
-    known: Map<string, Cube>,
-    queryPlan?: PhysicalQueryPlan
-  ): SemiJoinHop[] | null {
-    const cteInfo = queryPlan?.preAggregationCTEs?.find(cte => cte.cube.name === leafCubeName)
-    if (cteInfo && !(cteInfo.intermediateJoins && cteInfo.intermediateJoins.length > 0)) {
-      const keyPairs: SemiJoinKeyPair[] = []
-      for (const key of cteInfo.joinKeys) {
-        if (key.sourceColumnObj && key.targetColumnObj) {
-          keyPairs.push({ outer: key.sourceColumnObj, inner: key.targetColumnObj, reversed: false })
-        }
-      }
-      if (keyPairs.length > 0 && keyPairs.length === cteInfo.joinKeys.length) {
-        return [{ cube: cteInfo.cube, keyPairs }]
-      }
-    }
-
-    const resolver = new JoinPathResolver(known)
-    let shortest: InternalJoinPathStep[] | null = null
-    for (const inScopeName of cubes.keys()) {
-      if (!this.isCubeInScope(inScopeName, cubes, queryPlan)) continue
-      const path = resolver.findPath(inScopeName, leafCubeName)
-      if (path && path.length > 0 && (!shortest || path.length < shortest.length)) {
-        shortest = path
-      }
-    }
-    if (!shortest) return null
-
-    const hops: SemiJoinHop[] = []
-    for (const step of shortest) {
-      const cube = known.get(step.toCube) ??
-        (step.reversed ? null : resolveCubeReference(step.joinDef.targetCube, known))
-      if (!cube || !isEquiJoin(step.joinDef)) return null
-      // A reversed step's join is declared on the far cube, so its source/target swap
-      hops.push({
-        cube,
-        keyPairs: toKeyPairs(step.joinDef.on, step.reversed)
-      })
-    }
-    return hops
-  }
-
   /** Build a WHERE condition for a dimension filter, honouring CTE skips and the filter cache. */
   private processWhereDimensionFilter(
     filter: FilterCondition,
@@ -668,7 +549,7 @@ export class DrizzleSqlBuilder {
     // This check MUST come before the cache check, because cached filters would
     // reference the wrong table context (CTE table vs main query table).
     if (this.cubeIsInCTE(cubeName, queryPlan)) {
-      return null
+      return this.buildTest(filter, queryPlan)
     }
 
     // Try to use cached filter SQL for parameter deduplication (non-CTE cubes only)
@@ -867,15 +748,11 @@ export class DrizzleSqlBuilder {
   }
 }
 
-/** One semi-join hop: the subquery cube and the keys linking it to the previous hop. */
-interface SemiJoinHop {
-  cube: Cube
-  keyPairs: SemiJoinKeyPair[]
-}
-
-/** A join expressible as key equality (no junction table, no custom comparator). */
-function isEquiJoin(joinDef: CubeJoin): boolean {
-  return joinDef.relationship !== 'belongsToMany' &&
-    joinDef.on.length > 0 &&
-    joinDef.on.every(k => !k.as)
+/** A condition on a pre-aggregated cube's records, read from the column that has its outcome. */
+function buildTest({ cteAlias, tests }: PreAggregationCTEInfo, filter: FilterCondition): SQL | null {
+  const test = tests?.find(({ filterKey }) => filterKey === getFilterKey(filter))
+  if (!test) return null
+  const outcome = sql`${sql.identifier(cteAlias)}.${sql.identifier(test.name)}`
+  if (test.whenMissing === false) return sql`${outcome} = 1`
+  return sql`(${outcome} = 1 or (${outcome} is null${test.whenMissing === true ? sql`` : sql` and ${test.whenMissing}`}))`
 }

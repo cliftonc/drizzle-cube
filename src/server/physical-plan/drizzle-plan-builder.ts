@@ -1,3 +1,5 @@
+import { and } from 'drizzle-orm'
+import { buildSemiJoinCondition, toKeyPairs } from './semi-join.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DrizzleSqlBuilder } from './drizzle-sql-builder.js'
 import type { CTEBuilder } from '../builders/cte-builder.js'
@@ -6,6 +8,7 @@ import type {
   JoinCubePlanEntry,
   PhysicalQueryPlan,
   QueryContext,
+  QueryWarning,
   SemanticQuery
 } from '../types/index.js'
 import type {
@@ -17,6 +20,10 @@ import type {
   MultiFactMerge,
   JoinRef
 } from '../logical-plan/index.js'
+import { t } from '../../i18n/runtime.js'
+import { measureDependencies } from '../measure-classification.js'
+import { collectDimensionCubeNames } from '../logical-plan/cte-planner-helpers.js'
+import { withOwnTableCubes } from './own-table-cubes.js'
 import { buildRegularJoinCondition, expandBelongsToManyJoin, resolveCubeBase } from '../cube-utils.js'
 import {
   buildCTEState,
@@ -24,13 +31,11 @@ import {
   applyJoins,
   applyRowPredicates,
   applyGroupingAndPagination,
-  buildKeysDeduplicationQuery,
   buildMultiFactMergeQuery,
   getCubesFromPlan
 } from './processors/index.js'
-import { buildGroupedCountQuery } from './processors/grouped-count-processor.js'
-import { buildTimeJoinRollup } from './processors/time-join-rollup.js'
-import type { PhysicalBuildDependencies, SelectionMap } from './processors/index.js'
+import { buildRegroupedTotalsQuery, findCubesWithoutRecordKey, withTestsToAddUp } from './processors/regrouped-totals-processor.js'
+import type { PhysicalBuildDependencies, PreparedRows, SelectionMap } from './processors/shared.js'
 
 /**
  * Converts optimised logical plans into runtime physical query plans,
@@ -58,7 +63,6 @@ export class DrizzlePlanBuilder {
     }
 
     const simpleSource = this.resolvePhysicalSimpleSource(source)
-    const keysDeduplicationMeta = this.resolveKeysDeduplicationMeta(source)
 
     return {
       primaryCube: simpleSource.primaryCube.cube,
@@ -72,10 +76,11 @@ export class DrizzlePlanBuilder {
         propagatingFilters: cte.propagatingFilters,
         downstreamJoinKeys: cte.downstreamJoinKeys,
         intermediateJoins: cte.intermediateJoins,
+        directLink: cte.directLink,
         cteType: cte.cteType,
         cteReason: cte.cteReason
       })),
-      keysDeduplication: keysDeduplicationMeta,
+      keysDeduplication: source.type === 'keysDeduplication',
       existenceJoins: plan.existenceJoins,
       warnings: plan.warnings.length > 0 ? plan.warnings : undefined
     }
@@ -88,8 +93,7 @@ export class DrizzlePlanBuilder {
    * planner no longer pre-builds any join SQL.
    *
    * Junction-table security is NOT materialized here: the stored
-   * `through.securitySql` function is carried forward and applied (in the WHERE
-   * clause) at build time with the request's security context.
+   * `through.securitySql` function is applied at build time with the request's security context.
    */
   private materializeJoin(join: JoinRef): JoinCubePlanEntry {
     if (join.junctionTable) {
@@ -98,6 +102,7 @@ export class DrizzlePlanBuilder {
         cube: join.target.cube,
         alias: join.alias,
         joinType: join.joinType,
+        explicitJoinType: !!join.joinDef.sqlJoinType,
         // junctionJoins[1] = junction -> target cube condition
         joinCondition: expanded.junctionJoins[1].condition,
         relationship: join.relationship,
@@ -108,7 +113,8 @@ export class DrizzlePlanBuilder {
           // junctionJoins[0] = source -> junction condition
           joinCondition: expanded.junctionJoins[0].condition,
           securitySql: join.joinDef.through?.securitySql,
-          sourceCubeName: join.junctionTable.sourceCubeName
+          sourceCubeName: join.junctionTable.sourceCubeName,
+          keys: join.joinDef.through!
         }
       }
     }
@@ -117,8 +123,10 @@ export class DrizzlePlanBuilder {
       cube: join.target.cube,
       alias: join.alias,
       joinType: join.joinType,
+      explicitJoinType: !!join.joinDef.sqlJoinType,
       joinCondition: buildRegularJoinCondition(join.joinDef),
-      relationship: join.relationship
+      relationship: join.relationship,
+      link: { from: join.sourceCubeName, on: join.joinDef.on, implicit: !join.joinDef.sqlJoinType && !join.reversed }
     }
   }
 
@@ -265,38 +273,6 @@ export class DrizzlePlanBuilder {
     )
   }
 
-  private resolveKeysDeduplicationMeta(
-    source: LogicalNode
-  ): PhysicalQueryPlan['keysDeduplication'] | undefined {
-    if (source.type !== 'keysDeduplication') {
-      return undefined
-    }
-
-    const keysSource = source as KeysDeduplication
-    const sourceAliases = new Set<string>()
-    for (const joinRef of keysSource.joinOn) {
-      if (!joinRef.alias) continue
-      const [cubeName, dimensionName] = joinRef.alias.split('.')
-      if (cubeName && dimensionName) {
-        sourceAliases.add(cubeName)
-      }
-    }
-
-    const multipliedCubeName = sourceAliases.size === 1
-      ? Array.from(sourceAliases)[0]
-      : ''
-
-    return multipliedCubeName
-      ? {
-          multipliedCubeName,
-          primaryKeyDimensions: keysSource.joinOn
-            .map(joinRef => joinRef.alias?.split('.')[1] ?? '')
-            .filter(Boolean),
-          regularMeasures: keysSource.regularMeasures
-        }
-      : undefined
-  }
-
   /**
    * Build unified query that works for both single and multi-cube queries.
    */
@@ -322,45 +298,143 @@ export class DrizzlePlanBuilder {
       return multiFactMergeQuery
     }
 
-    const keysDedupQuery = buildKeysDeduplicationQuery(
-      queryPlan,
-      query,
-      context,
-      deps
-    )
-    if (keysDedupQuery) {
-      return keysDedupQuery
-    }
+    // Merged groups are built one by one, so this applies to each of them
+    queryPlan = preserveOuterGroups(queryPlan, query, context)
+    queryPlan = withOwnTableCubes(preserveOptionalChildren(queryPlan, query, context), query, context)
 
+    const regroupedQuery = buildRegroupedTotalsQuery(
+      queryPlan, query, context, deps, plan => this.prepareRows(plan, query, context, deps)
+    )
+    if (regroupedQuery) {
+      return regroupedQuery
+    }
+    queryPlan = withTestsToAddUp(queryPlan, query, context, deps)
+
+    const { allCubes, selections, selectRows } = this.prepareRows(queryPlan, query, context, deps)
+
+    return applyGroupingAndPagination(selectRows(selections), queryPlan, query, context, allCubes, deps)
+  }
+
+  /** Warns about totals that can count a record several times, because nothing tells a cube's records apart. */
+  findWarnings(queryPlan: PhysicalQueryPlan, query: SemanticQuery, context: QueryContext): QueryWarning[] {
+    const plans = queryPlan.multiFactMerge?.groups ?? [{ queryPlan, query }]
+    const cubes = [...new Set(plans.flatMap(plan => findCubesWithoutRecordKey(plan.queryPlan, plan.query, context, this.cteBuilder)).map(cube => cube.name))]
+    if (cubes.length === 0) return []
+    return [{
+      code: 'CUBE_WITHOUT_PRIMARY_KEY',
+      message: t('server.warnings.cubeWithoutPrimaryKey', { cubes: cubes.join(', ') }),
+      severity: 'warning',
+      cubes,
+      suggestion: t('server.warnings.cubeWithoutPrimaryKey.suggestion')
+    }]
+  }
+
+  /**
+   * The plan's joined rows before grouping: each cube's visible records along the
+   * planned routes, with every filter on records applied.
+   */
+  private prepareRows(
+    queryPlan: PhysicalQueryPlan,
+    query: SemanticQuery,
+    context: QueryContext,
+    deps: PhysicalBuildDependencies
+  ): PreparedRows {
     const cteState = buildCTEState(queryPlan, query, context, deps)
     const primaryCubeBase = resolveCubeBase(queryPlan.primaryCube, context)
+    const allCubes = getCubesFromPlan(queryPlan)
+    const selections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)
 
-    const allCubes = queryPlan.joinCubes.length > 0
-      ? getCubesFromPlan(queryPlan)
-      : new Map<string, Cube>([[queryPlan.primaryCube.name, queryPlan.primaryCube]])
-
-    const modifiedSelections = buildModifiedSelections(
-      queryPlan,
-      query,
-      context,
-      allCubes,
-      deps
-    )
-
-    const selectFiltered = (selections: SelectionMap) => {
-      const joins = applyJoins(queryPlan, context, primaryCubeBase, selections, cteState, deps)
+    const selectRows = (selected: SelectionMap, ctes = cteState.ctes) => {
+      const joins = applyJoins(queryPlan, context, primaryCubeBase, selected, { ...cteState, ctes }, deps)
       return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
     }
-
-    if (cteState.timeJoins.length) {
-      const rollup = buildTimeJoinRollup(
-        cteState.timeJoins, queryPlan, query, context, allCubes, primaryCubeBase, modifiedSelections, selectFiltered, this.queryBuilder
-      )
-      if (rollup) return rollup
-    }
-
-    return buildGroupedCountQuery(
-      queryPlan, query, context, allCubes, primaryCubeBase, modifiedSelections, selectFiltered, this.queryBuilder
-    ) ?? applyGroupingAndPagination(selectFiltered(modifiedSelections), queryPlan, query, context, allCubes, deps)
+    return { cteState, allCubes, selections, selectRows }
   }
+}
+
+/**
+ * Reopening the path to a subtotal must not turn a missing record into
+ * a missing group. A join used only to reach the subtotal is optional.
+ * Keep declared join types and joins whose groups or filters the query reads.
+ */
+function preserveOuterGroups(plan: PhysicalQueryPlan, query: SemanticQuery, context: QueryContext): PhysicalQueryPlan {
+  if (query.ungrouped || plan.joinCubes.length < 2 || !plan.joinCubes.some(join => join.junctionTable)) return plan
+  const owners = new Set([...measureDependencies(getCubesFromPlan(plan), query.measures ?? [])].map(member => member.split('.')[0]))
+  const read = collectDimensionCubeNames(query, '')
+  if (!query.dimensions?.some(member => member.startsWith(`${plan.primaryCube.name}.`))) return plan
+  if (plan.joinCubes.some(join => join.joinType === 'right' || join.joinType === 'full')) return plan
+  if (owners.size > 1) {
+    // A second total on the same junction counts the links themselves.
+    // Only independent collections can retain groups without a link.
+    const siblings = plan.joinCubes.filter(join => owners.has(join.cube.name) &&
+      (join.junctionTable?.sourceCubeName ?? join.link?.from) === plan.primaryCube.name &&
+      (join.relationship === 'hasMany' || join.junctionTable))
+    if (siblings.length < 2) return plan
+    const contributions = siblings.map(join => join.junctionTable?.table ?? resolveCubeBase(join.cube, context).from)
+    const joinCubes = plan.joinCubes.map(join => {
+      const junction = join.junctionTable
+      if (!junction || join.joinType !== 'left' || !siblings.includes(join) || read.has(join.cube.name)) return join
+      if (contributions.filter(table => table === junction.table).length !== 1) return join
+      return { ...join, junctionTable: { ...junction, preserveUnmatched: true } }
+    })
+    return { ...plan, joinCubes }
+  }
+  if (owners.size !== 1 || owners.has(plan.primaryCube.name)) return plan
+  const path = new Set<string>()
+  for (const join of [...plan.joinCubes].reverse()) {
+    if (!owners.has(join.cube.name) && !path.has(join.cube.name)) continue
+    const from = join.link?.from ?? join.junctionTable?.sourceCubeName
+    if (from) path.add(from)
+  }
+  const groupsOnLink = plan.joinCubes.some(join => join.junctionTable?.sourceCubeName &&
+    owners.has(join.junctionTable.sourceCubeName) && read.has(join.cube.name))
+  if (!groupsOnLink && path.size < 2) return plan
+  const joinCubes = plan.joinCubes.map(join => {
+    const bridge = !join.explicitJoinType && path.has(join.cube.name) && !read.has(join.cube.name)
+    const joinType = bridge ? 'left' as const : join.joinType
+    const junctionTable = join.junctionTable && joinType === 'left'
+      ? { ...join.junctionTable, joinType, preserveUnmatched: true }
+      : join.junctionTable
+    return { ...join, joinType, junctionTable }
+  })
+  return { ...plan, joinCubes }
+}
+
+/**
+ * On an optional path from a group to a subtotal, a lookup between two
+ * collections must not erase the group. Scope the first collection to
+ * visible lookup records before joining it. Missing unscoped lookups leave
+ * the first collection intact. An explicitly required join stays required.
+ */
+function preserveOptionalChildren(plan: PhysicalQueryPlan, query: SemanticQuery, context: QueryContext): PhysicalQueryPlan {
+  if (query.ungrouped || plan.joinCubes.length < 3 || plan.joinCubes.some(join => join.junctionTable ||
+      join.joinType === 'right' || join.joinType === 'full')) return plan
+  const read = collectDimensionCubeNames(query, '')
+  const members = measureDependencies(getCubesFromPlan(plan), query.measures ?? [])
+  const measures = new Set([...members].map(member => member.split('.')[0]))
+  if (!read.has(plan.primaryCube.name) && !measures.has(plan.primaryCube.name)) return plan
+  const children = new Map<string, Cube>()
+  const joinCubes = plan.joinCubes.map(lookup => {
+    const { link, cube } = lookup
+    if (lookup.relationship !== 'belongsTo' || !link?.implicit || !link.on.length ||
+        link.on.some(key => key.as) || read.has(cube.name) || measures.has(cube.name)) return lookup
+    const parent = plan.joinCubes.find(join => join.cube.name === link.from)
+    if (parent?.relationship !== 'hasMany' || parent.joinType !== 'left' || read.has(parent.cube.name) ||
+        !plan.joinCubes.some(join => join.link?.from === cube.name && join.joinType === 'left' &&
+          join.relationship === 'hasMany' && measures.has(join.cube.name))) return lookup
+    const base = resolveCubeBase(cube, context)
+    if (base.where || base.joins?.length) {
+      const child = children.get(parent.cube.name) ?? parent.cube
+      const sql: Cube['sql'] = ctx => {
+        const own = resolveCubeBase(child, ctx)
+        const visible = resolveCubeBase(cube, ctx)
+        const allowed = buildSemiJoinCondition(ctx, visible, toKeyPairs(link.on), visible.where ? [visible.where] : [], { inDeclaredOrder: true })
+        return { ...own, where: and(own.where, allowed) }
+      }
+      children.set(child.name, { ...child, sql })
+    }
+    return { ...lookup, joinType: 'left' as const }
+  })
+  const scoped = <T extends { cube: Cube }>(entry: T) => ({ ...entry, cube: children.get(entry.cube.name) ?? entry.cube })
+  return { ...plan, joinCubes: joinCubes.map(scoped), preAggregationCTEs: plan.preAggregationCTEs?.map(scoped) }
 }

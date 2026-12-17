@@ -1,7 +1,9 @@
 /**
- * A cube used only for filtering restricts a joined measure cube on the keys
- * of each join that the two declare to one another, whichever cube the join
- * plan reaches the filter cube from.
+ * A cube used only for filtering restricts a joined measure cube by the one join
+ * that the query plan shows for it: the measure cube's own join to the filter cube,
+ * or else the filter cube's join to the measure cube. Two cubes can declare joins to
+ * one another on different keys. Their combination is neither relationship, so the
+ * plan applies one, the same one with and without a pre-aggregation.
  *
  * Topology:
  *   Departments (primary) ──hasMany──→ BookedEntries (measures)
@@ -353,7 +355,7 @@ describe('Filters on cubes used only for filtering that join a joined measure cu
     expect(result).toEqual(expected)
   })
 
-  it('should restrict the measure cube through a filter cube that joins it back on other columns', async () => {
+  it('should follow the measure cube\'s own join to a filter cube that joins it back on other columns', async () => {
     const departmentsBooked = new Map<number, Set<number>>()
     for (const row of (await testExecutor.executeQuery({ dimensions: ['BookedEntries.employeeId', 'BookedEntries.departmentId'] })).data) {
       const employeeId = Number(row['BookedEntries.employeeId'])
@@ -362,17 +364,19 @@ describe('Filters on cubes used only for filtering that join a joined measure cu
     const [[departmentId, employeeId]] = [...await colleaguesByDepartment()]
       .flatMap(([department, ids]) => ids.map(id => [department, id]))
       .filter(([, id]) => (departmentsBooked.get(id) ?? new Set()).size > 1)
-    const expected = await entriesByDepartment([
+    const bothJoins = await entriesByDepartment([
       { member: 'BookedEntries.employeeId', operator: 'equals', values: [employeeId] },
       { member: 'BookedEntries.departmentId', operator: 'equals', values: [departmentId] }
     ])
-    const result = await entriesByDepartment([{ member: 'Bookers.id', operator: 'equals', values: [employeeId] }])
+    const expected = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'equals', values: [employeeId] }])
+    const booker: Filter = { member: 'Bookers.id', operator: 'equals', values: [employeeId] }
 
-    expect(expected.length).toBe(1)
-    expect(result).toEqual(expected)
+    expect(bothJoins).not.toEqual(expected)
+    expect(await entriesByDepartment([booker])).toEqual(expected)
+    expect(await entriesByDepartment([onRowLevelJoin(booker)])).toEqual(expected)
   })
 
-  it('should restrict the measure cube through a filter cube on its table that joins it back with the key roles swapped', async () => {
+  it('should follow the measure cube\'s own join to a filter cube on its table that joins it back with the key roles swapped', async () => {
     const [{ 'BookedEntries.employeeId': linkedId }] = (await testExecutor.executeQuery({
       dimensions: ['BookedEntries.employeeId'],
       order: { 'BookedEntries.employeeId': 'asc' }
@@ -381,38 +385,38 @@ describe('Filters on cubes used only for filtering that join a joined measure cu
       dimensions: ['BookedEntries.employeeId'],
       filters: [{ member: 'BookedEntries.id', operator: 'equals', values: [linkedId] }]
     })).data
-    const unrestricted = await entriesByDepartment([
+    const expected = await entriesByDepartment([
       { member: 'BookedEntries.employeeId', operator: 'equals', values: [linkedId] }
     ])
-    const expected = await entriesByDepartment([
+    const bothJoins = await entriesByDepartment([
       { member: 'BookedEntries.employeeId', operator: 'equals', values: [linkedId] },
       { member: 'BookedEntries.id', operator: 'equals', values: [linkedEmployeeId] }
     ])
     const result = await entriesByDepartment([{ member: 'LinkedEntries.id', operator: 'equals', values: [linkedId] }])
 
-    expect(unrestricted).not.toEqual(expected)
+    expect(bothJoins).not.toEqual(expected)
     expect(result).toEqual(expected)
   })
 
-  it('should restrict the measure cube through a filter cube that it joins through a junction table on the same keys', async () => {
+  it('should follow the measure cube\'s junction table to a filter cube that joins it back on one of its keys', async () => {
     const bookers = await bookersOfOneDepartment()
-    const expected = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'equals', values: [bookers[0]] }])
-    const departmentWide = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'in', values: bookers }])
+    const ownEntries = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'equals', values: [bookers[0]] }])
+    const expected = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'in', values: bookers }])
     const result = await entriesByDepartment([{ member: 'BookerColleagues.id', operator: 'equals', values: [bookers[0]] }])
 
-    expect(departmentWide).not.toEqual(expected)
+    expect(ownEntries).not.toEqual(expected)
     expect(result).toEqual(expected)
   })
 
-  it('should restrict the measure cube as the row-level plan does through a filter cube that it joins through a junction table', async () => {
+  it('should join a junction table and a filter cube on that same table as two records', async () => {
     const bookerIds = await bookersOfOneDepartment()
     const officemate: Filter = { member: 'Officemates.id', operator: 'equals', values: [bookerIds[0]] }
-    const rowLevel = await entriesByDepartment([onRowLevelJoin(officemate)])
-    const throughJunction = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'in', values: bookerIds }])
+    const expected = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'in', values: bookerIds }])
 
-    expect(rowLevel.length).toBeGreaterThan(0)
-    expect(throughJunction).not.toEqual(rowLevel)
-    expect(await entriesByDepartment([officemate])).toEqual(rowLevel)
+    // Joined once, the table's row would be the booker, not the booker's officemate
+    expect(await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'equals', values: [bookerIds[0]] }])).not.toEqual(expected)
+    expect(await entriesByDepartment([onRowLevelJoin(officemate)])).toEqual(expected)
+    expect(await entriesByDepartment([officemate])).toEqual(expected)
   })
 
   it('should count each record once through a filter cube that only the measure cube joins', async () => {
@@ -421,19 +425,19 @@ describe('Filters on cubes used only for filtering that join a joined measure cu
     const expected = await entriesByDepartment([{ member: 'Departments.id', operator: 'equals', values: [departmentId] }])
 
     expect(expected.length).toBe(1)
-    expect(await entriesByDepartment([onRowLevelJoin(workmates)])).not.toEqual(expected)
+    expect(await entriesByDepartment([onRowLevelJoin(workmates)])).toEqual(expected)
     expect(await entriesByDepartment([workmates])).toEqual(expected)
   })
 
-  it('should restrict the measure cube as the row-level plan does through a filter cube that it declares two joins to', async () => {
+  it('should follow the first of two joins that the measure cube declares to a filter cube', async () => {
     const [bookerId] = await bookersOfOneDepartment()
     const reviewer: Filter = { member: 'Reviewers.id', operator: 'equals', values: [bookerId] }
-    const rowLevel = await entriesByDepartment([onRowLevelJoin(reviewer)])
-    const departmentWide = await entriesByDepartment([{ member: 'Colleagues.id', operator: 'equals', values: [bookerId] }])
+    const expected = await entriesByDepartment([{ member: 'Colleagues.id', operator: 'equals', values: [bookerId] }])
+    const secondJoin = await entriesByDepartment([{ member: 'BookedEntries.employeeId', operator: 'equals', values: [bookerId] }])
 
-    expect(rowLevel.length).toBeGreaterThan(0)
-    expect(departmentWide).not.toEqual(rowLevel)
-    expect(await entriesByDepartment([reviewer])).toEqual(rowLevel)
+    expect(secondJoin).not.toEqual(expected)
+    expect(await entriesByDepartment([onRowLevelJoin(reviewer)])).toEqual(expected)
+    expect(await entriesByDepartment([reviewer])).toEqual(expected)
   })
 
   it('should count each record once through a filter cube that the measure cube joins on the column that joins it to the primary cube', async () => {

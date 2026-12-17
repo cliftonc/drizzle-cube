@@ -5,23 +5,31 @@
  */
 
 import {
+  aliasedTableColumn,
   and,
   type AnyColumn,
+  Column,
   eq,
+  getTableName,
+  is,
   sql,
   SQL
 } from 'drizzle-orm'
 
 import type {
+  BaseQueryDefinition,
   SemanticQuery,
   QueryContext,
   PhysicalQueryPlan,
   PropagatingFilter
 } from '../types/index.js'
 
-import { resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
+import { buildRegularJoinCondition, conditionInJoin, hasOwnComparison, relationName, resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition } from '../physical-plan/semi-join.js'
+import { ownKeyName } from '../logical-plan/cte-planner-helpers.js'
+import { cubeJoinRelation } from '../physical-plan/join-relation.js'
+import { visibleRows } from '../physical-plan/visible-rows.js'
 
 /**
  * CTE information type extracted from runtime physical plan context
@@ -64,59 +72,67 @@ export class CTEBuilder {
     preBuiltFilterMap?: Map<string, SQL[]>,
     timeJoins: readonly TimeJoin[] = this.findTimeJoins(queryPlan)
   ): any {
+    const { selections, projection, select } = this.readRecords(cteInfo, query, context, queryPlan, preBuiltFilterMap, timeJoins)
+    if (Object.keys(selections).length === 0) {
+      return null
+    }
+
+    const groupByFields = this.buildCTEGroupByFields(projection, cteInfo.cube, query, context)
+    // By position, since the condition's parameters would differ between SELECT and GROUP BY
+    const selected = Object.keys(selections)
+    groupByFields.push(...(cteInfo.tests ?? []).map(({ name }) => sql`${selected.indexOf(name) + 1}`.inlineParams()))
+
+    const totals = Object.fromEntries((cteInfo.totals ?? []).map(({ name, value }) => [name, sql`${value}`.as(name)]))
+    const cteQuery = select({ ...selections, ...totals })
+    return context.db.$with(cteInfo.cteAlias).as(groupByFields.length > 0 ? cteQuery.groupBy(...groupByFields) : cteQuery)
+  }
+
+  /**
+   * The records that a pre-aggregation totals, before grouping.
+   *
+   * @returns What the pre-aggregation selects by name, with its extra keys, and a way to
+   *   select other values from the same records. Without measures, the names tell which of its
+   *   rows a record is in.
+   */
+  readRecords(
+    cteInfo: CTEInfo,
+    query: SemanticQuery,
+    context: QueryContext,
+    queryPlan: PhysicalQueryPlan,
+    preBuiltFilterMap?: Map<string, SQL[]>,
+    timeJoins: readonly TimeJoin[] = this.findTimeJoins(queryPlan)
+  ): { selections: Record<string, SQL.Aliased>; projection: CTEInfo; select: (selected: Record<string, unknown>) => any } {
     const cube = cteInfo.cube
     const cubeBase = resolveCubeBase(cube, context) // Gets security filtering!
 
     // Build selections for CTE - include join keys, measures, and requested dimensions
     cteInfo.timeBucketAliases = new Map()
     // Keep projection-only keys out of downstream join routing and measure selection.
-    const extraKeys = timeJoins.filter(join => join.source.cteAlias === cteInfo.cteAlias).map(({ target, key, timeColumn }) => ({
-      targetCubeName: target.cube.name,
-      joinKeys: [{ ...key, sourceColumn: timeColumn }]
-    }))
+    const extraKeys = [
+      ...timeJoins.filter(join => join.source.cteAlias === cteInfo.cteAlias)
+        .map(({ target, key, timeColumn }) => ({ target, key, name: timeColumn })),
+      ...this.findKeysReadByOthers(cteInfo, queryPlan)
+    ].map(({ target, key, name }) => ({ targetCubeName: target.cube.name, joinKeys: [{ ...key, sourceColumn: name }] }))
     const projection = { ...cteInfo, downstreamJoinKeys: [...(cteInfo.downstreamJoinKeys ?? []), ...extraKeys] }
-    const cteSelections = this.buildCTESelections(projection, cube, query, context)
-
-    // Ensure we have at least one selection
-    if (Object.keys(cteSelections).length === 0) {
-      return null
-    }
-
-    // Build CTE query with security context applied
-    let cteQuery = context.db
-      .select(cteSelections)
-      .from(cubeBase.from)
-
-    // Apply the cube's intra-cube table-level joins
-    // (BaseQueryDefinition.joins) so columns from joined tables are in
-    // scope for the CTE's selections, intermediate join chain, and WHERE
-    // clause. Must run BEFORE the intermediate-cube join chain below.
-    cteQuery = applyBaseJoins(cteQuery, cubeBase)
-
-    // If there are intermediate joins (multi-hop fan-out prevention),
-    // add JOINs to the intermediate tables inside the CTE
-    cteQuery = this.applyIntermediateJoins(cteQuery, cteInfo, context)
+    const selections = this.buildCTESelections(projection, cube, query, context)
 
     // Combine security context, regular WHERE conditions, and time dimension filters
-    const allCteConditions = this.buildCTEWhereConditions(
+    const conditions = this.buildCTEWhereConditions(
       cteInfo, cube, query, context, queryPlan, preBuiltFilterMap, cubeBase
     )
 
-    if (allCteConditions.length > 0) {
-      const combinedWhere = allCteConditions.length === 1
-        ? allCteConditions[0]
-        : and(...allCteConditions)
-      cteQuery = cteQuery.where(combinedWhere)
+    return {
+      selections,
+      projection,
+      select: selected => {
+        // Apply the cube's intra-cube table-level joins
+        // (BaseQueryDefinition.joins) so columns from joined tables are in
+        // scope for the selections, intermediate join chain, and WHERE
+        // clause. Must run BEFORE the intermediate-cube join chain.
+        const records = this.applyIntermediateJoins(applyBaseJoins(context.db.select(selected).from(cubeBase.from), cubeBase), cteInfo, context)
+        return conditions.length > 0 ? records.where(conditions.length === 1 ? conditions[0] : and(...conditions)) : records
+      }
     }
-
-    // All CTEs now use GROUP BY for pre-aggregation
-    const groupByFields = this.buildCTEGroupByFields(projection, cube, query, context)
-
-    if (groupByFields.length > 0) {
-      cteQuery = cteQuery.groupBy(...groupByFields)
-    }
-
-    return context.db.$with(cteInfo.cteAlias).as(cteQuery)
   }
 
   findTimeJoins(plan: PhysicalQueryPlan): TimeJoin[] {
@@ -127,7 +143,7 @@ export class CTEBuilder {
     for (const target of ctes) {
       for (const key of target.joinKeys) {
         if (!key.sourceColumnObj) continue
-        const source = this.findCTEJoinSource(key.sourceColumnObj, target, plan)
+        const source = this.findCTEJoinSource(key, target, plan)
         if (source?.type !== 'time') continue
         const canSplit = !this.joinKeyDeterminesTime(source.cte, key.sourceColumnObj)
         if (canSplit && source.cte.cteReason !== 'fanOutPrevention') continue
@@ -135,6 +151,14 @@ export class CTEBuilder {
       }
     }
     return joins
+  }
+
+  /** The columns of a CTE's cube that another CTE joins on. Times have rules of their own, see findTimeJoins. */
+  private findKeysReadByOthers(cteInfo: CTEInfo, plan: PhysicalQueryPlan) {
+    return (plan.preAggregationCTEs ?? []).flatMap(target => target.joinKeys.flatMap(key => {
+      const source = key.sourceColumnObj && target.cteAlias !== cteInfo.cteAlias && this.findCTEJoinSource(key, target, plan)
+      return source && source.type !== 'time' && source.cte.cteAlias === cteInfo.cteAlias ? [{ target, key, name: source.name }] : []
+    }))
   }
 
   private joinKeyDeterminesTime(cte: CTEInfo, column: AnyColumn): boolean {
@@ -167,6 +191,7 @@ export class CTEBuilder {
     const joinKeyAliases = new Set(Object.keys(cteSelections))
     this.addMeasureSelections(cteSelections, cteInfo, cube, context)
     this.addDimensionSelections(cteSelections, cteInfo, query, context, joinKeyAliases)
+    for (const { name, condition } of cteInfo.tests ?? []) cteSelections[name] = sql`case when ${condition} then 1 else 0 end`.as(name)
 
     return cteSelections
   }
@@ -282,22 +307,17 @@ export class CTEBuilder {
     }
 
     const joinChain = [...cteInfo.intermediateJoins].reverse()
-    for (const intermediate of joinChain) {
+    for (const [index, intermediate] of joinChain.entries()) {
       const intermediateCubeBase = resolveCubeBase(intermediate.cube, context)
-      const joinCondition = and(...intermediate.joinDef.on.map(joinOn => eq(joinOn.source, joinOn.target)))!
+      const joinCondition = buildRegularJoinCondition(intermediate.joinDef)
 
       // Add JOIN with security context for the intermediate table. The
-      // security WHERE is materialized here (not baked into the plan) from
-      // the intermediate cube's sql(context).where.
-      const intermediateConditions = [joinCondition]
-      if (intermediateCubeBase.where) {
-        intermediateConditions.push(intermediateCubeBase.where)
-      }
-
-      cteQuery = cteQuery.leftJoin(
-        intermediateCubeBase.from,
-        and(...intermediateConditions)!
-      )
+      // security conditions are materialized here (not baked into the plan)
+      // from the intermediate cube's sql(context).
+      const visible = linkedThroughOwnJoin(intermediateCubeBase, cteInfo, context)
+        ? intermediateCubeBase
+        : visibleRows(intermediate.cube, intermediateCubeBase, `__visible_${index}`, context)
+      cteQuery = cteQuery.leftJoin(cubeJoinRelation(visible), and(joinCondition, visible.where && conditionInJoin(visible.where, context))!)
     }
     return cteQuery
   }
@@ -325,7 +345,9 @@ export class CTEBuilder {
       preAggregationCTEs: queryPlan.preAggregationCTEs?.filter((cte: any) => cte.cube.name !== cube.name)
     } : undefined
 
-    const whereConditions = this.queryBuilder.buildWhereConditions(cube, query, context, cteQueryPlan, preBuiltFilterMap)
+    const whereConditions = cteInfo.filtersOutside
+      ? []
+      : this.queryBuilder.buildWhereConditions(cube, query, context, cteQueryPlan, preBuiltFilterMap)
     const cteTimeFilters = this.buildCTETimeFilters(cteInfo, cube, query, context)
 
     const allCteConditions: any[] = []
@@ -389,6 +411,13 @@ export class CTEBuilder {
     // When cube A has filters and hasMany relationship to this CTE cube B,
     // A's filters should propagate via subquery: B.FK IN (SELECT A.PK FROM A WHERE filters)
     for (const propFilter of cteInfo.propagatingFilters || []) {
+      // Where a join's own comparison links a record to several rows of the filtered cube,
+      // the filter chooses among those rows, so it applies to the joined row itself
+      const joined = cteInfo.intermediateJoins?.find(join => join.cube.name === propFilter.sourceCube.name)
+      if (joined && hasOwnComparison(joined.joinDef.on)) {
+        cteTimeFilters.push(...this.buildPropagatingConditions(propFilter, context))
+        continue
+      }
       const subqueryCondition = this.buildPropagatingFilterSubquery(propFilter, context)
       if (subqueryCondition) {
         cteTimeFilters.push(subqueryCondition)
@@ -410,17 +439,14 @@ export class CTEBuilder {
   ): any[] {
     const cubeName = cube.name
     const groupByFields: any[] = []
-    const addedColumnNames = new Set<string>() // Track added columns to avoid duplicates
+    const addedColumns = new Set<string>() // Track added columns to avoid duplicates
 
-    // Add column if not already present (named columns de-duped; expressions added directly)
+    // Add column if not already present (columns de-duped by table and name; expressions added directly)
     const addGroupByField = (col: any) => {
-      const colName = col?.name || (typeof col === 'string' ? col : null)
-      if (colName && !addedColumnNames.has(colName)) {
-        addedColumnNames.add(colName)
-        groupByFields.push(col)
-      } else if (!colName) {
-        groupByFields.push(col)
-      }
+      const column = is(col, Column) ? `${getTableName(col.table)}.${col.name}` : undefined
+      if (column && addedColumns.has(column)) return
+      if (column) addedColumns.add(column)
+      groupByFields.push(col)
     }
 
     this.addJoinKeyGroupBy(addGroupByField, cteInfo)
@@ -489,12 +515,21 @@ export class CTEBuilder {
       throw new Error(`CTE info not found for cube ${joinCube.cube.name}`)
     }
 
+    // An unqualified LEFT JOIN is a cross join on SQLite, repeating the grand
+    // total on every group. A subtotal needs an explicit link to its owner.
+    if (cteInfo.joinKeys.length === 0) {
+      throw new Error(`Missing join key while building CTE join condition for '${cteInfo.cube.name}'`)
+    }
     const conditions: SQL[] = []
 
     for (const joinKey of cteInfo.joinKeys) {
-      const sourceCol = this.resolveCTEJoinSourceColumn(joinKey, cteInfo, queryPlan)
+      // The junction can be joined under a name of its own (see JoinedTables)
+      const junction = joinKey.sourceIsJunction && joinCube.junctionTable?.table
+      const sourceCol = junction && joinKey.sourceColumnObj
+        ? aliasedTableColumn(joinKey.sourceColumnObj, getTableName(junction))
+        : this.resolveCTEJoinSourceColumn(joinKey, cteInfo, queryPlan)
       const cteCol = sql`${sql.identifier(cteAlias)}.${sql.identifier(joinKey.targetColumn)}`
-      conditions.push(eq(sourceCol, cteCol))
+      conditions.push(joinKey.compare ? joinKey.compare(sourceCol, cteCol) : eq(sourceCol, cteCol))
     }
 
     return conditions.length === 1 ? conditions[0] : and(...conditions)!
@@ -520,19 +555,35 @@ export class CTEBuilder {
     }
 
     if (!joinKey.sourceColumnObj) return sql.identifier(joinKey.sourceColumn)
-    const source = this.findCTEJoinSource(joinKey.sourceColumnObj, currentCteInfo, queryPlan)
+    const source = this.findCTEJoinSource(joinKey, currentCteInfo, queryPlan)
     return source
       ? sql`${sql.identifier(source.cte.cteAlias)}.${sql.identifier(source.name)}`
       : joinKey.sourceColumnObj
   }
 
-  private findCTEJoinSource(column: AnyColumn, target: CTEInfo, plan: PhysicalQueryPlan) {
+  /** The CTE that has a column, with the name and type the column has there. */
+  private findCTEJoinSource({ sourceColumnObj: column, sourceCubeName, sourceIsJunction }: CTEInfo['joinKeys'][number], target: CTEInfo, plan: PhysicalQueryPlan) {
+    if (sourceIsJunction) return undefined
     for (const cte of plan.preAggregationCTEs ?? []) {
       if (cte.cube.name === target.cube.name) continue
+      // With absorbed cubes, the CTE's join keys are columns of those, which can be read outside too
+      const ownKey = cte.intermediateJoins?.length ? undefined : cte.joinKeys.find(each => each.targetColumnObj === column)
+      const key = ownKey?.targetColumn ??
+        cte.downstreamJoinKeys?.flatMap(each => each.joinKeys).find(each => each.sourceColumnObj === column)?.sourceColumn
       for (const [name, dimension] of Object.entries(cte.cube.dimensions ?? {})) {
-        if (dimension.sql === column) return { cte, name, type: dimension.type }
+        if (dimension.sql === column) return { cte, name: dimension.type === 'time' ? name : key ?? name, type: dimension.type }
       }
+      if (key) return { cte, name: key, type: undefined }
+      if (column && cte.cube.name === sourceCubeName) return { cte, name: ownKeyName(cte.cube, column), type: undefined }
     }
+  }
+
+  /** A propagating filter's conditions on its cube's own columns. */
+  private buildPropagatingConditions({ sourceCube, filters, preBuiltFilterSQL }: PropagatingFilter, context: QueryContext): SQL[] {
+    // Pre-built SQL shares its parameters with the main query
+    return preBuiltFilterSQL
+      ? [preBuiltFilterSQL]
+      : this.queryBuilder.buildWhereConditions(new Map([[sourceCube.name, sourceCube]]), { filters }, context)
   }
 
   /**
@@ -561,24 +612,7 @@ export class CTEBuilder {
       filterConditions.push(cubeBase.where)
     }
 
-    // Use pre-built filter SQL if available (for parameter deduplication)
-    // Otherwise fall back to building fresh
-    if (propFilter.preBuiltFilterSQL) {
-      filterConditions.push(propFilter.preBuiltFilterSQL)
-    } else {
-      // Fallback: Create a synthetic query with just the propagating filters
-      // and use buildWhereConditions to process them
-      const syntheticQuery: SemanticQuery = {
-        filters: propFilter.filters
-      }
-      const cubeMap = new Map([[sourceCube.name, sourceCube]])
-      const filterSQL = this.queryBuilder.buildWhereConditions(
-        cubeMap,
-        syntheticQuery,
-        context
-      )
-      filterConditions.push(...filterSQL)
-    }
+    filterConditions.push(...this.buildPropagatingConditions(propFilter, context))
 
     // If no filter conditions, no subquery needed
     if (filterConditions.length === 0) {
@@ -594,4 +628,21 @@ export class CTEBuilder {
       filterConditions
     )
   }
+}
+
+/**
+ * True when an absorbed cube connects to a cube next to it by a column of a
+ * table that it joins in its own sql, for example people who belong to a team
+ * through their memberships. The CTE then needs that table. A table that another
+ * cube of the CTE reads too is taken for that cube's.
+ */
+function linkedThroughOwnJoin(cubeBase: BaseQueryDefinition, cteInfo: CTEInfo, context: QueryContext): boolean {
+  const absorbed = cteInfo.intermediateJoins ?? []
+  const fromTables = [cteInfo.cube, ...absorbed.map(join => join.cube)].map(cube => relationName(resolveCubeBase(cube, context).from))
+  const joinedTables = (cubeBase.joins ?? []).map(join => relationName(join.table)).filter(name => name && !fromTables.includes(name))
+  const keys = [
+    ...cteInfo.joinKeys.map(key => key.targetColumnObj),
+    ...absorbed.flatMap(join => join.joinDef.on.flatMap(key => [key.source, key.target]))
+  ]
+  return keys.some(key => is(key, Column) && joinedTables.includes(getTableName(key.table)))
 }

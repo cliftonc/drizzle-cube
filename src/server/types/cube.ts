@@ -3,7 +3,7 @@
  * Core semantic layer building blocks
  */
 
-import type { SQL, AnyColumn, Table, Subquery, View } from 'drizzle-orm'
+import type { SQL, SQLWrapper, AnyColumn, Table, Subquery, View } from 'drizzle-orm'
 import type { DimensionMeta } from './dimension-categories.js'
 import type {
   SecurityContext,
@@ -471,6 +471,12 @@ export interface JoinKeyInfo {
   sourceColumnObj?: AnyColumn
   /** Optional Drizzle column object for target */
   targetColumnObj?: AnyColumn
+  /** The cube that has the source column, where it is known */
+  sourceCubeName?: string
+  /** The source column is a junction table's, which is joined outside the CTEs */
+  sourceIsJunction?: boolean
+  /** Compares source and target when the join has a comparison of its own */
+  compare?: (source: AnyColumn | SQLWrapper, target: AnyColumn | SQLWrapper) => SQL
 }
 
 /**
@@ -509,6 +515,8 @@ export interface IntermediateJoinInfo {
   cube: Cube
   /** The join definition linking the intermediate cube to the next cube on the path, declared on either cube */
   joinDef: CubeJoin
+  /** The query reads the cube outside the CTE too, which then joins it on the cube's primary key */
+  joinedOutside?: boolean
 }
 
 /**
@@ -553,6 +561,17 @@ export interface PreAggregationCTEInfo {
    */
   intermediateJoins?: IntermediateJoinInfo[]
   /**
+   * How the CTE joins the others when the query keeps each cube's records apart: to the
+   * cube next to it on the path, with none absorbed, and to the cubes that the path
+   * reaches through it. Missing where that cannot be expressed.
+   */
+  directLink?: Pick<PreAggregationCTEInfo, 'joinKeys' | 'intermediateJoins' | 'downstreamJoinKeys'> & {
+    /** The other fields cannot place every cube that the query reads */
+    required: boolean
+    /** Several of the first cube's records can lead to the same record of this one */
+    shared: boolean
+  }
+  /**
    * Type of CTE:
    * - 'aggregate': Standard CTE with GROUP BY for count/sum/avg measures
    *
@@ -572,6 +591,21 @@ export interface PreAggregationCTEInfo {
    *   so MAX retrieves the value without re-summing
    */
   cteReason?: 'hasMany' | 'fanOutPrevention'
+  /**
+   * Conditions on the cube's records in an `or` group with other cubes, which only the joined
+   * rows can decide. The CTE has 1 or 0 for each under `name`, and a row for every combination.
+   */
+  tests?: Array<{
+    filterKey: string
+    name: string
+    condition: SQL
+    /** What the condition gives for a joined row without a record of the cube */
+    whenMissing: boolean | SQL
+  }>
+  /** The joined rows apply the cube's own filters, by `tests`, since a row without a record can pass them. */
+  filtersOutside?: boolean
+  /** Totals of each row's records by column name. They add up over rows, with `min` and `max` for those. */
+  totals?: Array<{ name: string; type: MeasureType; value: SQL }>
 }
 
 /**
@@ -581,15 +615,8 @@ export interface PreAggregationCTEInfo {
 export interface DownstreamJoinKeyInfo {
   /** The downstream cube name (e.g., 'Teams') */
   targetCubeName: string
-  /** Join keys from CTE cube to downstream cube */
+  /** Join keys from CTE cube to downstream cube, or to the junction table of a belongsToMany join */
   joinKeys: JoinKeyInfo[]
-  /**
-   * True when the CTE cube reaches the downstream cube through its own
-   * belongsToMany junction. The join keys then point at that junction table,
-   * not at the downstream cube, so they cannot replace a join to the
-   * downstream cube.
-   */
-  throughJunction?: boolean
 }
 
 /**
@@ -599,19 +626,27 @@ export interface JoinCubePlanEntry {
   cube: Cube
   alias: string
   joinType: 'inner' | 'left' | 'right' | 'full'
+  /** Whether the cube author specified the join type, including on reversed joins. */
+  explicitJoinType?: boolean
   joinCondition: SQL
   /** Relationship type from the join definition that produced this entry */
   relationship?: 'belongsTo' | 'hasOne' | 'hasMany' | 'belongsToMany'
+  /** The cube that the join starts from, and the join's keys */
+  link?: { from?: string; on: CubeJoin['on']; implicit?: boolean }
   /** Junction table information for belongsToMany relationships */
   junctionTable?: {
     table: Table
     alias: string
     joinType: 'inner' | 'left' | 'right' | 'full'
     joinCondition: SQL
+    /** Preserve the outer group when no visible link reaches its subtotal. */
+    preserveUnmatched?: boolean
     /** Optional security SQL function to apply to junction table */
     securitySql?: (securityContext: SecurityContext) => SQL | SQL[]
     /** Source cube name for the belongsToMany relationship (needed for CTE rewriting) */
     sourceCubeName?: string
+    /** The join's keys, to build its conditions on another name of the junction table */
+    keys: Pick<NonNullable<CubeJoin['through']>, 'sourceKey' | 'targetKey'>
   }
 }
 
@@ -644,16 +679,8 @@ export interface PhysicalQueryPlan {
   joinCubes: JoinCubePlanEntry[]
   /** Pre-aggregation CTEs for hasMany relationships to prevent fan-out */
   preAggregationCTEs?: PreAggregationCTEInfo[]
-  /**
-   * Optional keys-based deduplication metadata.
-   * When present, physical builders may choose a keys+aggregate execution path.
-   */
-  keysDeduplication?: {
-    multipliedCubeName: string
-    primaryKeyDimensions: string[]
-    /** Measure names NOT from the multiplied cube (pre-aggregated in keys CTE) */
-    regularMeasures?: string[]
-  }
+  /** The joins repeat records of a measured cube, so each cube's totals come from its distinct records */
+  keysDeduplication?: boolean
   /**
    * Optional multi-fact merge metadata.
    * When present, SQL builders execute independent grouped subqueries and

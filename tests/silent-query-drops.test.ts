@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
@@ -1181,26 +1181,31 @@ describe('Silent query drops', () => {
     })
   })
 
-  describe('bug 22: an or group across cubes that the plan cannot put in one WHERE', () => {
-    const salaryOrEngineering: Filter = {
-      or: [
-        { member: 'Employees.salary', operator: 'gt', values: [100000] },
-        { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
-      ]
-    }
-
+  describe('bug 22: an or group across a measured cube and a cube joined to it', () => {
     it.each([
-      ['counts a joined cube once per row', 'Departments.totalBudget'],
-      ['pre-aggregates a joined cube', 'Departments.maxBudget']
-    ])('refuses it in a query that %s, with the reason of a refused query', async (_label, measure) => {
-      const query: SemanticQuery = { measures: [measure], filters: [salaryOrEngineering] }
-      const refused = {
-        name: 'QueryValidationError',
-        reasons: [{ code: 'server.errors.crossCubeOrFilterUnsupported', members: ['Employees.salary'], operator: 'gt' }]
-      }
+      ['counts a joined cube once per row', 'Departments.totalBudget', (budgets: number[]) => budgets.reduce((sum, budget) => sum + budget, 0)],
+      ['pre-aggregates a joined cube', 'Departments.maxBudget', (budgets: number[]) => Math.max(...budgets)]
+    ])('applies it to the records of a query that %s', async (_label, measure, total) => {
+      const { employees, departments } = await getTestSchema()
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const rows: Array<{ id: number, name: string, budget: number | null, salary: number | null }> = await database.db
+        .select({ id: departments.id, name: departments.name, budget: departments.budget, salary: employees.salary })
+        .from(departments)
+        .leftJoin(employees, and(eq(employees.departmentId, departments.id), eq(employees.organisationId, departments.organisationId)))
+        .where(eq(departments.organisationId, testSecurityContexts.org1.organisationId))
+      closeDatabase()
+      const kept = rows.filter(row => Number(row.salary) > 100000 || row.name === 'Engineering')
+      const budgets = [...new Map(kept.map(row => [row.id, Number(row.budget)])).values()]
+      expect(budgets.length).toBeGreaterThan(1)
+      expect(kept.length).toBeGreaterThan(budgets.length)
 
-      await expect(run(query)).rejects.toMatchObject(refused)
-      await expect(dryRun(query)).rejects.toMatchObject(refused)
+      const { data } = await run({ measures: [measure], filters: [{
+        or: [
+          { member: 'Employees.salary', operator: 'gt', values: [100000] },
+          { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
+        ]
+      }] })
+      expect(data.map(row => Number(row[measure]))).toEqual([total(budgets)])
     })
   })
 

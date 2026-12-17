@@ -9,6 +9,19 @@ import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { applyServerGapFilling } from '../gap-filler.js'
 
 /**
+ * A date from a time that the database returns as text, such as Postgres's
+ * '2026-01-01 00:00:00-05'. Without an offset the time is UTC. Other values stay
+ * as they are.
+ */
+function parseTimeText(value: unknown): unknown {
+  const parts = typeof value === 'string' &&
+    /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:Z|([+-]\d{2}):?(\d{2})?)?$/.exec(value)
+  if (!parts) return value
+  const [, date, time, hours, minutes = '00'] = parts
+  return new Date(`${date}T${time}${hours ? `${hours}:${minutes}` : 'Z'}`)
+}
+
+/**
  * Normalise time-dimension values in result rows and apply gap filling.
  *
  * @param data Raw rows from the database executor
@@ -30,20 +43,8 @@ export function postProcessResultRows(
     if (query.timeDimensions) {
       for (const timeDim of query.timeDimensions) {
         if (timeDim.dimension in mappedRow) {
-          let dateValue = mappedRow[timeDim.dimension]
-
-          // If we have a date that is not 'T' in the center and Z at the end, we need to fix it
-          if (typeof dateValue === 'string' && dateValue.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)) {
-            const isoString = dateValue.replace(' ', 'T')
-            const finalIsoString = !isoString.endsWith('Z') && !isoString.includes('+')
-              ? isoString + 'Z'
-              : isoString
-            dateValue = new Date(finalIsoString)
-          }
-
-          // Convert time dimension result using database adapter if required
-          dateValue = databaseAdapter.convertTimeDimensionResult(dateValue)
-          mappedRow[timeDim.dimension] = dateValue
+          mappedRow[timeDim.dimension] =
+            databaseAdapter.convertTimeDimensionResult(parseTimeText(mappedRow[timeDim.dimension]))
         }
       }
     }

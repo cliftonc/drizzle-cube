@@ -149,6 +149,12 @@ describe('getFilterKey', () => {
     expect(getFilterKey(filter1)).toBe(getFilterKey(filter2))
   })
 
+  it.each(['between', 'notBetween', 'inDateRange'] as const)('should keep the order of %s bounds', operator => {
+    const member = 'Employees.createdAt'
+    expect(getFilterKey({ member, operator, values: ['2024-01-01', '2024-12-31'] }))
+      .not.toBe(getFilterKey({ member, operator, values: ['2024-12-31', '2024-01-01'] }))
+  })
+
   it('should include dateRange in key when present', () => {
     const filter: FilterCondition = {
       member: 'Employees.createdAt',

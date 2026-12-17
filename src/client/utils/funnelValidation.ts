@@ -15,6 +15,7 @@ import type {
   FunnelValidationError,
   FunnelValidationResult,
 } from '../types/funnel.js'
+import { parseIsoDuration } from '../../shared/iso-duration.js'
 import { getCubeNameFromQuery } from './funnelExecution.js'
 
 /**
@@ -155,11 +156,8 @@ export function validateTimeWindow(
 ): FunnelValidationError | null {
   if (!duration) return null
 
-  // Basic ISO 8601 duration validation
-  // Formats: P1D, P7D, PT1H, PT30M, P1DT12H, etc.
-  const durationRegex = /^P(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?$/
-
-  if (!durationRegex.test(duration)) {
+  // Formats: P1D, P1W, PT1H, PT30M, P1DT12H, etc.
+  if (!parseIsoDuration(duration)) {
     return {
       type: 'time_window',
       message: `Invalid time window format "${duration}". Expected ISO 8601 duration (e.g., P7D, PT1H)`,

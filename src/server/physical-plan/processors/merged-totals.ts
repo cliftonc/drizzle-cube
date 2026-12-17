@@ -1,0 +1,197 @@
+import { and, sql, type SQL } from 'drizzle-orm'
+
+import { coalesceEmptyCount } from '../../builders/measure-builder.js'
+import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
+import { isPostAggregationWindow, measureDependencies } from '../../measure-classification.js'
+import { CalculatedMeasureResolver } from '../../resolvers/calculated-measure-resolver.js'
+import type { Cube, Filter, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
+import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
+import { applyPostAggregationWindows } from './window-processor.js'
+
+/** A CTE with one row per group: the group's keys and the totals of some measures. */
+export interface TotalsGroup {
+  alias: string
+  /** Each total's member and its column in the CTE */
+  totals: Map<string, string>
+  /** Its totals only serve a filter, so a group that nothing else has is left out */
+  onlyFilters?: boolean
+}
+
+const column = (alias: string, name: string) => sql`${sql.identifier(alias)}.${sql.identifier(name)}`
+
+/** The members that a query groups by. */
+export function groupKeys(query: SemanticQuery): string[] {
+  return [...new Set([
+    ...query.dimensions ?? [],
+    ...(query.timeDimensions ?? []).filter(td => !isFilterOnlyTimeDimension(td)).map(td => td.dimension)
+  ])]
+}
+
+/**
+ * The totals that a query needs: its measures, those it filters by and all that these
+ * read, without calculated and window measures, which run over totals.
+ */
+export function neededTotals(query: SemanticQuery, cubes: Map<string, Cube>): string[] {
+  return [...measureDependencies(cubes, [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)])].filter(member => {
+    const measure = measureOf(member, cubes)
+    return !measure || (measure.type !== 'calculated' && !isPostAggregationWindow(measure))
+  })
+}
+
+export function measureOf(member: string, cubes: Map<string, Cube>): Measure | undefined {
+  const [cubeName, field] = member.split('.')
+  return cubes.get(cubeName)?.measures?.[field]
+}
+
+export function measuresInFilters(filters: Filter[] | undefined, cubes: Map<string, Cube>): string[] {
+  return (filters ?? []).flatMap(filter => {
+    if ('member' in filter) return isMeasureFilter(filter, cubes) ? [filter.member] : []
+    return measuresInFilters([...('and' in filter ? filter.and ?? [] : []), ...('or' in filter ? filter.or ?? [] : [])], cubes)
+  })
+}
+
+/** A dimension and a measure may share a name. A filter on it means the dimension. */
+function isMeasureFilter(filter: Extract<Filter, { member: string }>, cubes: Map<string, Cube>): boolean {
+  const [cubeName, field] = filter.member.split('.')
+  return Boolean(cubes.get(cubeName)?.measures?.[field]) && !cubes.get(cubeName)?.dimensions?.[field]
+}
+
+/**
+ * Finishes a query whose totals are worked out in several CTEs: brings each group's
+ * totals together and applies formulas, filters on measures, windows, order and limit
+ * to the merged totals.
+ *
+ * @param ctes - The CTEs that give the totals, in order
+ * @param keyColumns - Each key's column in every totals CTE
+ * @param keysAlias - A CTE that has every group, when the totals may lack some
+ * @param zeroSums - Whether a group without any record of a cube shows its sums as 0
+ */
+export function selectMergedTotals(
+  { ctes, groups, keyColumns, keysAlias, zeroSums }: {
+    ctes: any[]
+    groups: TotalsGroup[]
+    keyColumns: Map<string, string>
+    keysAlias?: string
+    zeroSums: boolean
+  },
+  queryPlan: PhysicalQueryPlan,
+  query: SemanticQuery,
+  context: QueryContext,
+  deps: PhysicalBuildDependencies,
+  cubes: Map<string, Cube>
+): any {
+  const alias = 'merged'
+  const { rows, totals, columns } = mergeGroups(context, deps, alias, groups, keyColumns, keysAlias)
+  const merged = (member: string) => column(alias, columns.get(member)!)
+  const filled = (member: string, measure: Measure) => (zeroSums && measure.type === 'sum') || measure.type === 'avg'
+    ? sql`coalesce(${merged(member)}, 0)`
+    : coalesceEmptyCount(measure, merged(member))
+
+  const value = (member: string): SQL => {
+    const measure = measureOf(member, cubes)!
+    if (measure.type !== 'calculated') return filled(member, measure)
+    // An empty count of 0 would fail in a formula that divides by it
+    const dividesSafely = [...measureDependencies(cubes, [member])].every(part => {
+      const formula = measureOf(part, cubes)?.calculatedSql
+      return !formula || CalculatedMeasureResolver.dividesOnlyBySafeDivisors(formula)
+    })
+    const resolved = deps.queryBuilder.buildResolvedMeasures([member], cubes, context, (part, partMeasure) =>
+      dividesSafely ? filled(part, partMeasure) : merged(part))
+    return resolved.get(member)!()
+  }
+
+  const keys = groupKeys(query)
+  const selections: SelectionMap = Object.fromEntries([
+    ...keys.map(key => [key, sql`${merged(key)}`.as(key)]),
+    ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes)))
+      .map(member => [member, sql`${value(member)}`.as(member)])
+  ])
+  applyPostAggregationWindows(selections, queryPlan, query, context, cubes, deps, false)
+  // Windows were not there for the order of columns
+  const ordered: SelectionMap = Object.fromEntries([...keys, ...query.measures ?? []].map(member => [member, selections[member]]))
+
+  let result = context.db.with(...ctes, rows, totals).select(ordered).from(sql`${sql.identifier(alias)}`)
+  // A filter on a measure without a merged total was left to the CTEs
+  const isMerged = (member: string) => neededTotals({ measures: [member] }, cubes).every(total => columns.has(total))
+  const conditions = (query.filters ?? []).map(filter => measureCondition(filter, cubes, isMerged, value, deps)).filter(condition => condition !== undefined)
+  if (conditions.length > 0) result = result.where(and(...conditions))
+  const orderExpressions = new Map([
+    ...keys.map(key => [key, merged(key)] as const),
+    ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes))).map(member => [member, value(member)] as const)
+  ])
+  const orderBy = deps.queryBuilder.buildOrderBy(query, Object.keys(ordered), orderExpressions)
+  // UNION ALL and the final grouping have no natural order. Use the
+  // displayed dimensions for stable results when no sort was requested.
+  if (!orderBy.length) orderBy.push(...keys.map(merged))
+  if (orderBy.length > 0) result = result.orderBy(...orderBy)
+  return deps.queryBuilder.applyLimitAndOffset(result, query)
+}
+
+/**
+ * CTEs with one row per group and a column for every key and total.
+ *
+ * The rows of all groups go below each other and are grouped again, so groups meet by
+ * the rules that made them: an empty key meets an empty key, which a join on equal keys
+ * would not do. A join that never matches gives the other groups' empty columns their
+ * types, which PostgreSQL asks for. Databend takes plain NULLs, and with that join it fails
+ * ("CTE required columns not found") when no merged group can pass the query's filters.
+ * Columns have names of their own, since members can differ by case only.
+ */
+function mergeGroups(
+  context: QueryContext,
+  { databaseAdapter }: Pick<PhysicalBuildDependencies, 'databaseAdapter'>,
+  alias: string,
+  groups: TotalsGroup[],
+  keyColumns: Map<string, string>,
+  keysAlias?: string
+) {
+  const rowsAlias = `${alias}_rows`
+  const members = groups.flatMap(group => [...group.totals].map(([member, name]) => ({ member, alias: group.alias, total: column(group.alias, name) })))
+  const columns = new Map([
+    ...[...keyColumns.keys()].map((key, i) => [key, `key_${i + 1}`] as const),
+    ...members.map(({ member }, i) => [member, `total_${i + 1}`] as const)
+  ])
+  const named = (member: string) => sql.identifier(columns.get(member)!)
+  const someOnlyFilter = groups.some(group => group.onlyFilters)
+  const untyped = databaseAdapter.getEngineType() === 'databend'
+  const rowsOf = (source: string): SQL => {
+    const others = untyped ? [] : groups.filter(group => group.alias !== source).map(group => sql` left join ${sql.identifier(group.alias)} on 1 = 0`)
+    const selected = [
+      ...[...keyColumns].map(([key, name]) => sql`${column(source, name)} as ${named(key)}`),
+      ...members.map(({ member, alias: own, total }) => sql`${untyped && own !== source ? sql`null` : total} as ${named(member)}`),
+      ...(someOnlyFilter ? [sql`${sql.raw(groups.some(group => group.alias === source && group.onlyFilters) ? '0' : '1')} as shown`] : [])
+    ]
+    return sql`select ${sql.join(selected, sql`, `)} from ${sql.identifier(source)}${sql.join(others)}`
+  }
+  const sources = [...new Set([...(keysAlias && keyColumns.size > 0 ? [keysAlias] : []), ...groups.map(group => group.alias)])]
+  const keys = [...keyColumns.keys()].map(named)
+  const selected = [...keys.map(key => sql`${key}`), ...members.map(({ member }) => sql`max(${named(member)}) as ${named(member)}`)]
+  const groupBy = keys.length > 0 ? sql` group by ${sql.join(keys, sql`, `)}` : sql``
+  return {
+    columns,
+    rows: context.db.$with(rowsAlias).as(sql`${sql.join(sources.map(rowsOf), sql` union all `)}`),
+    totals: context.db.$with(alias).as(sql`select ${sql.join(selected, sql`, `)} from ${sql.identifier(rowsAlias)}${groupBy}${someOnlyFilter ? sql` having max(shown) = 1` : sql``}`)
+  }
+}
+
+/** A measure filter's condition on the merged totals. Dimension filters already applied to the records. */
+function measureCondition(
+  filter: Filter,
+  cubes: Map<string, Cube>,
+  isMerged: (member: string) => boolean,
+  value: (member: string) => SQL,
+  deps: PhysicalBuildDependencies
+): SQL | undefined {
+  if ('member' in filter) {
+    if (!isMeasureFilter(filter, cubes) || !isMerged(filter.member)) return undefined
+    return deps.queryBuilder.buildFilterConditionPublic(
+      value(filter.member), filter.operator, filter.values, measureOf(filter.member, cubes), filter.dateRange
+    ) ?? undefined
+  }
+  const parts = (list: Filter[] | undefined) => (list ?? []).map(each => measureCondition(each, cubes, isMerged, value, deps)).filter(condition => condition !== undefined)
+  if ('or' in filter && filter.or) {
+    const conditions = parts(filter.or)
+    return conditions.length > 0 ? sql`(${sql.join(conditions, sql` or `)})` : undefined
+  }
+  return 'and' in filter ? and(...parts(filter.and)) : undefined
+}

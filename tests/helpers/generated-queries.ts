@@ -1,0 +1,676 @@
+/**
+ * Random cubes, records and queries, each checked against totals worked out from the records.
+ *
+ * A case is plain data: `generateCase(seed)` makes it, `findProblem(case)` runs it in an
+ * in-memory SQLite database, and `shrink(case)` makes a failing one small. The expected
+ * totals use the query plan only for the cube it starts from and the routes it takes,
+ * because a query does not say which of several routes it means.
+ */
+import Database from 'better-sqlite3'
+import { and, eq, isNotNull, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { integer, sqliteTable } from 'drizzle-orm/sqlite-core'
+import { defineCube, SemanticLayerCompiler } from '../../src/server'
+import type { Cube, CubeJoin, Filter, FilterCondition, Measure, QueryAnalysis, SemanticQuery } from '../../src/server/types'
+
+type Value = number | null
+type Row = Record<string, Value>
+/** One joined row: a record of each cube, or null where a left join found none. */
+type Tuple = Record<string, Row | null>
+
+interface GeneratedCube {
+  name: string
+  /** Its primary key is `id` and `part`. The part can be empty. */
+  compositeKey: boolean
+  /** Whether the cube says which dimensions are its key. If not, its table does. */
+  declaresKey: boolean
+  /** The cube whose sum the measure `withOther` adds. Only a cube registered before this one can be. */
+  other?: string
+  /**
+   * How the cube's own `sql` joins its detail table, if it does. A record with `detail` 1 has a
+   * row there, with the value `w`. An inner join hides the others.
+   */
+  detail?: 'left' | 'inner'
+  /**
+   * Whether members have the names of key columns: the measure `id` sums `v`, and a dimension named
+   * like a foreign key that the cube does not show gives `v`.
+   */
+  misleadingNames?: boolean
+  rows: Row[]
+}
+
+interface Link {
+  parent: string
+  child: string
+  /** The relationship as the parent sees it */
+  kind: 'hasMany' | 'hasOne' | 'belongsTo' | 'belongsToMany'
+  declaredOn: 'parent' | 'child'
+  /** Set when neither cube declares the join, and only a junction reads its keys */
+  undeclared?: boolean
+  join: 'left' | 'inner'
+  /** Whether the cube that has the foreign key shows it as a dimension */
+  keyIsDimension: boolean
+  /** The rows of a belongsToMany link's junction table */
+  junction: Row[]
+  /** The cube whose table is the junction table instead */
+  through?: string
+  /** Whether the junction's own access rule hides rows whose `g` is empty. Its cube shows them. */
+  strict?: boolean
+  /** What the names of its key columns start with. A second link between the same cubes has its own columns. */
+  prefix: string
+}
+
+export interface GeneratedCase {
+  seed: number
+  cubes: GeneratedCube[]
+  links: Link[]
+  query: SemanticQuery
+}
+
+const ORGANISATION = 1
+const MONTH_STARTS = [0, 1, 2].map(month => Date.UTC(2024, month, 1) / 1000)
+const DAY = 24 * 60 * 60
+
+// Measures ------------------------------------------------------------------
+
+const amounts = (rows: Row[]) => rows.flatMap(row => row.v ?? [])
+const sum = (values: number[]): Value => values.length > 0 ? values.reduce((total, value) => total + value, 0) : null
+const sumOf = (rows: Row[]) => sum(amounts(rows))
+const unlessEmpty = (rows: Row[], total: (values: number[]) => number): Value => amounts(rows).length > 0 ? total(amounts(rows)) : null
+
+type MeasureParts = Pick<Measure, 'type'> & Partial<Measure>
+/** Each kind of measure, with its total for a set of records. */
+const measureKinds: Record<string, { define: (table: any) => MeasureParts, total: (rows: Row[]) => Value }> = {
+  count: { define: table => ({ type: 'count', sql: table.id }), total: rows => rows.length },
+  sum: { define: table => ({ type: 'sum', sql: table.v }), total: sumOf },
+  avg: { define: table => ({ type: 'avg', sql: table.v }), total: rows => unlessEmpty(rows, values => sum(values)! / values.length) },
+  min: { define: table => ({ type: 'min', sql: table.v }), total: rows => unlessEmpty(rows, values => Math.min(...values)) },
+  max: { define: table => ({ type: 'max', sql: table.v }), total: rows => unlessEmpty(rows, values => Math.max(...values)) },
+  distinct: { define: table => ({ type: 'countDistinct', sql: table.v }), total: rows => new Set(amounts(rows)).size },
+  large: {
+    define: table => ({ type: 'count', sql: table.id, filters: [() => sql`${table.v} > 4`] }),
+    total: rows => amounts(rows).filter(value => value > 4).length
+  },
+  custom: {
+    define: table => ({ type: 'number', sql: sql`max(${table.v}) + count(${table.v})` }),
+    total: rows => unlessEmpty(rows, values => Math.max(...values) + values.length)
+  },
+  formula: {
+    // Some plans give a sum over nothing as 0, others as empty
+    define: () => ({ type: 'calculated', calculatedSql: 'COALESCE({sum}, 0) + {count}' }),
+    total: rows => (sumOf(rows) ?? 0) + rows.length
+  },
+  ratio: {
+    define: () => ({ type: 'calculated', calculatedSql: '{sum} * 1.0 / NULLIF({count}, 0)' }),
+    total: rows => unlessEmpty(rows, values => sum(values)! / rows.length)
+  }
+}
+
+/** Window measures over the cube's `sum`, worked out from that sum in every group of the result. */
+const windowKinds: Record<string, { define: () => MeasureParts, total: (own: number, all: number[]) => number }> = {
+  rank: {
+    define: () => ({ type: 'rank', windowConfig: { measure: 'sum', orderBy: [{ field: 'sum', direction: 'desc' }] } }),
+    total: (own, all) => 1 + all.filter(value => value > own).length
+  },
+  whole: {
+    define: () => ({ type: 'movingSum', windowConfig: { measure: 'sum', orderBy: [{ field: 'sum', direction: 'desc' }], frame: { type: 'rows', start: 'unbounded', end: 'unbounded' } } }),
+    total: (_own, all) => sum(all)!
+  }
+}
+
+// Generation ----------------------------------------------------------------
+
+function randomFrom(seed: number): () => number {
+  let state = seed | 0
+  return () => {
+    state = state + 0x6D2B79F5 | 0
+    let mixed = Math.imul(state ^ state >>> 15, 1 | state)
+    mixed = mixed + Math.imul(mixed ^ mixed >>> 7, 61 | mixed) ^ mixed
+    return ((mixed ^ mixed >>> 14) >>> 0) / 4294967296
+  }
+}
+
+export function generateCase(seed: number): GeneratedCase {
+  const random = randomFrom(seed)
+  const below = (limit: number) => Math.floor(random() * limit)
+  const pick = <T>(from: readonly T[]) => from[below(from.length)]
+  const chance = (probability: number) => random() < probability
+  const listOf = <T>(length: number, make: (index: number) => T) => Array.from({ length }, (_, index) => make(index))
+
+  const cubes: GeneratedCube[] = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'].slice(0, 2 + below(3) + (chance(0.15) ? 1 : 0)).map((name, index, names) => {
+    const compositeKey = chance(0.2)
+    return { name, compositeKey, declaresKey: compositeKey || chance(0.9), other: names[below(index)], rows: [] }
+  })
+  for (const cube of cubes) {
+    if (!cube.compositeKey && chance(0.15)) cube.detail = pick(['left', 'inner'] as const)
+    if (chance(0.15)) cube.misleadingNames = true
+    const keys = cube.compositeKey
+      ? [1, 2, 3].flatMap(id => [0, 1, null].map(part => ({ id, part }))).filter(() => chance(0.7))
+      : listOf(3 + below(5), index => ({ id: index + 1 }))
+    cube.rows = keys.map(key => ({
+      ...key,
+      org: chance(0.88) ? ORGANISATION : ORGANISATION + 1,
+      v: chance(0.12) ? null : below(10),
+      g: chance(0.15) ? null : below(2),
+      t: chance(0.1) ? null : pick(MONTH_STARTS) + below(28) * DAY + below(DAY),
+      ...(cube.detail && { detail: chance(0.8) ? 1 : 0, w: below(6) })
+    }))
+    for (const row of cube.rows) if (row.detail === 0) row.w = null
+  }
+
+  const pairs = cubes.slice(1).map((child, index) => ({ parent: cubes[below(index + 1)], child, prefix: '' }))
+  // Sometimes there are two ways from one cube to another
+  if (cubes.length > 2 && chance(0.15)) {
+    const [parent, child] = pick(cubes.flatMap((parent, index) => cubes.slice(index + 1).map(child => [parent, child]))
+      .filter(([parent, child]) => !pairs.some(pair => pair.parent === parent && pair.child === child)))
+    pairs.push({ parent, child, prefix: '' })
+  } else if (chance(0.1)) {
+    pairs.push({ ...pick(pairs), prefix: 'other_' })
+  }
+  const links = pairs.map(({ parent, child, prefix }): Link => {
+    const kind = pick(['hasMany', 'hasMany', 'hasOne', 'belongsTo', 'belongsTo', 'belongsToMany'] as const)
+    const join = chance(0.5) ? 'left' : 'inner'
+    const keyOf = (cube: GeneratedCube): Row => foreignKey(cube, prefix, kind !== 'belongsToMany' && chance(0.12) ? undefined : pick(cube.rows))
+    const junction = kind === 'belongsToMany'
+      ? listOf(4 + below(6), () => ({ org: chance(0.9) ? ORGANISATION : ORGANISATION + 1, ...keyOf(parent), ...keyOf(child) }))
+      : []
+    if (kind === 'belongsTo') parent.rows.forEach(row => Object.assign(row, keyOf(child)))
+    if (kind === 'hasMany' || kind === 'hasOne') child.rows.forEach(row => Object.assign(row, keyOf(parent)))
+    if (kind === 'hasOne') {
+      const taken = new Set<string>()
+      for (const row of child.rows) {
+        const key = JSON.stringify(Object.keys(foreignKey(parent, prefix)).map(column => row[column]))
+        if (taken.has(key)) Object.assign(row, foreignKey(parent, prefix))
+        taken.add(key)
+      }
+    }
+    return { parent: parent.name, child: child.name, kind, declaredOn: chance(0.5) ? 'parent' : 'child', join, keyIsDimension: chance(0.6), junction, prefix }
+  })
+  // A cube with keys of two others can be the junction between them
+  const keysOn = (name: string) => links.flatMap(({ parent, child, kind, prefix }) =>
+    prefix || kind === 'belongsToMany' ? [] : kind === 'belongsTo' ? (parent === name ? [child] : []) : child === name ? [parent] : [])
+  const hub = cubes.map(({ name }) => ({ through: name, ends: keysOn(name) })).find(({ ends }) => ends.length > 1)
+  if (hub && chance(0.3)) {
+    const [parent, child] = hub.ends
+    if (!links.some(link => [link.parent, link.child].every(name => [parent, child].includes(name)))) {
+      const toEnd = links.find(link => !link.prefix && link.kind !== 'belongsToMany' && [link.parent, link.child].includes(hub.through) && [link.parent, link.child].includes(child))!
+      if (chance(0.3)) Object.assign(toEnd, { undeclared: true, join: 'left' })
+      links.push({ parent, child, kind: 'belongsToMany', declaredOn: chance(0.5) ? 'parent' : 'child', join: 'left', keyIsDimension: false, junction: [], through: hub.through, prefix: '', ...(chance(0.3) && { strict: true }) })
+    }
+  }
+
+  hideUnlinked(cubes, links)
+
+  const names = cubes.map(cube => cube.name)
+  const measured = names.filter(() => chance(0.5))
+  if (measured.length === 0) measured.push(pick(names))
+  const unique = <T>(values: T[]) => [...new Set(values)]
+  const measures = unique(measured.flatMap(name => listOf(1 + below(2), () => `${name}.${chance(0.04) && name !== 'Alpha' ? 'withOther' : pick(Object.keys(measureKinds))}`)))
+  for (const { name, detail } of cubes) if (detail && measured.includes(name) && chance(0.5)) measures.push(`${name}.detail`)
+  // The sum beside its window tells which groups have nothing to rank
+  if (chance(0.12)) measures.push(...[`${measured[0]}.sum`, `${measured[0]}.${pick(Object.keys(windowKinds))}`].filter(measure => !measures.includes(measure)))
+  const dimensions = unique(listOf(below(3), () => `${pick(names)}.${pick(['g', 'g', 'id'])}`))
+  const foreignKeys = cubes.flatMap(cube => keyDimensionsOf({ cubes, links }, cube).filter(column => !['id', 'part'].includes(column)).map(column => `${cube.name}.${column}`))
+  if (foreignKeys.length > 0 && chance(0.2)) dimensions.push(pick(foreignKeys))
+  const misleading = cubes.filter(cube => cube.misleadingNames)
+  if (misleading.length > 0 && chance(0.5)) {
+    const cube = pick(misleading)
+    const keys = hiddenKeysOf({ cubes, links }, cube)
+    if (keys.length > 0 && chance(0.5)) dimensions.push(`${cube.name}.${pick(keys)}`)
+    else if (!dimensions.includes(`${cube.name}.id`)) measures.push(`${cube.name}.id`)
+  }
+  const detailed = cubes.filter(cube => cube.detail)
+  if (detailed.length > 0 && chance(0.4)) dimensions.push(`${pick(detailed).name}.w`)
+
+  const condition = (): Filter => pick<() => Filter>([
+    () => ({ member: `${pick(names)}.v`, operator: 'gt', values: [1 + below(5)] }),
+    () => ({ member: `${pick(names)}.v`, operator: 'lt', values: [4 + below(5)] }),
+    () => ({ member: `${pick(names)}.g`, operator: 'equals', values: [below(2)] }),
+    () => ({ member: `${pick(names)}.g`, operator: 'set', values: [] }),
+    () => ({ member: `${pick(names)}.g`, operator: 'notSet', values: [] }),
+    () => ({ member: `${pick(names)}.g`, operator: 'notEquals', values: [below(2)] })
+  ])()
+  const totalCondition = (): Filter => ({ member: `${pick(names)}.${pick(['count', 'sum', 'distinct', 'formula', 'max'])}`, operator: 'gt', values: [1 + below(6)] })
+  const filters: Filter[] = [
+    ...listOf(pick([0, 0, 1, 1, 2]), condition),
+    ...(chance(0.15) ? [{ or: [condition(), condition()] }] : []),
+    ...(chance(0.2) ? [totalCondition()] : []),
+    ...(chance(0.05) ? [{ or: [totalCondition(), totalCondition()] }] : [])
+  ]
+  const timeDimensions = chance(0.25) ? [{
+    dimension: `${pick(names)}.t`,
+    ...(chance(0.7) && { granularity: 'month' as const }),
+    ...(chance(0.5) && { dateRange: pick([['2024-01-01', '2024-02-29'], ['2024-02-01', '2024-03-31']]) as [string, string] })
+  }].filter(time => time.granularity || time.dateRange) : []
+  const limited = chance(0.25)
+
+  return {
+    seed,
+    cubes,
+    links,
+    query: {
+      measures,
+      dimensions,
+      ...(filters.length > 0 && { filters }),
+      ...(timeDimensions.length > 0 && { timeDimensions }),
+      ...(limited && { order: { [pick(measures)]: pick(['asc', 'desc'] as const) }, limit: 1 + below(3), ...(chance(0.3) && { offset: 1 }) })
+    }
+  }
+}
+
+/**
+ * Hide the records that an inner join would leave out. Plans leave them out per record or per
+ * group, and which is right is not settled. Without them an inner join gives what a left join gives.
+ */
+function hideUnlinked(cubes: GeneratedCube[], links: Link[]): void {
+  const visible = (name: string) => visibleRows(cubes.find(cube => cube.name === name)!)
+  for (let hidden = true; hidden;) {
+    hidden = false
+    for (const { parent, child, kind, prefix } of links.filter(link => link.join === 'inner' && link.kind !== 'belongsToMany')) {
+      const [holder, pointedTo] = kind === 'belongsTo' ? [parent, child] : [child, parent]
+      const target = cubes.find(cube => cube.name === pointedTo)!
+      for (const row of visible(holder).filter(each => !visible(pointedTo).some(record => pointsTo(each, target, record, prefix)))) { row.org = ORGANISATION + 1; hidden = true }
+      for (const row of visible(pointedTo).filter(each => !visible(holder).some(record => pointsTo(record, target, each, prefix)))) { row.org = ORGANISATION + 1; hidden = true }
+    }
+  }
+}
+
+function pointsTo(holder: Row, cube: GeneratedCube, record: Row, prefix = ''): boolean {
+  return Object.entries(foreignKey(cube, prefix, record)).every(([column, value]) => value !== null && (holder[column] ?? null) === value)
+}
+
+/** The columns that point to a record of the cube, filled with the record's key. */
+function foreignKey(cube: GeneratedCube, prefix: string, record?: Row): Row {
+  const name = prefix + cube.name.toLowerCase()
+  return { [`${name}_id`]: record?.id ?? null, ...(cube.compositeKey && { [`${name}_part`]: record?.part ?? null }) }
+}
+
+function visibleRows({ rows, detail }: GeneratedCube): Row[] {
+  return rows.filter(row => row.org === ORGANISATION && (detail !== 'inner' || row.detail === 1))
+}
+
+const junctionName = ({ parent, child, prefix, through }: Link) => (through ?? `${prefix}${parent}_${child}`).toLowerCase()
+
+// The semantic layer ----------------------------------------------------------
+
+function columnsOf({ cubes, links }: Pick<GeneratedCase, 'cubes' | 'links'>, cube: GeneratedCube): string[] {
+  const named = (name: string) => cubes.find(each => each.name === name)!
+  return [
+    'id', ...(cube.compositeKey ? ['part'] : []), 'org', 'v', 'g', 't',
+    ...links.filter(link => link.kind === 'belongsTo' && link.parent === cube.name).flatMap(link => Object.keys(foreignKey(named(link.child), link.prefix))),
+    ...links.filter(link => ['hasMany', 'hasOne'].includes(link.kind) && link.child === cube.name).flatMap(link => Object.keys(foreignKey(named(link.parent), link.prefix)))
+  ]
+}
+
+/** The key columns that the cube shows as dimensions. */
+function keyDimensionsOf({ cubes, links }: Pick<GeneratedCase, 'cubes' | 'links'>, cube: GeneratedCube): string[] {
+  const shown = links.filter(link => link.keyIsDimension).flatMap(link =>
+    [link.parent, link.child].flatMap(name => Object.keys(foreignKey(cubes.find(each => each.name === name)!, link.prefix))))
+  return columnsOf({ cubes, links }, cube).filter(column => ['id', 'part'].includes(column) || shown.includes(column))
+}
+
+/** The foreign key columns that the cube does not show. */
+function hiddenKeysOf(generated: Pick<GeneratedCase, 'cubes' | 'links'>, cube: GeneratedCube): string[] {
+  const shown = [...keyDimensionsOf(generated, cube), 'org', 'v', 'g', 't']
+  return columnsOf(generated, cube).filter(column => !shown.includes(column))
+}
+
+function createLayer(generated: GeneratedCase) {
+  const { cubes, links } = generated
+  const database = new Database(':memory:')
+  const named = (name: string) => cubes.find(cube => cube.name === name)!
+  const createTable = (name: string, columns: string[], rows: Row[], key?: string): any => {
+    database.exec(`create table ${name} (${columns.map(column => `${column} integer`).join(', ')})`)
+    const insert = database.prepare(`insert into ${name} values (${columns.map(() => '?').join(', ')})`)
+    for (const row of rows) insert.run(columns.map(column => row[column] ?? null))
+    return sqliteTable(name, Object.fromEntries(columns.map(column =>
+      [column, column === 't' ? integer(column, { mode: 'timestamp' }) : column === key ? integer(column).primaryKey() : integer(column)])))
+  }
+  const tables = Object.fromEntries(cubes.map(cube => [cube.name, createTable(cube.name.toLowerCase(), columnsOf(generated, cube), cube.rows, cube.compositeKey ? undefined : 'id')]))
+
+  const registered: Record<string, Cube> = {}
+  const joins: Record<string, Record<string, CubeJoin>> = Object.fromEntries(cubes.map(cube => [cube.name, {}]))
+  for (const link of links.filter(each => !each.undeclared)) {
+    const [owner, target] = link.declaredOn === 'parent' ? [link.parent, link.child] : [link.child, link.parent]
+    const keyPairs = (holder: any, pointedTo: GeneratedCube) => Object.keys(foreignKey(pointedTo, link.prefix)).map(column => ({
+      foreign: holder[column], own: tables[pointedTo.name][column.endsWith('_part') ? 'part' : 'id']
+    }))
+    if (link.kind === 'belongsToMany') {
+      const table = link.through ? tables[link.through] : createTable(junctionName(link), ['org', ...[link.parent, link.child].flatMap(name => Object.keys(foreignKey(named(name), link.prefix)))], link.junction)
+      joins[owner][link.prefix + target] = {
+        targetCube: () => registered[target], relationship: 'belongsToMany', on: [],
+        through: {
+          table,
+          sourceKey: keyPairs(table, named(owner)).map(({ foreign, own }) => ({ source: own, target: foreign })),
+          targetKey: keyPairs(table, named(target)).map(({ foreign, own }) => ({ source: foreign, target: own })),
+          securitySql: securityContext => link.strict ? and(eq(table.org, securityContext.org), isNotNull(table.g))! : eq(table.org, securityContext.org)
+        }
+      }
+      continue
+    }
+    const holder = link.kind === 'belongsTo' ? link.parent : link.child
+    const pointedTo = link.kind === 'belongsTo' ? link.child : link.parent
+    const pairs = keyPairs(tables[holder], named(pointedTo))
+    joins[owner][link.prefix + target] = {
+      targetCube: () => registered[target],
+      relationship: owner === holder ? 'belongsTo' : link.kind === 'hasOne' ? 'hasOne' : 'hasMany',
+      sqlJoinType: link.join,
+      on: pairs.map(({ foreign, own }) => owner === holder ? { source: foreign, target: own } : { source: own, target: foreign })
+    }
+  }
+
+  const layer = new SemanticLayerCompiler({ drizzle: drizzle(database), engineType: 'sqlite' })
+  for (const cube of cubes) {
+    const table = tables[cube.name]
+    const details = cube.detail && createTable(`${cube.name.toLowerCase()}_details`, ['id', 'w'], cube.rows.filter(row => row.detail === 1))
+    const dimensions = [...keyDimensionsOf(generated, cube), 'v', 'g', 't']
+    registered[cube.name] = defineCube(cube.name, {
+      sql: context => ({
+        from: table,
+        ...(cube.detail && { joins: [{ table: details, type: cube.detail, on: eq(details.id, table.id) }] }),
+        where: eq(table.org, context.securityContext.org)
+      }),
+      joins: joins[cube.name],
+      dimensions: {
+        ...Object.fromEntries(dimensions.map(name => [name, {
+          name, type: name === 't' ? 'time' : 'number', sql: table[name], ...((cube.declaresKey || cube.detail) && (name === 'id' || name === 'part') && { primaryKey: true })
+        }])),
+        ...(cube.misleadingNames && Object.fromEntries(hiddenKeysOf(generated, cube).map(name => [name, { name, type: 'number', sql: table.v }]))),
+        ...(cube.detail && { w: { name: 'w', type: 'number', sql: details.w } })
+      },
+      measures: {
+        ...(cube.detail && { detail: { name: 'detail', type: 'sum', sql: details.w } }),
+        ...(cube.misleadingNames && { id: { name: 'id', type: 'sum', sql: table.v } }),
+        ...Object.fromEntries(Object.entries(windowKinds).map(([name, kind]) => [name, { name, ...kind.define() }])),
+        ...Object.fromEntries(Object.entries(measureKinds).map(([name, kind]) => [name, { name, ...kind.define(table) }])),
+        ...(cube.other && { withOther: { name: 'withOther', type: 'calculated', calculatedSql: `COALESCE({${cube.other}.sum}, 0) + {count}` } })
+      }
+    } as Omit<Cube, 'name'>)
+  }
+  Object.values(registered).forEach(cube => layer.registerCube(cube))
+  return { layer, close: () => database.close() }
+}
+
+// The expected totals -----------------------------------------------------------
+
+/** Every combination of linked, visible records along the plan's routes. */
+function joinRecords({ cubes, links }: GeneratedCase, analysis: QueryAnalysis): Tuple[] {
+  const named = (name: string) => cubes.find(cube => cube.name === name)!
+  const visible = (name: string) => visibleRows(named(name))
+  const start = analysis.primaryCube.selectedCube
+  let tuples: Tuple[] = visible(start).map(row => ({ [start]: row }))
+  const joined = new Set([start])
+  const steps = analysis.joinPaths.flatMap(({ path }) => path ?? [])
+  // A cube that is the junction of another step from the same cube gives that step its record
+  const giveRecord = steps.filter(({ fromCube, toCube, junctionTable }) => !junctionTable && steps.some(step => step.fromCube === fromCube && step.junctionTable?.tableName === toCube.toLowerCase()))
+  const stepsBefore = (cube: string): typeof steps => steps.filter(step => step.toCube === cube).slice(0, 1).flatMap(step => [...stepsBefore(step.fromCube), step])
+  for (const { fromCube, toCube, joinColumns, junctionTable } of [...giveRecord.flatMap(step => [...stepsBefore(step.fromCube), step]), ...steps]) {
+    if (joined.has(toCube)) continue
+    joined.add(toCube)
+    const keys = joinColumns.flatMap(({ sourceColumn, targetColumn }) => [sourceColumn, targetColumn])
+    const link = links.filter(({ parent, child }) => (parent === fromCube && child === toCube) || (child === fromCube && parent === toCube)).find(each =>
+      each.kind === 'belongsToMany' ? junctionTable?.tableName === junctionName(each) : !junctionTable && [fromCube, toCube].some(name => keys.includes(Object.keys(foreignKey(named(name), each.prefix))[0])))!
+    const unmatched = link.join === 'left' && link.kind !== 'belongsToMany' ? [null] : []
+    // A junction that is also a cube's table gives the link's own record of that cube, when both are linked the same way
+    const junctionOf = (cube: string, end: string) => `${cube} between ${end} and others`
+    const linked = (from: Row | null, tuple: Tuple): Tuple[] => {
+      if (link.kind !== 'belongsToMany') {
+        if (!from) return unmatched.map(record => ({ [toCube]: record }))
+        const fromHolds = (link.kind === 'belongsTo') === (link.parent === fromCube)
+        const [holder, pointedTo] = fromHolds ? [fromCube, toCube] : [toCube, fromCube]
+        const isJunction = !link.prefix
+        const shared = isJunction && !fromHolds ? tuple[junctionOf(holder, pointedTo)] : undefined
+        const records = shared ? [shared] : visible(toCube).filter(to => fromHolds ? pointsTo(from, named(toCube), to, link.prefix) : pointsTo(to, named(fromCube), from, link.prefix))
+        return (records.length > 0 ? records : unmatched).map(record => ({ [toCube]: record, ...(isJunction && { [junctionOf(holder, pointedTo)]: fromHolds ? from : record }) }))
+      }
+      // A junction's own rule is in WHERE, so a record without a visible junction row leaves the result
+      const shared = link.through && tuple[junctionOf(link.through, fromCube)]
+      if (!from && !shared) return []
+      const rows = link.through ? shared ? [shared] : shared === null ? [] : named(link.through).rows : link.junction
+      return rows.filter(row => row.org === ORGANISATION && (!link.strict || row.g !== null) && (shared || pointsTo(row, named(fromCube), from!, link.prefix))).map(row => ({
+        [toCube]: visible(toCube).find(to => pointsTo(row, named(toCube), to, link.prefix)) ?? null,
+        ...(link.through && { [junctionOf(link.through, fromCube)]: row })
+      }))
+    }
+    tuples = tuples.flatMap(tuple => linked(tuple[fromCube] ?? null, tuple).map(records => ({ ...tuple, ...records })))
+  }
+  return tuples
+}
+
+const split = (member: string) => member.split('.') as [string, string]
+const recordsOf = (tuples: Tuple[], cube: string) => [...new Set(tuples.map(tuple => tuple[cube]).filter((row): row is Row => Boolean(row)))]
+const measureTotal = (tuples: Tuple[], member: string, cubes: GeneratedCube[]): Value => {
+  const [name, kind] = split(member)
+  if (kind === 'id') return sumOf(recordsOf(tuples, name))
+  if (kind === 'detail') return sum(recordsOf(tuples, name).flatMap(row => row.w ?? []))
+  if (kind !== 'withOther') return measureKinds[kind].total(recordsOf(tuples, name))
+  return (sumOf(recordsOf(tuples, cubes.find(cube => cube.name === name)!.other!)) ?? 0) + recordsOf(tuples, name).length
+}
+
+function matches(filter: Filter, valueOf: (member: string) => Value): boolean {
+  if ('or' in filter && filter.or) return filter.or.some(each => matches(each, valueOf))
+  if ('and' in filter && filter.and) return filter.and.every(each => matches(each, valueOf))
+  const { member, operator, values } = filter as FilterCondition
+  const value = valueOf(member)
+  if (operator === 'notSet') return value === null
+  if (value === null) return false
+  if (operator === 'notEquals') return value !== Number(values?.[0])
+  const limit = Number(values?.[0])
+  return operator === 'gt' ? value > limit : operator === 'lt' ? value < limit : operator === 'equals' ? value === limit : true
+}
+
+const leaves = (filter: Filter): FilterCondition[] =>
+  'or' in filter && filter.or ? filter.or.flatMap(leaves) : 'and' in filter && filter.and ? filter.and.flatMap(leaves) : [filter as FilterCondition]
+const filtersTotal = (filter: Filter) => leaves(filter).some(({ member }) => [...Object.keys(measureKinds), 'withOther'].includes(split(member)[1]))
+const sumBehind = (member: string) => split(member)[1] in windowKinds ? `${split(member)[0]}.sum` : undefined
+const monthOf = (seconds: Value) => seconds === null ? null : new Date(seconds * 1000).toISOString().slice(0, 7)
+
+type Totals = Map<string, (member: string) => Value>
+
+function expectedTotals(generated: GeneratedCase, analysis: QueryAnalysis): Totals {
+  const { query } = generated
+  const groups = new Map<string, Tuple[]>()
+  const misleading = new Set(generated.cubes.filter(cube => cube.misleadingNames).flatMap(cube => hiddenKeysOf(generated, cube).map(name => `${cube.name}.${name}`)))
+  for (const tuple of joinRecords(generated, analysis)) {
+    const valueOf = (member: string) => { const [cube, field] = split(member); return tuple[cube]?.[misleading.has(member) ? 'v' : field] ?? null }
+    const inRange = (query.timeDimensions ?? []).every(({ dimension, dateRange }) => {
+      if (!dateRange) return true
+      const [from, to] = (dateRange as [string, string]).map(day => Date.parse(`${day}T00:00:00Z`) / 1000)
+      const time = valueOf(dimension)
+      return time !== null && time >= from && time < to + DAY
+    })
+    if (!inRange || !(query.filters ?? []).filter(filter => !filtersTotal(filter)).every(filter => matches(filter, valueOf))) continue
+    const key = JSON.stringify([
+      ...query.dimensions!.map(valueOf),
+      ...(query.timeDimensions ?? []).filter(time => time.granularity).map(time => monthOf(valueOf(time.dimension)))
+    ])
+    groups.set(key, [...groups.get(key) ?? [], tuple])
+  }
+  return new Map([...groups].map(([key, tuples]) => [key, (member: string) => measureTotal(tuples, member, generated.cubes)]))
+}
+
+// Checks --------------------------------------------------------------------
+
+export interface Problem {
+  kind: string
+  detail: string
+}
+
+const rounded = (value: unknown) => value === null || value === undefined || Number(value) === 0 ? null : Number(Number(value).toPrecision(9))
+
+/**
+ * Run a case. Groups without any total are left out on both sides, because plans differ in
+ * whether they return them.
+ *
+ * @returns What went wrong, or undefined. `refused` problems are queries that the layer says it cannot answer.
+ */
+export async function findProblem(generated: GeneratedCase): Promise<Problem | undefined> {
+  const { query } = generated
+  const { order, limit, offset = 0, ...unlimited } = query
+  const context = { org: ORGANISATION }
+  const { layer, close } = createLayer(generated)
+  try {
+    const keyOf = (row: Record<string, unknown>) => JSON.stringify([
+      ...query.dimensions!.map(member => row[member] ?? null),
+      ...(query.timeDimensions ?? []).filter(time => time.granularity)
+        .map(time => row[time.dimension] ? new Date(row[time.dimension] as string).toISOString().slice(0, 7) : null)
+    ])
+    const measures = query.measures!
+    const withTotals = (totals: [string, (number | null)[]][]) =>
+      Object.fromEntries(totals.filter(([, values]) => values.some(value => value !== null)).sort(([a], [b]) => a < b ? -1 : 1))
+
+    const analysis = layer.analyzeQuery(unlimited, context)
+    const strategy = analysis.querySummary.measureStrategy
+    const isFact = (member: string, cube: string) => split(member)[0] === cube
+    const totalFilters = (query.filters ?? []).filter(filtersTotal)
+    const filtered = totalFilters.flatMap(leaves).map(({ member }) => member)
+    let expected: Totals
+    if (strategy === 'multiFactMerge') {
+      // Each fact is counted on its own. A filter on one fact does not apply to the others.
+      const otherOf = (member: string) => generated.cubes.find(cube => isFact(member, cube.name))!.other
+      const partsOf = (member: string) => split(member)[1] === 'withOther' ? [`${otherOf(member)}.sum`, `${split(member)[0]}.count`] : [sumBehind(member) ?? member]
+      const totals = [...measures, ...filtered].flatMap(partsOf)
+      expected = new Map()
+      const shared = split(query.dimensions![0] ?? query.timeDimensions!.find(time => time.granularity)!.dimension)[0]
+      for (const cube of new Set(totals.map(member => split(member)[0]))) {
+        const reads = (member: string) => [cube, shared].includes(split(member)[0])
+        const fact = { ...unlimited, timeDimensions: query.timeDimensions?.filter(time => reads(time.dimension)), measures: totals.filter(member => isFact(member, cube)), filters: query.filters?.filter(filter => !filtersTotal(filter) && leaves(filter).every(({ member }) => reads(member))) }
+        for (const [key, total] of expectedTotals({ ...generated, query: fact }, layer.analyzeQuery(fact, context))) {
+          const others = expected.get(key)
+          expected.set(key, member => isFact(member, cube) ? total(member) : others?.(member) ?? null)
+        }
+      }
+      for (const [key, total] of expected) {
+        expected.set(key, member => split(member)[1] === 'withOther' ? partsOf(member).reduce((added, part) => added + (total(part) ?? 0), 0) : total(member))
+      }
+    } else {
+      expected = expectedTotals(generated, analysis)
+    }
+    const groups = [...expected].filter(([, total]) => totalFilters.every(filter => matches(filter, total)))
+    const windowTotal = (member: string, summed: string, total: (member: string) => Value) => {
+      const own = total(summed)
+      // Some plans show a sum over nothing as 0
+      return own === null || rounded(own) === null ? null : windowKinds[split(member)[1]].total(own, groups.flatMap(([, other]) => other(summed) ?? []))
+    }
+    const want = withTotals(groups.map(([key, total]) => [key, measures.map(member => {
+      const summed = sumBehind(member)
+      return rounded(summed ? windowTotal(member, summed, total) : total(member))
+    })]))
+
+    const fields = [...measures, ...query.dimensions!, ...(query.timeDimensions ?? []).filter(time => time.granularity).map(time => time.dimension)]
+    const checkRows = (rows: Record<string, unknown>[]): Problem | undefined => {
+      for (const row of rows) {
+        const missing = fields.filter(member => !Object.hasOwn(row, member) || row[member] === undefined)
+        if (missing.length) return { kind: 'missing field', detail: JSON.stringify({ missing, row }) }
+      }
+      if (new Set(rows.map(keyOf)).size < rows.length) return { kind: 'repeated group', detail: JSON.stringify(rows) }
+    }
+    const { data } = await layer.execute(unlimited, context)
+    const problem = checkRows(data)
+    if (problem) return problem
+    const got = withTotals(data.map(row => [keyOf(row), measures.map(member => rounded(rounded(row[sumBehind(member) ?? member]) === null ? null : row[member]))]))
+    if (JSON.stringify(got) !== JSON.stringify(want)) {
+      return { kind: 'wrong totals', detail: `${strategy} from ${analysis.primaryCube.selectedCube}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}` }
+    }
+
+    // The same query with its members in another order
+    const reordered: SemanticQuery = { ...unlimited, measures: [...measures].reverse(), dimensions: [...query.dimensions!].reverse(), filters: query.filters && [...query.filters].reverse() }
+    const reversed = (await layer.execute(reordered, context)).data
+    const reversedProblem = checkRows(reversed)
+    if (reversedProblem) return reversedProblem
+    const again = withTotals(reversed.map(row => [keyOf(row), measures.map(member => rounded(rounded(row[sumBehind(member) ?? member]) === null ? null : row[member]))]))
+    if (JSON.stringify(again) !== JSON.stringify(got)) {
+      const routeOf = ({ primaryCube, joinPaths }: typeof analysis) => `${primaryCube.selectedCube}: ${(joinPaths ?? []).map(({ path }) => (path ?? []).map(step => `${step.fromCube}>${step.toCube}`).join(' ')).sort().join(', ')}`
+      return { kind: 'order of members', detail: `by ${routeOf(analysis)}\n  got  ${JSON.stringify(got)}\n  reversed, by ${routeOf(layer.analyzeQuery(reordered, context))}\n  got  ${JSON.stringify(again)}` }
+    }
+
+    if (limit !== undefined) {
+      const page = await layer.execute({ ...query, total: true }, context)
+      const pageProblem = checkRows(page.data)
+      if (pageProblem) return pageProblem
+      const [member, direction] = Object.entries(order!)[0] as [string, 'asc' | 'desc']
+      // SQLite sorts empty values first
+      const value = (row: Record<string, unknown>) => row[member] === null ? -Infinity : Number(row[member])
+      const sorted = data.map(value).sort((a, b) => direction === 'asc' ? a - b : b - a).slice(offset, offset + limit)
+      const all = new Set(data.map(row => JSON.stringify([keyOf(row), measures.map(each => rounded(row[each]))])))
+      const strangers = page.data.filter(row => !all.has(JSON.stringify([keyOf(row), measures.map(each => rounded(row[each]))])))
+      if (JSON.stringify(page.data.map(value)) !== JSON.stringify(sorted) || strangers.length > 0 || page.total !== data.length) {
+        return { kind: 'wrong page', detail: `got ${JSON.stringify(page.data)} of ${page.total}\n  want ${JSON.stringify(sorted)} of ${JSON.stringify(data)}` }
+      }
+    }
+    return undefined
+  } catch (error) {
+    const { name, message, cause } = error as Error
+    const reason = String((cause as Error | undefined)?.message ?? message)
+    return { kind: name === 'QueryValidationError' || reason.includes('No join path found') ? 'refused' : 'error', detail: reason }
+  } finally {
+    close()
+  }
+}
+
+/** A smaller case with the same kind of problem. */
+export async function shrink(generated: GeneratedCase, kind: string): Promise<GeneratedCase> {
+  const without = <T>(values: T[], index: number) => values.filter((_, each) => each !== index)
+  const smaller = function* (from: GeneratedCase): Generator<GeneratedCase> {
+    const { query } = from
+    const usedCubes = new Set([
+      ...query.measures!, ...query.dimensions!, ...(query.timeDimensions ?? []).map(time => time.dimension),
+      ...(query.filters ?? []).flatMap(leaves).map(({ member }) => member)
+    ].flatMap(member => {
+      const [name, field] = split(member)
+      return field === 'withOther' ? [name, from.cubes.find(cube => cube.name === name)!.other] : [name]
+    }))
+    for (const cube of from.cubes) {
+      const touching = from.links.filter(link => link.parent === cube.name || link.child === cube.name)
+      if (usedCubes.has(cube.name) || touching.length > 1) continue
+      yield { ...from, cubes: from.cubes.filter(each => each !== cube).map(each => each.other === cube.name ? { ...each, other: undefined } : each), links: from.links.filter(link => !touching.includes(link)) }
+    }
+    if (query.limit !== undefined) { const { limit: _limit, order: _order, offset: _offset, ...rest } = query; yield { ...from, query: rest } }
+    if (query.timeDimensions) { const { timeDimensions: _time, ...rest } = query; yield { ...from, query: rest } }
+    for (const index of query.filters?.keys() ?? []) yield { ...from, query: { ...query, filters: without(query.filters!, index) } }
+    if (query.measures!.length > 1) for (const index of query.measures!.keys()) {
+      const measures = without(query.measures!, index)
+      if (measures.every(member => measures.includes(sumBehind(member) ?? member))) yield { ...from, query: { ...query, measures } }
+    }
+    for (const index of query.dimensions!.keys()) yield { ...from, query: { ...query, dimensions: without(query.dimensions!, index) } }
+    for (const [at, cube] of from.cubes.entries()) {
+      for (const index of cube.rows.keys()) yield { ...from, cubes: from.cubes.map((each, position) => position === at ? { ...cube, rows: without(cube.rows, index) } : each) }
+    }
+    for (const [at, link] of from.links.entries()) {
+      for (const index of link.junction.keys()) yield { ...from, links: from.links.map((each, position) => position === at ? { ...link, junction: without(link.junction, index) } : each) }
+    }
+  }
+  let current = generated
+  for (let found = true; found;) {
+    found = false
+    for (const each of smaller(current)) {
+      const candidate = structuredClone(each)
+      hideUnlinked(candidate.cubes, candidate.links)
+      if (candidate.query.order && !candidate.query.measures!.includes(Object.keys(candidate.query.order)[0])) continue
+      if ((await findProblem(candidate))?.kind !== kind) continue
+      current = candidate
+      found = true
+      break
+    }
+  }
+  return current
+}
+
+/** A case as text, for a failure message. */
+export async function describeCase(generated: GeneratedCase): Promise<string> {
+  const { layer, close } = createLayer(generated)
+  let statement: string
+  try {
+    statement = (await layer.dryRun(generated.query, { org: ORGANISATION })).sql
+  } catch (error) {
+    statement = String(error)
+  }
+  close()
+  return [
+    `seed ${generated.seed}`,
+    ...generated.links.map(link => `${link.parent} ${link.kind} ${link.child}${link.through ? ` through ${link.through}` : ''}${link.strict ? ' where g is set' : ''}${link.prefix ? ` by ${link.prefix}keys` : ''}, ${link.undeclared ? 'not declared' : `declared on the ${link.declaredOn}`}, ${link.join} join${link.junction.length > 0 ? ` ${JSON.stringify(link.junction)}` : ''}`),
+    ...generated.cubes.map(cube => `${cube.name}${cube.compositeKey ? ' (key: id, part)' : ''}${cube.detail ? ` (${cube.detail} join to its details)` : ''}${cube.misleadingNames ? ' (misleading names)' : ''} ${JSON.stringify(cube.rows)}`),
+    JSON.stringify(generated.query),
+    statement
+  ].join('\n')
+}

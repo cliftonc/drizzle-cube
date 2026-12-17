@@ -113,17 +113,21 @@ export function multiFactFilterDiagnostic(
     return naming('server.errors.multiFactFilterOutsideMerge', outsideMerge)
   }
 
+  const isTotal = (member: string) => {
+    const [cubeName, field] = member.split('.')
+    return Boolean(cubes.get(cubeName)?.measures[field]) && !cubes.get(cubeName)?.dimensions[field]
+  }
   const acrossCubes = new Set(query.filters.flatMap(filter =>
-    membersOfOrGroupsAcrossCubes(filter, merge.sharedDimensionCubeName)))
+    membersOfOrGroupsAcrossCubes(filter, merge.sharedDimensionCubeName, isTotal)))
   return acrossCubes.size > 0 ? naming('server.errors.multiFactOrGroupAcrossCubes', acrossCubes) : null
 }
 
 /**
  * The members of the `or` groups, at any depth, whose filters are on more
- * than one cube.
+ * than one cube. Groups of filters on totals only apply to the merged totals.
  */
-function membersOfOrGroupsAcrossCubes(filter: Filter, sharedCube: string): string[] {
-  if ('member' in filter) return []
+function membersOfOrGroupsAcrossCubes(filter: Filter, sharedCube: string, isTotal: (member: string) => boolean): string[] {
+  if ('member' in filter || flattenFilters([filter]).every(({ member }) => isTotal(member))) return []
   const orFilters = Array.isArray(filter.or) ? filter.or : []
   const members = flattenFilters(orFilters).map(condition => condition.member)
   if (new Set(members.map(member => member.split('.')[0])).size > 1) {
@@ -140,7 +144,7 @@ function membersOfOrGroupsAcrossCubes(filter: Filter, sharedCube: string): strin
     }
   }
   const andFilters = Array.isArray(filter.and) ? filter.and : []
-  return [...andFilters, ...orFilters].flatMap(branch => membersOfOrGroupsAcrossCubes(branch, sharedCube))
+  return [...andFilters, ...orFilters].flatMap(branch => membersOfOrGroupsAcrossCubes(branch, sharedCube, isTotal))
 }
 
 function hasDirectJoinToSharedDimension(

@@ -6,15 +6,16 @@
  *
  * Key scenarios:
  * - FAN_OUT_NO_DIMENSIONS: Multi-cube query with hasMany but no dimensions
+ * - CUBE_WITHOUT_PRIMARY_KEY: Totals that can repeat records of a cube without a key
  * - No warning when dimensions are present
  * - No warning for single-cube queries
  * - No warning when time dimensions with granularity are present
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { aliasedTable, eq } from 'drizzle-orm'
 import { defineCube } from '../src/server/cube-utils'
-import type { Cube, QueryContext, BaseQueryDefinition, QueryWarning } from '../src/server/types'
+import type { Cube, QueryContext, BaseQueryDefinition, QueryWarning, SemanticQuery } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
 import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { TestQueryBuilder, TestExecutor } from './helpers/test-utilities'
@@ -39,6 +40,16 @@ describe('Query Warnings System', () => {
     if (close) {
       close()
     }
+  })
+
+  it('reports unsupported segments to legacy callers without discarding the query', async () => {
+    const query = { measures: ['Employees.count'], segments: ['Employees.active'] }
+    const { data, warnings } = await testExecutor.executeQuery(query)
+    expect(data).toEqual((await testExecutor.executeQuery({ measures: query.measures })).data)
+    expect(warnings).toContainEqual({
+      code: 'UNSUPPORTED_SEGMENTS', severity: 'warning',
+      message: 'Segments are not supported: Employees.active. Use filters instead.'
+    })
   })
 
   describe('FAN_OUT_NO_DIMENSIONS Warning', () => {
@@ -215,6 +226,63 @@ describe('Query Warnings System', () => {
       expect(fanOutWarning!.cubes).toContain('Employees')
       expect(fanOutWarning!.cubes).toContain('Productivity')
     })
+  })
+})
+
+describe('CUBE_WITHOUT_PRIMARY_KEY warning', () => {
+  it.each(['table', 'joined tables'])('counts each record once for a cube without a primary key on %s, and says when it may not', async base => {
+    const { executor: dbExecutor, close } = await createTestDatabaseExecutor()
+    try {
+      const { departments, employees } = await getTestSchema()
+      const manager = aliasedTable(employees, 'manager')
+      const { organisationId } = testSecurityContexts.org1
+      const units: Cube = defineCube('Units', {
+        sql: (ctx: QueryContext): BaseQueryDefinition => ({
+          from: departments,
+          where: eq(departments.organisationId, ctx.securityContext.organisationId as number),
+          ...(base === 'joined tables' && { joins: [{ table: manager, on: eq(manager.id, departments.id), type: 'left' as const }] })
+        }),
+        dimensions: { name: { name: 'name', type: 'string', sql: departments.name } },
+        measures: { budget: { name: 'budget', type: 'sum', sql: departments.budget } }
+      })
+      const staff: Cube = defineCube('Staff', {
+        sql: (ctx: QueryContext): BaseQueryDefinition => ({ from: employees, where: eq(employees.organisationId, ctx.securityContext.organisationId as number) }),
+        joins: { Units: { targetCube: () => units, relationship: 'belongsTo', sqlJoinType: 'left', on: [{ source: employees.departmentId, target: departments.id }] } },
+        dimensions: { id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true }, active: { name: 'active', type: 'boolean', sql: employees.active } },
+        measures: { count: { name: 'count', type: 'count', sql: employees.id } }
+      })
+      const query: SemanticQuery = { measures: ['Staff.count', 'Units.budget'], dimensions: ['Staff.active'] }
+      const run = (from: SemanticQuery) => new QueryExecutor(dbExecutor).execute(new Map([['Units', units], ['Staff', staff]]), from, testSecurityContexts.org1)
+      const result = await run(query)
+      const acrossCubes = { ...query, filters: [{ or: [
+        { member: 'Units.name', operator: 'equals', values: ['Engineering'] },
+        { member: 'Staff.active', operator: 'set', values: [] }
+      ] }] } satisfies SemanticQuery
+
+      expect(result.warnings).toBeUndefined()
+      expect((await run(acrossCubes)).data).toEqual(result.data)
+      const people: Array<{ active: unknown, departmentId: number | null }> = await dbExecutor.db
+        .select({ active: employees.active, departmentId: employees.departmentId }).from(employees).where(eq(employees.organisationId, organisationId))
+      const rows: Array<{ id: number, budget: number | null }> = await dbExecutor.db
+        .select({ id: departments.id, budget: departments.budget }).from(departments).where(eq(departments.organisationId, organisationId))
+      const budgets = new Map(rows.map(unit => [unit.id, Number(unit.budget)]))
+      const expected = [true, false].map(active => {
+        const inGroup = people.filter(person => Boolean(person.active) === active)
+        return [active, inGroup.length, [...new Set(inGroup.map(person => person.departmentId))].reduce<number>((sum, id) => sum + (budgets.get(id!) ?? 0), 0)]
+      })
+      expect(result.data
+        .map(row => [Boolean(row['Staff.active']), Number(row['Staff.count']), Number(row['Units.budget'])])
+        .sort(([a], [b]) => Number(b) - Number(a))).toEqual(expected)
+
+      // From the units, each staff record repeats its unit, and nothing tells the repeats apart
+      const manyStaff: Cube = { ...units, joins: { Staff: { targetCube: () => staff, relationship: 'hasMany', on: [{ source: departments.id, target: employees.departmentId }] } } }
+      const { warnings } = await new QueryExecutor(dbExecutor)
+        .execute(new Map([['Units', manyStaff], ['Staff', { ...staff, joins: {} }]]), { measures: ['Units.budget'], dimensions: ['Staff.active'] }, testSecurityContexts.org1)
+      if (base === 'table') expect(warnings).toBeUndefined()
+      else expect(warnings).toMatchObject([{ code: 'CUBE_WITHOUT_PRIMARY_KEY', severity: 'warning', cubes: ['Units'] }])
+    } finally {
+      close()
+    }
   })
 })
 

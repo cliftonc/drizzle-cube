@@ -45,6 +45,7 @@ describe('LogicalPlanBuilder (unit)', () => {
         reason: 'single_cube',
         explanation: 'Only one cube is used in this query'
       })),
+      describePlannedRoute: vi.fn((path: unknown) => path),
       analyzeJoinPathForTarget: vi.fn(),
       buildJoinPlanForPrimary: vi.fn(() => []),
       buildPreAggregationCTEs: vi.fn(() => []),
@@ -85,6 +86,7 @@ describe('LogicalPlanBuilder (unit)', () => {
         reason: 'most_dimensions',
         explanation: 'Employees selected for grain'
       })),
+      describePlannedRoute: vi.fn((path: unknown) => path),
       analyzeJoinPathForTarget: vi.fn(() => ({
         targetCube: 'Departments',
         pathFound: true,
@@ -135,6 +137,7 @@ describe('LogicalPlanBuilder (unit)', () => {
         reason: 'single_cube',
         explanation: 'Only one cube is used in this query'
       })),
+      describePlannedRoute: vi.fn((path: unknown) => path),
       analyzeJoinPathForTarget: vi.fn(),
       buildJoinPlanForPrimary: vi.fn(() => []),
       buildPreAggregationCTEs: vi.fn(() => []),
@@ -180,6 +183,7 @@ describe('LogicalPlanBuilder (unit)', () => {
         reason: 'most_dimensions',
         explanation: 'Departments selected'
       })),
+      describePlannedRoute: vi.fn((path: unknown) => path),
       analyzeJoinPathForTarget: vi.fn(() => ({
         targetCube: 'Productivity',
         pathFound: true,
@@ -254,6 +258,7 @@ describe('LogicalPlanBuilder (unit)', () => {
         reason: 'most_dimensions',
         explanation: 'Departments selected'
       })),
+      describePlannedRoute: vi.fn((path: unknown) => path),
       analyzeJoinPathForTarget: vi.fn(() => ({
         targetCube: 'Productivity',
         pathFound: true,

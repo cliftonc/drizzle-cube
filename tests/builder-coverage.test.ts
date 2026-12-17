@@ -649,9 +649,7 @@ describe('MeasureBuilder', () => {
         expect(result).toBeDefined()
       })
 
-      it('warns and skips missing partition dimension', () => {
-        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-
+      it('refuses a missing partition dimension', () => {
         const measure = {
           name: 'partitionedRank',
           type: 'rank',
@@ -663,12 +661,7 @@ describe('MeasureBuilder', () => {
         }
 
         const cube = createMockCube()
-        const result = measureBuilder.buildMeasureExpression(measure, context, cube)
-        expect(result).toBeDefined()
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('partition dimension')
-        )
-        warnSpy.mockRestore()
+        expect(() => measureBuilder.buildMeasureExpression(measure, context, cube)).toThrow('nonexistent')
       })
 
       it('resolves orderBy dimension references', () => {
@@ -719,9 +712,7 @@ describe('MeasureBuilder', () => {
         expect(result).toBeDefined()
       })
 
-      it('warns and skips missing orderBy field', () => {
-        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-
+      it('refuses a missing orderBy field', () => {
         const measure = {
           name: 'orderedRank',
           type: 'rank',
@@ -732,12 +723,7 @@ describe('MeasureBuilder', () => {
         }
 
         const cube = createMockCube()
-        const result = measureBuilder.buildMeasureExpression(measure, context, cube)
-        expect(result).toBeDefined()
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('order field')
-        )
-        warnSpy.mockRestore()
+        expect(() => measureBuilder.buildMeasureExpression(measure, context, cube)).toThrow('nonexistent')
       })
     })
 

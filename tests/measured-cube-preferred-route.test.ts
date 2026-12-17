@@ -150,13 +150,15 @@ describe('a measured cube that names its own route to a filtered cube', () => {
     expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 2 }])
   })
 
-  it('should keep the customer route when the route would move another filtered cube off its own join', async () => {
+  it('should test an invoice\'s own allocation and that allocation\'s order together', async () => {
     const { data } = await layerFor({ customerAllocations: true }).execute({
       measures: ['Invoices.count'],
       dimensions: ['Customers.name'],
       filters: [shipped, { member: 'Allocations.kind', operator: 'equals', values: ['other'] }]
     }, {})
-    expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 2 }])
+    // Only invoice 2 has an allocation of this kind, and that allocation is for the open order.
+    // The customer's shipped orders belong to another invoice.
+    expect(data).toEqual([])
   })
 
   it('should keep the customer route when the route would move a filtered cube joined beyond the target', async () => {
@@ -232,4 +234,51 @@ describe('a measured cube that names its own route to a filtered cube', () => {
     }, {})
     expect(data).toEqual([{ 'Parent.id': 1, 'Measured.calc': 1 }])
   })
+})
+
+it('keeps a direct customer collection when a second collection prefers its own customer link', async () => {
+  const db = new Database(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+      CREATE TABLE invoices (id INTEGER PRIMARY KEY, customer_id INTEGER);
+      CREATE TABLE allocations (id INTEGER PRIMARY KEY, customer_id INTEGER, invoice_id INTEGER);
+      INSERT INTO customers VALUES (1, 'North'), (2, 'South');
+      INSERT INTO invoices VALUES (10, 1), (11, 1);
+      INSERT INTO allocations VALUES (20, 1, 10), (21, 1, NULL), (22, 2, NULL);
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(db), engineType: 'sqlite' })
+    const customer: Cube = defineCube('Customers', {
+      sql: () => ({ from: customers }),
+      joins: { Allocations: { targetCube: () => allocation, relationship: 'hasMany', on: [{ source: customers.id, target: allocations.customerId }] } },
+      dimensions: { name: { name: 'name', type: 'string', sql: customers.name } },
+      measures: { count: { name: 'count', type: 'count', sql: customers.id } }
+    })
+    const invoice: Cube = defineCube('Invoices', {
+      sql: () => ({ from: invoices }),
+      joins: { Customers: { targetCube: () => customer, relationship: 'belongsTo', preferredFor: ['Customers'], on: [{ source: invoices.customerId, target: customers.id }] } },
+      dimensions: {},
+      measures: { count: { name: 'count', type: 'count', sql: invoices.id } }
+    })
+    const allocation: Cube = defineCube('Allocations', {
+      sql: () => ({ from: allocations }),
+      joins: {
+        Customers: { targetCube: () => customer, relationship: 'belongsTo', preferredFor: ['Customers'], on: [{ source: allocations.customerId, target: customers.id }] },
+        Invoices: { targetCube: () => invoice, relationship: 'belongsTo', preferredFor: ['Invoices'], on: [{ source: allocations.invoiceId, target: invoices.id }] }
+      },
+      dimensions: {},
+      measures: { count: { name: 'count', type: 'count', sql: allocations.id } }
+    })
+    for (const cube of [customer, invoice, allocation]) layer.registerCube(cube)
+    const measures = ['Invoices.count', 'Customers.count', 'Allocations.count']
+    for (const order of [measures, [...measures].reverse()]) {
+      const { data } = await layer.execute({ dimensions: ['Customers.name'], measures: order, order: { 'Customers.name': 'asc' } }, {})
+      expect(data).toEqual([
+        { 'Customers.name': 'North', 'Customers.count': 1, 'Invoices.count': 2, 'Allocations.count': 2 },
+        { 'Customers.name': 'South', 'Customers.count': 1, 'Invoices.count': 0, 'Allocations.count': 1 }
+      ])
+    }
+  } finally {
+    db.close()
+  }
 })

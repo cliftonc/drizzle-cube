@@ -404,7 +404,7 @@ export function applyGapFilling(
     // Must have granularity to fill gaps
     // dateRange can come from the timeDimension itself OR from a matching inDateRange filter
     const hasGranularity = !!td.granularity
-    const hasDateRange = td.dateRange || findDateRangeFilter(td.dimension, query.filters)
+    const hasDateRange = td.dateRange || dateRangeFromFilters(td.dimension, query.filters)
 
     return hasGranularity && !!hasDateRange && shouldFill(td)
   })
@@ -428,7 +428,7 @@ export function applyGapFilling(
   for (const timeDim of timeDimensionsToFill) {
     // Try dateRange from timeDimension first, then fall back to matching filter
     const dateRange = parseDateRange(timeDim.dateRange)
-      || resolveDateRangeFromFilter(timeDim.dimension, query.filters)
+      || dateRangeFromFilters(timeDim.dimension, query.filters)
 
     if (!dateRange) {
       continue
@@ -450,47 +450,39 @@ export function applyGapFilling(
 }
 
 /**
- * Find an inDateRange filter matching a time dimension in the query filters.
- * Searches through top-level filters and logical groups (and/or).
+ * The dates that the query's filters allow for a time dimension, or null when
+ * they set no range. Filters side by side or in an `and` narrow the range. An
+ * `or` allows everything from its first range to its last, and sets no range
+ * when one of its conditions is about something else.
  */
-function findDateRangeFilter(
-  dimensionKey: string,
-  filters: readonly GapFillFilter[] | undefined
-): GapFillFilter | null {
-  if (!filters) return null
-
-  for (const filter of filters) {
-    // Direct filter condition
-    if ('member' in filter && 'operator' in filter) {
-      if (filter.member === dimensionKey && filter.operator === 'inDateRange') {
-        return filter
-      }
-    }
-    // Logical groups
-    if ('and' in filter && filter.and) {
-      const found = findDateRangeFilter(dimensionKey, filter.and)
-      if (found) return found
-    }
-    if ('or' in filter && filter.or) {
-      const found = findDateRangeFilter(dimensionKey, filter.or)
-      if (found) return found
-    }
-  }
-
-  return null
-}
-
-/**
- * Resolve a date range from a matching inDateRange filter for the given dimension.
- * Handles both absolute date pairs and relative date strings (e.g., "this month").
- */
-function resolveDateRangeFromFilter(
+function dateRangeFromFilters(
   dimensionKey: string,
   filters: readonly GapFillFilter[] | undefined
 ): [Date, Date] | null {
-  const filter = findDateRangeFilter(dimensionKey, filters)
-  if (!filter) return null
+  const ranges = (filters ?? [])
+    .map(filter => dateRangeFromFilter(dimensionKey, filter))
+    .filter(range => range !== null)
+  return ranges.reduce<[Date, Date] | null>((all, [start, end]) => all
+    ? [all[0] > start ? all[0] : start, all[1] < end ? all[1] : end]
+    : [start, end], null)
+}
 
+function dateRangeFromFilter(dimensionKey: string, filter: GapFillFilter): [Date, Date] | null {
+  if (filter.and) return dateRangeFromFilters(dimensionKey, filter.and)
+  if (filter.or) {
+    const ranges = filter.or.map(branch => dateRangeFromFilter(dimensionKey, branch)).filter(range => range !== null)
+    return ranges.length > 0 && ranges.length === filter.or.length
+      ? [new Date(Math.min(...ranges.map(([start]) => start.getTime()))), new Date(Math.max(...ranges.map(([, end]) => end.getTime())))]
+      : null
+  }
+  return filter.member === dimensionKey && filter.operator === 'inDateRange' ? parseFilterDateRange(filter) : null
+}
+
+/**
+ * The dates of one inDateRange filter. Handles both absolute date pairs and
+ * relative date strings (e.g., "this month").
+ */
+function parseFilterDateRange(filter: GapFillFilter): [Date, Date] | null {
   // Check filter.dateRange first (e.g., { dateRange: "this year" })
   if (filter.dateRange) {
     const fromDateRange = parseDateRange(filter.dateRange)

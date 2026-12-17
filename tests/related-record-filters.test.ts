@@ -106,7 +106,7 @@ describe('Filters on cubes used only for filtering', () => {
     ])
   })
 
-  it('should preserve row-level counts when a filter reaches a team through multiple memberships', async () => {
+  it('should count each record once when a row-level filter reaches a team through multiple memberships', async () => {
     const cubes = await getTestCubes()
     const employees = cubes.get('Employees')
     if (!employees) throw new Error('Missing Employees fixture')
@@ -117,12 +117,14 @@ describe('Filters on cubes used only for filtering', () => {
     const [name] = await distinctValues('Employees.name', [employee])
     const count = await measureForIds('Productivity.recordCount', 'Productivity.employeeId', [8])
     expect(count).toBeGreaterThan(0)
-    const result = await executor.executeQuery({
-      dimensions: ['Employees.name'],
-      measures: ['Productivity.recordCount'],
-      filters: [employee, onRowLevelJoin(teams)]
-    })
-    expect(result.data).toEqual([{ 'Employees.name': name, 'Productivity.recordCount': count * 2 }])
+    for (const filter of [teams, onRowLevelJoin(teams)]) {
+      const result = await executor.executeQuery({
+        dimensions: ['Employees.name'],
+        measures: ['Productivity.recordCount'],
+        filters: [employee, filter]
+      })
+      expect(result.data).toEqual([{ 'Employees.name': name, 'Productivity.recordCount': count }])
+    }
   })
 
   it('should group separate dimensions whose names differ only by case', async () => {
@@ -718,8 +720,9 @@ describe('Filters on cubes used only for filtering', () => {
     const worked: Filter = { member: 'Entries.hours', operator: 'gt', values: [0] }
     const joined = await salesCount(cubes, [inTerritory, onRowLevelJoin(worked)])
 
-    expect(joined).toBeGreaterThan(1)
-    expect(joined).not.toBe(territory.headcount)
+    // The territory's one sale is its representative's. Its department has more.
+    expect(territory.headcount).toBeGreaterThan(1)
+    expect(joined).toBe(1)
     expect(await salesCount(cubes, [inTerritory, worked])).toBe(joined)
   })
 

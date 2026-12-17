@@ -5,11 +5,15 @@
  */
 
 import { MySQLAdapter } from './mysql-adapter.js'
+import { standardSortKey } from './window-function-builder.js'
 
 export class SingleStoreAdapter extends MySQLAdapter {
   getEngineType(): 'singlestore' {
     return 'singlestore'
   }
+
+  // Unlike MySQL, SingleStore has NULLS LAST in window functions
+  protected readonly windowSortKey = standardSortKey
 
   // SingleStore inherits most MySQL functionality
   // Override methods here only if SingleStore-specific behavior is needed

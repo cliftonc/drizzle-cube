@@ -1,0 +1,346 @@
+{
+  "A filter on a linked cube applies to every other total": {
+    "seed": 40000933,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": false, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 7, "org": 1, "v": 3, "g": null, "t": null}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsTo", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.formula", "Beta.count"], "dimensions": [], "filters": [{"member": "Alpha.v", "operator": "lt", "values": [8]}]}
+  },
+  "A formula over two cubes adds each cube's own total": {
+    "seed": 40002024,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.withOther"], "dimensions": []}
+  },
+  "A cube between a total and a filter counts each record once": {
+    "seed": 40036016,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 4, "org": 1, "v": 0, "g": 0, "t": 1705446638}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 4, "org": 1, "v": 1, "g": 0, "t": 1708554642, "alpha_id": 4, "gamma_id": 2}, {"id": 6, "org": 1, "v": 7, "g": 0, "t": 1705797893, "alpha_id": 4, "gamma_id": 5}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": [{"id": 2, "org": 1, "v": 0, "g": 0, "t": null}, {"id": 5, "org": 1, "v": null, "g": 1, "t": null}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsTo", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.count", "Beta.min"], "dimensions": [], "filters": [{"member": "Gamma.g", "operator": "set", "values": []}]}
+  },
+  "A cube linked to the first one counts once in each month of another cube": {
+    "seed": 40039368,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 4, "org": 1, "v": null, "g": null, "t": 1705382527, "beta_id": 3}, {"id": 5, "org": 1, "v": 1, "g": null, "t": null, "beta_id": 3}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 3, "org": 1, "v": 2, "g": 1, "t": 1711595313}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": [{"id": 1, "org": 1, "v": 8, "g": null, "t": 1705674806, "alpha_id": 5}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsTo", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.min", "Beta.count", "Gamma.sum"], "dimensions": [], "timeDimensions": [{"dimension": "Alpha.t", "granularity": "month"}]}
+  },
+  "A filter on another cube's total keeps single records": {
+    "seed": 40007033,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 4, "org": 1, "v": 5, "g": 1, "t": 1710783678}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 1, "org": 1, "v": 6, "g": 0, "t": 1704087646, "alpha_id": 4}, {"id": 2, "org": 1, "v": 6, "g": 0, "t": null, "alpha_id": 4}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "child", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.large"], "dimensions": [], "filters": [{"member": "Alpha.formula", "operator": "gt", "values": [6]}]}
+  },
+  "Many-to-many links do not repeat a total": {
+    "seed": 40000084,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": true, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 4, "org": 1, "v": 4, "g": 1, "t": 1708807387}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsToMany", "declaredOn": "child", "join": "inner", "keyIsDimension": false, "junction": [{"org": 1, "alpha_id": 1, "alpha_part": 0, "beta_id": 4}, {"org": 1, "alpha_id": 1, "alpha_part": null, "beta_id": 4}], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.formula"], "dimensions": ["Alpha.g"]}
+  },
+  "A cube that several records link to keeps its own total": {
+    "seed": 40000035,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 5, "org": 1, "v": 8, "g": 0, "t": 1706359385}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [{"org": 1, "alpha_id": 5, "beta_id": 4}, {"org": 1, "alpha_id": 5, "beta_id": 1}], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.large", "Beta.min"], "dimensions": []}
+  },
+  "A formula grouped by the key that links its records": {
+    "seed": 40007703,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 2, "org": 1, "v": 4, "g": 0, "t": 1709498852}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 1, "org": 1, "v": 8, "g": 0, "t": 1705440355, "alpha_id": 2}, {"id": 2, "org": 1, "v": 6, "g": 1, "t": 1705870381, "alpha_id": 2}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.formula"], "dimensions": ["Beta.alpha_id"]}
+  },
+  "A filter on a total grouped by the key that links its records": {
+    "seed": 40057000,
+    "cubes": [
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 4, "g": 1, "t": 1704309542, "alpha_id": 3}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": [{"id": 3, "org": 1, "v": 2, "g": 1, "t": 1705038318, "beta_id": 1}, {"id": 4, "org": 1, "v": 0, "g": 0, "t": 1708399304, "beta_id": 1}]}
+    ],
+    "links": [
+      {"parent": "Beta", "child": "Gamma", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.distinct"], "dimensions": ["Gamma.beta_id"], "filters": [{"member": "Beta.sum", "operator": "gt", "values": [6]}]}
+  },
+  "Different values are counted once beside a second linked cube": {
+    "seed": 33001401,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 1, "org": 1, "v": 1, "g": 1, "t": 1704633360, "detail": 0, "w": null}], "detail": "left"},
+      {"name": "Beta", "compositeKey": false, "declaresKey": false, "other": "Alpha", "rows": [{"id": 5, "org": 1, "v": 7, "g": 0, "t": 1708905664, "alpha_id": 1}]},
+      {"name": "Gamma", "compositeKey": true, "declaresKey": true, "other": "Beta", "rows": [{"id": 1, "part": 0, "org": 1, "v": 3, "g": 0, "t": 1706870388, "alpha_id": 1}, {"id": 1, "part": 1, "org": 1, "v": 0, "g": 1, "t": 1708296108, "alpha_id": 1}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.distinct"], "dimensions": ["Beta.id", "Alpha.id"], "filters": [{"member": "Gamma.v", "operator": "lt", "values": [4]}]}
+  },
+  "A cube between two totals gives all its records": {
+    "seed": 40013667,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 1, "org": 1, "v": 7, "g": 0, "t": 1710747405}], "misleadingNames": true},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 3, "org": 1, "v": 7, "g": 1, "t": 1704229995, "alpha_id": 1}, {"id": 6, "org": 1, "v": 2, "g": null, "t": 1709560451, "alpha_id": 1}], "misleadingNames": true},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 2, "org": 1, "v": 5, "g": 1, "t": 1705267581, "beta_id": 6}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "hasOne", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.ratio", "Gamma.max"], "dimensions": ["Beta.g", "Alpha.id"]}
+  },
+  "A filter for empty values passes records without a link": {
+    "seed": 40000628,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [], "detail": "inner"},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 6, "org": 1, "v": 1, "g": 0, "t": 1707463606, "alpha_id": 5}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.withOther"], "dimensions": [], "filters": [{"member": "Alpha.g", "operator": "notSet", "values": []}]}
+  },
+  "A date range leaves out records without a link": {
+    "seed": 40000515,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Gamma", "compositeKey": true, "declaresKey": true, "rows": [{"id": 3, "part": null, "org": 1, "v": 8, "g": 1, "t": 1709744130, "delta_id": 3}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Gamma", "kind": "belongsTo", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.formula", "Gamma.ratio"], "dimensions": [], "timeDimensions": [{"dimension": "Alpha.t", "granularity": "month", "dateRange": ["2024-02-01", "2024-03-31"]}]}
+  },
+  "Each join comes after the join it starts from": {
+    "seed": 40002731,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": false, "other": "Beta", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "hasMany", "declaredOn": "parent", "join": "inner", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "hasOne", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.avg", "Beta.distinct", "Gamma.sum"], "dimensions": [], "filters": [{"member": "Beta.count", "operator": "gt", "values": [5]}]}
+  },
+  "A cube that only a replaced route needs is left out": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"org": 1, "v": 1, "g": 1, "t": null, "id": 1, "beta_id": null}, {"org": 1, "v": 2, "g": 0, "t": null, "id": 2, "beta_id": 1}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"org": 1, "v": 1, "g": 1, "t": null, "id": 1, "gamma_id": 1}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"org": 1, "v": 1, "g": 1, "t": null, "id": 1}, {"org": 1, "v": 2, "g": 0, "t": null, "id": 2}]},
+      {"name": "Delta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"org": 1, "v": 1, "g": 1, "t": null, "id": 1, "alpha_id": 1}, {"org": 1, "v": 1, "g": 1, "t": null, "id": 2, "alpha_id": 2}]},
+      {"name": "Zeta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"org": 1, "v": 1, "g": 1, "t": null, "id": 1, "delta_id": 1}, {"org": 1, "v": 1, "g": 1, "t": null, "id": 2, "delta_id": 2}]},
+      {"name": "Epsilon", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"org": 1, "v": 5, "g": 1, "t": null, "id": 1, "zeta_id": 1}, {"org": 1, "v": 7, "g": 1, "t": null, "id": 2, "zeta_id": 2}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsTo", "declaredOn": "parent", "join": "inner", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Delta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Delta", "child": "Zeta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Zeta", "child": "Epsilon", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Epsilon", "child": "Gamma", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [{"org": 1, "epsilon_id": 1, "gamma_id": 2}, {"org": 1, "epsilon_id": 2, "gamma_id": 1}], "prefix": ""}
+    ],
+    "query": {"measures": ["Epsilon.sum"], "dimensions": ["Alpha.g", "Gamma.g"]}
+  },
+  "A filter for empty values is not checked inside another cube's totals": {
+    "seed": 40007279,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": true, "declaresKey": true, "other": "Alpha", "rows": [{"id": 2, "part": 0, "org": 1, "v": 1, "g": 0, "t": 1709577151, "beta_id": 3}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": false, "other": "Alpha", "rows": [{"id": 3, "org": 1, "v": 3, "g": null, "t": 1705977899, "gamma_id": 1}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": false, "other": "Alpha", "rows": [], "detail": "inner"}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsTo", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsTo", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.ratio", "Beta.count"], "dimensions": [], "filters": [{"member": "Gamma.g", "operator": "notSet", "values": []}]}
+  },
+  "A filter follows the join in the direction it is declared": {
+    "seed": 40000213,
+    "cubes": [
+      {"name": "Beta", "compositeKey": false, "declaresKey": false, "rows": []},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": []},
+      {"name": "Delta", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": [], "detail": "left"}
+    ],
+    "links": [
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsTo", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Delta", "kind": "hasMany", "declaredOn": "child", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.custom"], "dimensions": ["Delta.w"], "filters": [{"member": "Gamma.g", "operator": "notSet", "values": []}]}
+  },
+  "Two cubes linked through a third one's table, grouped by the third": {
+    "seed": 40000226,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Gamma", "compositeKey": true, "declaresKey": true, "other": "Alpha", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsTo", "declaredOn": "child", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "belongsTo", "declaredOn": "child", "join": "inner", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsToMany", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "through": "Alpha", "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.sum"], "dimensions": ["Gamma.g", "Alpha.beta_id"]}
+  },
+  "A cube beside the link that runs through its table": {
+    "seed": 40001081,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": true, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": false, "other": "Alpha", "rows": []},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsTo", "declaredOn": "child", "join": "inner", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "belongsToMany", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "through": "Beta", "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.distinct", "Beta.sum"], "dimensions": ["Gamma.g"]}
+  },
+  "A record gives the link that its own table holds, from either end": {
+    "seed": 40004037,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": true, "declaresKey": true, "other": "Alpha", "rows": [{"id": 3, "part": 1, "org": 1, "v": 9, "g": 0, "t": 1709820087, "beta_id": null, "delta_id": null}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [], "detail": "inner"},
+      {"name": "Delta", "compositeKey": false, "declaresKey": true, "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Delta", "kind": "belongsTo", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "prefix": "", "undeclared": true},
+      {"parent": "Beta", "child": "Delta", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "through": "Alpha", "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.distinct", "Delta.large"], "dimensions": []}
+  },
+  "A cube joins before the link that runs through its table": {
+    "seed": 40003509,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasOne", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": "", "undeclared": true},
+      {"parent": "Alpha", "child": "Gamma", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "through": "Beta", "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.avg"], "dimensions": ["Gamma.id"], "filters": [{"member": "Beta.v", "operator": "lt", "values": [6]}]}
+  },
+  "A total of the cube that links two others": {
+    "seed": 40034342,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 5, "org": 1, "v": 1, "g": 0, "t": null, "alpha_id": 2, "delta_id": 2}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": [{"id": 1, "org": 1, "v": 6, "g": 1, "t": 1706291235, "beta_id": 5}]},
+      {"name": "Delta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasOne", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Delta", "kind": "belongsTo", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "prefix": "", "undeclared": true},
+      {"parent": "Alpha", "child": "Delta", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "through": "Beta", "prefix": "", "strict": true}
+    ],
+    "query": {"measures": ["Beta.large", "Gamma.count", "Delta.max"], "dimensions": []}
+  },
+  "A date range on a cube behind the link of the measured cube": {
+    "seed": 40053951,
+    "cubes": [
+      {"name": "Beta", "compositeKey": true, "declaresKey": true, "rows": []},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": [{"id": 7, "org": 1, "v": 2, "g": null, "t": 1711194646, "beta_id": null, "beta_part": null, "delta_id": 3}]},
+      {"name": "Delta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 3, "org": 1, "v": 8, "g": 1, "t": 1708553487}]}
+    ],
+    "links": [
+      {"parent": "Beta", "child": "Gamma", "kind": "hasOne", "declaredOn": "child", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Gamma", "child": "Delta", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": "", "undeclared": true},
+      {"parent": "Beta", "child": "Delta", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "through": "Gamma", "prefix": ""}
+    ],
+    "query": {"measures": ["Gamma.sum"], "dimensions": [], "timeDimensions": [{"dimension": "Delta.t", "dateRange": ["2024-02-01", "2024-03-31"]}]}
+  },
+  "A filter on the record that links two cubes picks that link": {
+    "seed": 100334128,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 3, "org": 1, "v": 2, "g": 0, "t": null, "gamma_id": 2}]},
+      {"name": "Beta", "compositeKey": true, "declaresKey": true, "other": "Alpha", "rows": [{"id": 1, "part": 1, "org": 1, "v": 5, "g": 1, "t": 1709531334, "alpha_id": 3, "delta_id": 3, "gamma_id": 3}, {"id": 1, "part": null, "org": 1, "v": 9, "g": 0, "t": null, "alpha_id": 3, "delta_id": 1, "gamma_id": 1}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": [{"id": 2, "org": 1, "v": 5, "g": null, "t": 1705139468}]},
+      {"name": "Delta", "compositeKey": false, "declaresKey": false, "other": "Alpha", "rows": [{"id": 3, "org": 1, "v": 7, "g": 1, "t": 1711406178, "detail": 1, "w": 2}], "detail": "left"}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "belongsTo", "declaredOn": "child", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Delta", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": "", "undeclared": true},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Delta", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "through": "Beta", "prefix": "", "strict": true}
+    ],
+    "query": {"measures": ["Alpha.ratio"], "dimensions": ["Delta.g"], "filters": [{"member": "Beta.g", "operator": "equals", "values": [1]}]}
+  },
+  "A cube that links two others stays outside another cube's totals": {
+    "seed": 100412395,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": []},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": false, "other": "Beta", "rows": []},
+      {"name": "Delta", "compositeKey": false, "declaresKey": true, "other": "Beta", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "belongsTo", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Delta", "kind": "hasMany", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "belongsToMany", "declaredOn": "parent", "join": "left", "keyIsDimension": false, "junction": [], "through": "Alpha", "prefix": "", "strict": true}
+    ],
+    "query": {"measures": ["Delta.min"], "dimensions": ["Beta.id"], "filters": [{"member": "Gamma.v", "operator": "gt", "values": [4]}]}
+  },
+  "A formula over two cubes linked to the same one, in two ways": {
+    "seed": 100488235,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [], "misleadingNames": true},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [], "misleadingNames": true},
+      {"name": "Gamma", "compositeKey": true, "declaresKey": true, "other": "Beta", "rows": []}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasOne", "declaredOn": "child", "join": "inner", "keyIsDimension": false, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "hasMany", "declaredOn": "parent", "join": "inner", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Alpha", "child": "Gamma", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": "other_"}
+    ],
+    "query": {"measures": ["Gamma.withOther"], "dimensions": ["Alpha.id"]}
+  }
+}

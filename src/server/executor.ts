@@ -5,6 +5,7 @@
  */
 
 import { sql } from 'drizzle-orm'
+import { withDatabendParameters } from './executors/databend-executor.js'
 import type {
   SecurityContext,
   SemanticQuery,
@@ -573,11 +574,12 @@ export class QueryExecutor {
     // Generate annotations for UI
     const annotation = buildAnnotations(physicalPlan, query)
 
+    const warnings = [...optimisedPlan.warnings, ...this.drizzlePlanBuilder.findWarnings(physicalPlan, planQuery, context)]
     const result: QueryResult = {
       data: filledData,
       annotation,
       // Include warnings from query planning (e.g., fan-out without dimensions)
-      warnings: optimisedPlan.warnings?.length ? optimisedPlan.warnings : undefined,
+      warnings: warnings.length > 0 ? warnings : undefined,
       total: query.total ? await this.executeTotalCount(physicalPlan, planQuery, context) : undefined
     }
 
@@ -633,7 +635,9 @@ export class QueryExecutor {
     query?: SemanticQuery
   ): QueryContext {
     return {
-      db: this.dbExecutor.db,
+      db: this.databaseAdapter.getEngineType() === 'databend'
+        ? withDatabendParameters(this.dbExecutor.db)
+        : this.dbExecutor.db,
       schema: this.dbExecutor.schema,
       securityContext,
       filterCache,

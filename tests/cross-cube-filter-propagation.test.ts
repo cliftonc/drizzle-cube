@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { createTestDatabaseExecutor } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { QueryExecutor } from '../src/server/executor'
@@ -19,6 +19,7 @@ import { TestExecutor, TestQueryBuilder } from './helpers/test-utilities'
 import type { Cube, SecurityContext } from '../src/server/types'
 
 describe('Cross-Cube Filter Propagation', () => {
+  let queryExecutor: QueryExecutor
   let testExecutor: TestExecutor
   let cubes: Map<string, Cube>
   let close: () => void
@@ -29,10 +30,10 @@ describe('Cross-Cube Filter Propagation', () => {
     const { executor: dbExecutor, close: cleanup } = await createTestDatabaseExecutor()
 
     // Setup test executor with all cube definitions
-    const executor = new QueryExecutor(dbExecutor)
+    queryExecutor = new QueryExecutor(dbExecutor)
     close = cleanup
     cubes = await getTestCubes(['Employees', 'Departments', 'Productivity'])
-    testExecutor = new TestExecutor(executor, cubes, testSecurityContext)
+    testExecutor = new TestExecutor(queryExecutor, cubes, testSecurityContext)
   })
 
   afterAll(() => {
@@ -217,6 +218,41 @@ describe('Cross-Cube Filter Propagation', () => {
 
       expect(result.data).toBeDefined()
     })
+  })
+
+  it('limits another cube\'s total to the date range of a linking cube', async () => {
+    const hired = ['2021-01-01', '2021-12-31']
+    const total = (row: Record<string, unknown>) => Number(row['Productivity.totalLinesOfCode'] ?? 0)
+
+    const { data: people } = await testExecutor.executeQuery({
+      dimensions: ['Employees.id', 'Departments.name'],
+      timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }]
+    })
+    const { data: totals } = await testExecutor.executeQuery({ measures: ['Productivity.totalLinesOfCode'], dimensions: ['Productivity.employeeId'] })
+    const totalByPerson = new Map(totals.map(row => [Number(row['Productivity.employeeId']), total(row)]))
+    const expected: Record<string, number> = {}
+    for (const person of people) {
+      const lines = totalByPerson.get(Number(person['Employees.id'])) ?? 0
+      if (lines > 0 && new Date(person['Employees.createdAt'] as string).getUTCFullYear() === 2021) {
+        const department = String(person['Departments.name'])
+        expected[department] = (expected[department] ?? 0) + lines
+      }
+    }
+
+    const { departments, employees } = await getTestSchema()
+    const departmentsFirst = new Map(cubes).set('Departments', {
+      ...cubes.get('Departments')!,
+      joins: { Employees: { targetCube: 'Employees', relationship: 'hasMany', on: [{ source: departments.id, target: employees.departmentId }] } }
+    })
+    const { data } = await queryExecutor.execute(departmentsFirst, {
+      measures: ['Departments.count', 'Employees.count', 'Productivity.totalLinesOfCode'],
+      dimensions: ['Departments.name'],
+      timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'year', dateRange: hired }]
+    }, testSecurityContext)
+    const actual = Object.fromEntries(data.filter(row => total(row) > 0).map(row => [String(row['Departments.name']), total(row)]))
+
+    expect(Object.keys(expected).length).toBeGreaterThan(0)
+    expect(actual).toEqual(expected)
   })
 
   describe('No Propagation Needed', () => {

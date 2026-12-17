@@ -7,8 +7,8 @@
  */
 
 import type { Cube, CubeJoin } from '../types/index.js'
-import { resolveCubeReference, isolateSqlExpression } from '../cube-utils.js'
-import { eq, and, sql, type SQL } from 'drizzle-orm'
+import { compareJoinKey, resolveCubeReference, isolateSqlExpression } from '../cube-utils.js'
+import { and, sql, type SQL } from 'drizzle-orm'
 
 /**
  * Internal representation of a join path step
@@ -178,13 +178,15 @@ export class JoinPathResolver {
   /**
    * Enumerate the neighbouring cubes reachable from `currentCube` in one hop,
    * yielding the resulting join step. Forward edges (outgoing joins) come first,
-   * then reverse edges (incoming joins) unless `forwardOnly` is set.
+   * then reverse edges (incoming joins) unless `forwardOnly` is set. When a cube
+   * declares several joins to another cube, the one that is `preferredFor` that
+   * cube comes before the others, so every path between the two takes it.
    */
   private neighbourSteps(
     currentCube: string,
     forwardOnly: boolean
-  ): Array<{ nextCube: string; step: InternalJoinPathStep }> {
-    const result: Array<{ nextCube: string; step: InternalJoinPathStep }> = []
+  ): Neighbour[] {
+    const result: Neighbour[] = []
 
     // --- Forward edges: outgoing joins from currentCube ---
     const cubeDefinition = this.cubes.get(currentCube)
@@ -211,7 +213,7 @@ export class JoinPathResolver {
       })
     }
 
-    return result
+    return preferredFirst(result)
   }
 
   /**
@@ -229,14 +231,19 @@ export class JoinPathResolver {
    *    filtered by their own route
    * 2. Paths using joins with `preferredFor` that includes the target cube (score +10)
    * 3. Paths going through cubes with measures in the query (score +1 per cube)
-   * 4. Paths reusing already-processed cubes
-   * 5. Shorter paths
+   * 4. For a filter, paths that end with a measured record's own link: entries of a department are the
+   *    entries booked on it, not those of its employees
+   * 5. Paths that do not go through a shared parent, which pairs all its records with each other:
+   *    events and people of one company
+   * 6. Direct joins, when one of them gives each record one other record
+   * 7. Paths reusing already-processed cubes
+   * 8. Shorter paths
    *
    * @param fromCube Source cube name
    * @param toCube Target cube name
    * @param preferredCubes Set of cube names to prefer in the path (usually cubes with measures)
    * @param alreadyProcessed Set of cubes already in the join plan (can be used as intermediates)
-   * @param measuredCubes Set of cubes whose measures the query selects
+   * @param measuredCubes Set of cubes whose measures the query selects, when only a filter reads the target
    * @param existenceCubes Set of filter-only cubes the plan tests with existence checks
    * @returns Array of join steps or null if no path exists
    */
@@ -294,7 +301,7 @@ export class JoinPathResolver {
       }
     }
 
-    // Score paths with multiple criteria
+    const hasDirectJoin = allPaths.some(path => path.length === 1)
     const scored: PreferredPathCandidateScore[] = allPaths.map(path => {
       let preferredJoinBonus = 0
 
@@ -313,9 +320,10 @@ export class JoinPathResolver {
       const usesPreferredJoin = path.some((step, index) => {
         if (index !== 0) return false
         if (step.reversed) {
-          // Reversed: joinDef.preferredFor was set on the toCube's join definition
-          // and lists cubes it prefers to be the route for. fromCube is the search origin.
-          return step.joinDef.preferredFor?.includes(fromCube) ?? false
+          // Keep the preferred reverse route when there is no direct join.
+          // Otherwise a child's preference for its parent could displace
+          // the parent's own join to a different collection.
+          return (!hasDirectJoin || path.length === 1) && (step.joinDef.preferredFor?.includes(fromCube) ?? false)
         }
         return step.joinDef.preferredFor?.includes(toCube) ?? false
       })
@@ -362,11 +370,20 @@ export class JoinPathResolver {
       }
     })
 
-    // Sort: prefer higher score, then prefer paths using already-processed cubes, then shorter
+    // In a tie, each record keeps to its own links. See the priorities above.
+    const best = Math.max(...scored.map(({ score }) => score))
+    const directFirst = scored.some(({ path, score }) => score === best && path.length === 1 && leadsToOne(path[0]))
+    const ranks = new Map(scored.map(({ path, usesProcessed }) => [path, [
+      measuredCubes.has(path.at(-1)!.fromCube) && (leadsToOne(path.at(-1)!) || !path.at(-1)!.reversed),
+      !path.some((step, i) => leadsToOne(step) && path.slice(i + 1).some(later => !leadsToOne(later))),
+      directFirst && path.length === 1,
+      usesProcessed
+    ].map(Number)]))
     scored.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score
-      if (a.usesProcessed !== b.usesProcessed) return a.usesProcessed ? -1 : 1
-      return a.path.length - b.path.length
+      const [own, other] = [ranks.get(a.path)!, ranks.get(b.path)!]
+      const differs = own.findIndex((rank, i) => rank !== other[i])
+      return differs === -1 ? a.path.length - b.path.length : other[differs] - own[differs]
     })
 
     return {
@@ -515,9 +532,7 @@ export class JoinPathResolver {
         ? sql`${sql.identifier(targetAlias)}.${sql.identifier(joinOn.target.name)}`
         : isolateSqlExpression(joinOn.target)
 
-      // Use custom comparator or default to eq
-      const comparator = joinOn.as || eq
-      conditions.push(comparator(sourceCol as any, targetCol as any))
+      conditions.push(compareJoinKey(joinOn.as, sourceCol, targetCol))
     }
 
     return and(...conditions)!
@@ -566,4 +581,25 @@ export class JoinPathResolver {
   private setInCache(key: string, path: InternalJoinPathStep[] | null): void {
     this.connectivityCache.set(key, { path })
   }
+}
+
+type Neighbour = { nextCube: string; step: InternalJoinPathStep }
+
+/** Puts the preferred one of several joins between the same two cubes first, and keeps the order otherwise. */
+function preferredFirst(neighbours: Neighbour[]): Neighbour[] {
+  const isPreferred = ({ step }: Neighbour) =>
+    step.joinDef.preferredFor?.includes(step.reversed ? step.fromCube : step.toCube) ?? false
+  const placed = new Set<string>()
+  return neighbours.flatMap(({ nextCube, step }) => {
+    const key = `${nextCube}:${step.reversed ?? false}`
+    if (placed.has(key)) return []
+    placed.add(key)
+    const parallel = neighbours.filter(other => other.nextCube === nextCube && other.step.reversed === step.reversed)
+    return [...parallel.filter(isPreferred), ...parallel.filter(other => !isPreferred(other))]
+  })
+}
+
+/** True when each record has at most one record at the end of the step. */
+function leadsToOne({ joinDef: { relationship }, reversed }: InternalJoinPathStep): boolean {
+  return relationship === 'hasOne' || relationship === (reversed ? 'hasMany' : 'belongsTo')
 }

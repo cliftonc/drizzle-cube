@@ -78,14 +78,19 @@ src/server/
 ├── physical-plan/           Logical → Drizzle SQL
 │   ├── drizzle-plan-builder.ts  DrizzlePlanBuilder — physical plan from logical plan
 │   ├── drizzle-sql-builder.ts   DrizzleSqlBuilder — SQL clause construction
-│   ├── semi-join.ts             IN / EXISTS semi-join subqueries (CTE filter propagation, cross-cube OR groups)
+│   ├── semi-join.ts             IN / EXISTS semi-join subqueries (CTE filter propagation, existence checks)
+│   ├── join-relation.ts         How a cube's FROM table and its intra-cube joins are written as a join target
+│   ├── joined-tables.ts         What to do when a query would join one table twice: share the row, use an alias, or refuse
+│   ├── own-table-cubes.ts       Drops a cube's intra-cube joins from a query that doesn't read them, so they can't repeat its rows
+│   ├── visible-rows.ts          A cube's own table limited to the rows its intra-cube joins and filter keep (cubes absorbed by a CTE)
 │   └── processors/          Modular physical-plan processors
 │       ├── cte-processor.ts      buildCTEState
 │       ├── joins-processor.ts    applyJoins
 │       ├── predicates-processor.ts  applyPredicatesAndFinalize
 │       ├── selection-processor.ts   buildModifiedSelections
 │       ├── window-processor.ts      applyPostAggregationWindows
-│       ├── keys-dedup-processor.ts  KeysDeduplication CTE construction (multi-fact key dedup)
+│       ├── regrouped-totals-processor.ts  Each measured cube's totals over its distinct records, when joins repeat them
+│       ├── merged-totals.ts         Last step over totals from several CTEs: merge by group, then formulas, measure filters, windows, order
 │       ├── multi-fact-processor.ts  MultiFactMerge group-CTE materialization
 │       └── shared.ts               PhysicalBuildDependencies, getCubesFromPlan
 │

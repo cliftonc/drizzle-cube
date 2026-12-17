@@ -2,6 +2,7 @@
  * MySQL-specific setup utilities with proper migration handling
  */
 
+import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/mysql2'
 import { migrate } from 'drizzle-orm/mysql2/migrator'
 import mysql from 'mysql2/promise'
@@ -68,6 +69,11 @@ export async function setupMySQLTestData(db: ReturnType<typeof drizzle>) {
   await db.delete(teams)
   await db.delete(departments)
   await db.delete(analyticsPages)
+  await db.delete(products)
+  // Tests expect ids from 1, also in a second run
+  for (const table of [productivity, timeEntries, sales, inventory, employeeTeams, employees, teams, departments, analyticsPages, products]) {
+    await db.execute(sql`alter table ${table} auto_increment = 1`)
+  }
   
   // Insert departments first (dependencies)
   await db.insert(departments).values(enhancedDepartments as any)
@@ -172,9 +178,6 @@ export async function setupMySQLTestData(db: ReturnType<typeof drizzle>) {
 
   // Insert star schema test data
   console.log('Inserting star schema test data...')
-
-  // Clear products last (due to foreign key dependencies from sales/inventory)
-  await db.delete(products)
 
   // Insert products (dimension) first
   await db.insert(products).values(enhancedProducts as any)

@@ -17,6 +17,7 @@ import {
   applyGapFilling
 } from '../src/shared/gap-filler'
 import { applyServerGapFilling } from '../src/server/gap-filler'
+import type { GapFillFilter } from '../src/shared/gap-filler'
 
 /** Fill every eligible time dimension — isolates the bucket mechanics from the policy. */
 const fillAll = () => true
@@ -456,6 +457,36 @@ describe('Gap Filling', () => {
       }, ['Sales.revenue'], fillAll)
 
       expect(result).toHaveLength(3)
+    })
+
+    describe('with several conditions on the date', () => {
+      const day = (date: number) => `2024-01-${String(date).padStart(2, '0')}T00:00:00.000Z`
+      const between = (start: number, end: number) => ({
+        member: 'Sales.date', operator: 'inDateRange', values: [day(start).slice(0, 10), day(end).slice(0, 10)]
+      })
+      const filledDays = (days: number[], filters: GapFillFilter[]) => applyGapFilling(
+        days.map(date => ({ 'Sales.date': day(date), 'Sales.revenue': 100 })),
+        { measures: ['Sales.revenue'], timeDimensions: [{ dimension: 'Sales.date', granularity: 'day' }], filters },
+        ['Sales.revenue'],
+        fillAll
+      ).map(row => new Date(row['Sales.date'] as string).getUTCDate())
+
+      it.each([
+        ['in one order', [between(1, 3), between(2, 5)]],
+        ['in the other order', [between(2, 5), between(1, 3)]],
+        ['in a group', [{ and: [between(1, 3), between(2, 5)] }]]
+      ])('fills only the days that every range allows, %s', (_name, filters) => {
+        expect(filledDays([2], filters)).toEqual([2, 3])
+      })
+
+      it('keeps the records of every range in an "or"', () => {
+        expect(filledDays([1, 5], [{ or: [between(1, 2), between(4, 5)] }])).toEqual([1, 2, 3, 4, 5])
+      })
+
+      it('keeps records outside a range that an "or" makes optional', () => {
+        const large = { member: 'Sales.size', operator: 'equals', values: ['large'] }
+        expect(filledDays([1, 9], [{ or: [between(1, 2), large] }])).toEqual([1, 9])
+      })
     })
 
     it('should prefer timeDimension dateRange over filter dateRange', () => {

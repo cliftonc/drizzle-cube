@@ -90,6 +90,14 @@ describe('CTEBuilder CTE-to-CTE join rewriting', () => {
       queryPlan
     )
 
+    // SQLite would accept the missing ON clause and repeat a global subtotal.
+    const unlinked = {
+      ...queryPlan,
+      preAggregationCTEs: queryPlan.preAggregationCTEs?.map(cte => ({ ...cte, joinKeys: [] }))
+    }
+    expect(() => builder.buildCTEJoinCondition(queryPlan.joinCubes[0], 'employees_agg', unlinked))
+      .toThrow("Missing join key while building CTE join condition for 'Employees'")
+
     const sqlText = renderSql(joinCondition)
     expect(sqlText).toContain('"departments_agg"."id" = "employees_agg"."department_id"')
     expect(sqlText).not.toContain('"departments"."id" = "employees_agg"."department_id"')

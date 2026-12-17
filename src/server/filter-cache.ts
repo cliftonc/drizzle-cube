@@ -10,6 +10,7 @@
 
 import type { SQL } from 'drizzle-orm'
 import type { Filter, FilterCondition, FilterCache } from './types/index.js'
+import { valuesForCacheKey } from './filter-values.js'
 
 /**
  * Generates a deterministic cache key for a filter
@@ -26,10 +27,10 @@ export function getFilterKey(filter: Filter): string {
     return `or:[${subKeys.join(',')}]`
   }
 
-  // Simple filter: member + operator + sorted values
+  // Simple filter: member + operator + values
   const fc = filter as FilterCondition
   const valuesKey = JSON.stringify(
-    Array.isArray(fc.values) ? [...fc.values].sort() : fc.values
+    Array.isArray(fc.values) ? valuesForCacheKey(fc.operator, fc.values) : fc.values
   )
   const dateRangeKey = fc.dateRange
     ? `:dr:${JSON.stringify(fc.dateRange)}`

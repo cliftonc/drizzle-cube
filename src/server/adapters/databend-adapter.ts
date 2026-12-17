@@ -11,7 +11,7 @@
 
 import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import type { TimeGranularity } from '../types/index.js'
-import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
+import { BaseDatabaseAdapter, type DatabaseCapabilities, castOperand } from './base-adapter.js'
 
 export class DatabendAdapter extends BaseDatabaseAdapter {
   getEngineType(): 'databend' {
@@ -68,7 +68,7 @@ export class DatabendAdapter extends BaseDatabaseAdapter {
    * Build Databend date difference in periods using DATE_DIFF
    */
   buildDateDiffPeriods(startDate: SQL, endDate: SQL, unit: 'day' | 'week' | 'month'): SQL {
-    return sql`DATE_DIFF('${sql.raw(unit)}', ${startDate}::TIMESTAMP, ${endDate}::TIMESTAMP)`
+    return sql`DATE_DIFF('${sql.raw(unit)}', ${castOperand(startDate)}::TIMESTAMP, ${castOperand(endDate)}::TIMESTAMP)`
   }
 
   /**
@@ -86,21 +86,21 @@ export class DatabendAdapter extends BaseDatabaseAdapter {
   buildTimeDimension(granularity: TimeGranularity, fieldExpr: AnyColumn | SQL): SQL {
     switch (granularity) {
       case 'year':
-        return sql`DATE_TRUNC(YEAR, ${fieldExpr}::TIMESTAMP)`
+        return sql`DATE_TRUNC(YEAR, ${castOperand(fieldExpr)}::TIMESTAMP)`
       case 'quarter':
-        return sql`DATE_TRUNC(QUARTER, ${fieldExpr}::TIMESTAMP)`
+        return sql`DATE_TRUNC(QUARTER, ${castOperand(fieldExpr)}::TIMESTAMP)`
       case 'month':
-        return sql`DATE_TRUNC(MONTH, ${fieldExpr}::TIMESTAMP)`
+        return sql`DATE_TRUNC(MONTH, ${castOperand(fieldExpr)}::TIMESTAMP)`
       case 'week':
-        return sql`DATE_TRUNC(WEEK, ${fieldExpr}::TIMESTAMP)`
+        return sql`DATE_TRUNC(WEEK, ${castOperand(fieldExpr)}::TIMESTAMP)`
       case 'day':
-        return sql`DATE_TRUNC(DAY, ${fieldExpr}::TIMESTAMP)::TIMESTAMP`
+        return sql`DATE_TRUNC(DAY, ${castOperand(fieldExpr)}::TIMESTAMP)::TIMESTAMP`
       case 'hour':
-        return sql`DATE_TRUNC(HOUR, ${fieldExpr}::TIMESTAMP)`
+        return sql`DATE_TRUNC(HOUR, ${castOperand(fieldExpr)}::TIMESTAMP)`
       case 'minute':
-        return sql`DATE_TRUNC(MINUTE, ${fieldExpr}::TIMESTAMP)`
+        return sql`DATE_TRUNC(MINUTE, ${castOperand(fieldExpr)}::TIMESTAMP)`
       case 'second':
-        return sql`DATE_TRUNC(SECOND, ${fieldExpr}::TIMESTAMP)`
+        return sql`DATE_TRUNC(SECOND, ${castOperand(fieldExpr)}::TIMESTAMP)`
       default:
         return fieldExpr as SQL
     }
@@ -131,11 +131,11 @@ export class DatabendAdapter extends BaseDatabaseAdapter {
   castToType(fieldExpr: AnyColumn | SQL, targetType: 'timestamp' | 'decimal' | 'integer'): SQL {
     switch (targetType) {
       case 'timestamp':
-        return sql`${fieldExpr}::TIMESTAMP`
+        return sql`${castOperand(fieldExpr)}::TIMESTAMP`
       case 'decimal':
-        return sql`${fieldExpr}::DECIMAL`
+        return sql`${castOperand(fieldExpr)}::DECIMAL`
       case 'integer':
-        return sql`${fieldExpr}::INTEGER`
+        return sql`${castOperand(fieldExpr)}::INTEGER`
       default:
         throw new Error(`Unsupported cast type: ${targetType}`)
     }
