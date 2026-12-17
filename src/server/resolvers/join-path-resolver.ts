@@ -234,8 +234,9 @@ export class JoinPathResolver {
    * 5. Paths that do not go through a shared parent, which pairs all its records with each other:
    *    events and people of one company
    * 6. Direct joins, when one of them gives each record one other record
-   * 7. Paths reusing already-processed cubes
-   * 8. Shorter paths
+   * 7. Of the shortest paths, one that starts with another cube's preferred join to the source cube
+   * 8. Paths reusing already-processed cubes
+   * 9. Shorter paths
    *
    * @param fromCube Source cube name
    * @param toCube Target cube name
@@ -299,7 +300,6 @@ export class JoinPathResolver {
       }
     }
 
-    const hasDirectJoin = allPaths.some(path => path.length === 1)
     const scored: PreferredPathCandidateScore[] = allPaths.map(path => {
       let preferredJoinBonus = 0
 
@@ -312,16 +312,15 @@ export class JoinPathResolver {
       // - When routing FROM Departments TO Teams: preferredFor should NOT apply
       //   even if the path goes through Employees
       //
-      // For reversed steps: the joinDef's preferredFor lists the original targets.
-      // When reversed, fromCube is the search origin so we check if preferredFor
-      // includes the fromCube of the path (which equals the overall search origin).
+      // A reversed step is declared on the cube it leads to, and prefers that cube's
+      // link to the search origin. It is a preferred route only to that cube.
+      // Projects' preferred link to Customers says nothing about how a customer
+      // reaches the staff of its own company. It only decides between routes that
+      // are equally short (see the ranks below).
       const usesPreferredJoin = path.some((step, index) => {
         if (index !== 0) return false
         if (step.reversed) {
-          // Keep the preferred reverse route when there is no direct join.
-          // Otherwise a child's preference for its parent could displace
-          // the parent's own join to a different collection.
-          return (!hasDirectJoin || path.length === 1) && (step.joinDef.preferredFor?.includes(fromCube) ?? false)
+          return path.length === 1 && (step.joinDef.preferredFor?.includes(fromCube) ?? false)
         }
         return step.joinDef.preferredFor?.includes(toCube) ?? false
       })
@@ -370,6 +369,7 @@ export class JoinPathResolver {
 
     // In a tie, each record keeps to its own links. See the priorities above.
     const best = Math.max(...scored.map(({ score }) => score))
+    const shortest = Math.min(...scored.map(({ path }) => path.length))
     const directFirst = scored.some(({ path, score }) => score === best && path.length === 1 && leadsToOne(path[0]))
     const ranks = new Map(scored.map(({ path, usesProcessed }) => [path, [
       measuredCubes.has(path.at(-1)!.fromCube) && (leadsToOne(path.at(-1)!) || !path.at(-1)!.reversed),
@@ -378,6 +378,7 @@ export class JoinPathResolver {
       // first. Going through the department would include every employee.
       -path.filter((step, i) => !leadsToOne(step) && path.slice(0, i).some(leadsToOne)).length,
       directFirst && path.length === 1,
+      path.length === shortest && path[0].reversed === true && (path[0].joinDef.preferredFor?.includes(fromCube) ?? false),
       usesProcessed
     ].map(Number)]))
     scored.sort((a, b) => {

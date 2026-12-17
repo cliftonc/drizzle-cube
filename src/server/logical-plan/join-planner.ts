@@ -129,7 +129,11 @@ export class JoinPlanner {
       }
     }
 
-    return joinCubes
+    // A later part of a path can start from a cube that was joined already. The
+    // cubes before it are then on no route, and an inner join to one of them
+    // would still remove records from the query.
+    const needed = new Set(cubeNames.flatMap(name => routeTo(joinCubes, name)))
+    return joinCubes.filter(join => needed.has(join))
   }
 
   /**

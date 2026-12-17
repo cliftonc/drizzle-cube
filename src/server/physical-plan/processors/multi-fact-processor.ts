@@ -1,4 +1,4 @@
-import type { Filter, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
+import type { Cube, Filter, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
 import { groupKeys, measuresInFilters, neededTotals, selectMergedTotals } from './merged-totals.js'
 import { getCubesFromPlan, type PhysicalBuildDependencies } from './shared.js'
 
@@ -20,6 +20,9 @@ export type GroupQueryBuilder = (
  * A group is there when any fact has records in it. The shared cube can have totals
  * too, for a filter. A filter on a measure applies to
  * the merged totals, so a fact without the group cannot bring it back.
+ *
+ * A dimension with `correlatesOn` groups by its record's key too. Records can share
+ * the visible value, so each fact returns that key and the merge matches on both.
  */
 export function buildMultiFactMergeQuery(
   queryPlan: PhysicalQueryPlan,
@@ -34,7 +37,20 @@ export function buildMultiFactMergeQuery(
   }
 
   const cubes = new Map(multiFact.groups.flatMap(group => [...getCubesFromPlan(group.queryPlan)]))
-  const keyColumns = new Map(groupKeys(query).map(key => [key, key]))
+  const recordKeys = new Map((query.dimensions ?? []).flatMap((member, i) => {
+    const [cubeName, field] = member.split('.')
+    const column = cubes.get(cubeName)?.dimensions[field]?.correlatesOn
+    return column ? [[`${cubeName}.__record_${i}`, column] as const] : []
+  }))
+  const keyColumns = new Map([...groupKeys(query), ...recordKeys.keys()].map(key => [key, key]))
+  const keyed = new Map([...cubes].map(([name, cube]): [string, Cube] => {
+    const own = [...recordKeys].filter(([member]) => member.startsWith(`${name}.`)).map(([member, column]) => {
+      const field = member.slice(name.length + 1)
+      return [field, { name: field, type: 'string' as const, sql: column }]
+    })
+    return [name, own.length ? { ...cube, dimensions: { ...cube.dimensions, ...Object.fromEntries(own) } } : cube]
+  }))
+  const withKeys = <T extends { cube: Cube }>(entry: T): T => ({ ...entry, cube: keyed.get(entry.cube.name) ?? entry.cube })
   const needed = neededTotals(query, cubes)
   const factOf = (group: typeof multiFact.groups[number]) => new Set(group.measures.map(member => member.split('.')[0]))
   const facts = new Set(multiFact.groups.flatMap(group => [...factOf(group)]))
@@ -45,6 +61,7 @@ export function buildMultiFactMergeQuery(
     const groupQuery = {
       ...group.query,
       measures: totals,
+      dimensions: [...(group.query.dimensions ?? []), ...recordKeys.keys()],
       filters: withoutMeasuresOf(facts, group.query.filters, member => measuresInFilters([{ member, operator: 'set', values: [] }], cubes).length > 0),
       order: undefined,
       limit: undefined,
@@ -53,8 +70,10 @@ export function buildMultiFactMergeQuery(
     // The formulas were planned too, but they run over the merged totals and can read other facts
     const groupPlan = {
       ...group.queryPlan,
+      primaryCube: keyed.get(group.queryPlan.primaryCube.name) ?? group.queryPlan.primaryCube,
+      joinCubes: group.queryPlan.joinCubes.map(withKeys),
       preAggregationCTEs: group.queryPlan.preAggregationCTEs?.map(cte => ({
-        ...cte, measures: cte.measures.filter(member => !fact.has(member.split('.')[0]) || totals.includes(member))
+        ...withKeys(cte), measures: cte.measures.filter(member => !fact.has(member.split('.')[0]) || totals.includes(member))
       }))
     }
     return {

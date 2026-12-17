@@ -363,7 +363,7 @@ export class DrizzlePlanBuilder {
  * Keep declared join types and joins whose groups or filters the query reads.
  */
 function preserveOuterGroups(plan: PhysicalQueryPlan, query: SemanticQuery, context: QueryContext): PhysicalQueryPlan {
-  if (query.ungrouped || plan.joinCubes.length < 2 || !plan.joinCubes.some(join => join.junctionTable)) return plan
+  if (query.ungrouped || plan.joinCubes.length < 2) return plan
   const owners = new Set([...measureDependencies(getCubesFromPlan(plan), query.measures ?? [])].map(member => member.split('.')[0]))
   const read = collectDimensionCubeNames(query, '')
   if (!query.dimensions?.some(member => member.startsWith(`${plan.primaryCube.name}.`))) return plan
