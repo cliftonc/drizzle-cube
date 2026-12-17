@@ -11,7 +11,7 @@
 
 import { and, eq, getTableName, sql, SQL, type AnyColumn } from 'drizzle-orm'
 import { resolveCubeBase } from '../cube-utils.js'
-import type { BaseQueryDefinition, Cube, QueryContext } from '../types/index.js'
+import type { BaseQueryDefinition, Cube, ExistenceJoin, QueryContext } from '../types/index.js'
 import { joinRelation } from './join-relation.js'
 import { applyJoinByType } from './processors/shared.js'
 
@@ -29,6 +29,13 @@ export interface SemiJoinKeyPair {
 export interface SemiJoinOptions {
   /** Compare keys in the order the join declares them. */
   inDeclaredOrder?: boolean
+}
+
+/** Keys the existence check reads at the boundary of its enclosing query. */
+export function existenceKeyPairs({ joinDef, reversed }: ExistenceJoin): SemiJoinKeyPair[] {
+  return joinDef.relationship === 'belongsToMany' && joinDef.through
+    ? toKeyPairs(joinDef.through.sourceKey)
+    : toKeyPairs(joinDef.on, reversed)
 }
 
 export function toKeyPairs(

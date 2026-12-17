@@ -88,6 +88,7 @@ const requestsCube: Cube = defineCube('Requests', {
   },
   dimensions: {
     id: id(requests.id),
+    __record_0: { name: '__record_0', type: 'number', sql: requests.companyId },
     label: { name: 'label', type: 'string', sql: sql`(select r.label from requests r where r.id = ${requests.id})`, correlatesOn: requests.id }
   },
   measures: count(requests.id)
@@ -179,6 +180,11 @@ describe('a report keeps the groups its own links give it', () => {
   it('keeps each record apart when two facts share a dimension that reads its record', async () => {
     const rows = await load({ measures: ['Items.count', 'Files.count'], dimensions: ['Requests.label'] })
     expect(rows.map(row => [row['Requests.label'], row['Items.count'], row['Files.count']]).sort()).toEqual([[null, 1, 0], [null, 2, 1]])
+  })
+
+  it('does not replace a declared dimension with the key used to merge records', async () => {
+    const rows = await load({ measures: ['Items.count', 'Files.count'], dimensions: ['Requests.label', 'Requests.__record_0'] })
+    expect(rows.map(row => row['Requests.__record_0'])).toEqual([1, 1])
   })
 
   it('shows zero for a file without a request when the request only leads to the measure', async () => {

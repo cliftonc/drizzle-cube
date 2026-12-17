@@ -21,6 +21,8 @@ export interface DownstreamJoinState {
 }
 
 export interface CTEBuildState {
+  /** Subtotals that must still be present after all outer joins. */
+  requiredMatches: SQL[]
   preBuiltFilterMap: Map<string, SQL[]>
   ctes: any[]
   cteAliasMap: Map<string, string>

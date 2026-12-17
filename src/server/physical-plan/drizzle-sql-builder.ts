@@ -31,7 +31,7 @@ import type {
 import { resolveSqlExpression, resolveJunctionSecurity } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
-import { buildSemiJoinCondition, buildCubeSemiJoin, toKeyPairs } from './semi-join.js'
+import { buildSemiJoinCondition, buildCubeSemiJoin, existenceKeyPairs, toKeyPairs } from './semi-join.js'
 import { refusal } from '../validation-diagnostic.js'
 import { DateTimeBuilder } from '../builders/date-time-builder.js'
 import { FilterBuilder } from '../builders/filter-builder.js'
@@ -526,12 +526,13 @@ export class DrizzleSqlBuilder {
   ): SQL {
     const { joinDef } = join
     const keyOptions = { inDeclaredOrder: true }
+    const pairs = existenceKeyPairs(join)
     if (joinDef.relationship !== 'belongsToMany' || !joinDef.through) {
-      return buildCubeSemiJoin(context, join.cube, toKeyPairs(joinDef.on, join.reversed), conditions, keyOptions)
+      return buildCubeSemiJoin(context, join.cube, pairs, conditions, keyOptions)
     }
 
-    const { table, sourceKey, targetKey, securitySql } = joinDef.through
-    return buildSemiJoinCondition(context, { from: table }, toKeyPairs(sourceKey), [
+    const { table, targetKey, securitySql } = joinDef.through
+    return buildSemiJoinCondition(context, { from: table }, pairs, [
       ...(securitySql ? resolveJunctionSecurity(securitySql, context) : []),
       buildCubeSemiJoin(context, join.cube, toKeyPairs(targetKey), conditions, keyOptions)
     ], keyOptions)

@@ -39,8 +39,12 @@ export function buildMultiFactMergeQuery(
   const cubes = new Map(multiFact.groups.flatMap(group => [...getCubesFromPlan(group.queryPlan)]))
   const recordKeys = new Map((query.dimensions ?? []).flatMap((member, i) => {
     const [cubeName, field] = member.split('.')
-    const column = cubes.get(cubeName)?.dimensions[field]?.correlatesOn
-    return column ? [[`${cubeName}.__record_${i}`, column] as const] : []
+    const cube = cubes.get(cubeName)
+    const column = cube?.dimensions[field]?.correlatesOn
+    if (!cube || !column) return []
+    let key = `__record_${i}`
+    while (Object.hasOwn(cube.dimensions, key) || Object.hasOwn(cube.measures, key)) key += '_'
+    return [[`${cubeName}.${key}`, column] as const]
   }))
   const keyColumns = new Map([...groupKeys(query), ...recordKeys.keys()].map(key => [key, key]))
   const keyed = new Map([...cubes].map(([name, cube]): [string, Cube] => {

@@ -5,6 +5,7 @@
 
 import {
   and,
+  type AnyColumn,
   Column,
   getTableColumns,
   getViewSelectedFields,
@@ -60,14 +61,17 @@ const JOIN_KEEPING_FROM = { inner: 'inner', right: 'inner', left: 'left', full: 
  * @param cubeBase - The cube's `sql(context)`
  * @param alias - Name for the list, unique in the query that uses the result
  * @param context - Query context that supplies the database
+ * @param match - Generated existence check and the columns it reads from this cube
  */
 export function visibleRows(
   cube: Cube,
   cubeBase: BaseQueryDefinition,
   alias: string,
-  context: QueryContext
+  context: QueryContext,
+  match?: { condition: SQL; outerKeys: AnyColumn[] }
 ): BaseQueryDefinition {
-  const { from, where } = cubeBase
+  const { from } = cubeBase
+  const where = match ? and(cubeBase.where, match.condition) : cubeBase.where
   const joins = (cubeBase.joins ?? []).map(join => ({ ...join, type: JOIN_KEEPING_FROM[join.type ?? 'left'] }))
   const joinsHideRows = joins.some(join => join.type === 'inner') || (where !== undefined && !filterReadsOnly(where, [from]))
   if (joins.length === 0 || !joinsHideRows) {
@@ -92,7 +96,11 @@ export function visibleRows(
   }
   // The SQL text also has the names written in raw SQL and those that Drizzle's `casing` option
   // converts. Listing a column that the rule does not read changes nothing, missing one would.
-  const rule = and(...joins.map(join => join.on), where)
+  // The generated subquery depends on this row only through its outer keys.
+  // Check the cube's own access rule in full, including any subqueries it defines.
+  const rule = and(...joins.map(join => join.on), cubeBase.where, ...(
+    match?.outerKeys.map(column => sql`${column}`) ?? []
+  ))
   const text = (condition: SQL) => context.db.select({ one: sql`1` }).from(sql`rule`).where(condition).toSQL().sql
   const columnTexts = columns.map(({ reference }) => text(reference))
   const keys = Object.values(cube.dimensions).filter(dimension => dimension.primaryKey).map(dimension => sql`${resolveSqlExpression(dimension.sql, context)}`)

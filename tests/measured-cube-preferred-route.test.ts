@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { SemanticLayerCompiler } from '../src/server/compiler'
@@ -38,7 +38,10 @@ function layerFor(options: {
   customerOrders?: boolean
   noCustomerKey?: boolean
   fullJoin?: boolean
+  allocationJoin?: 'right' | 'full'
   regions?: boolean
+  joinedTags?: boolean
+  opaqueRule?: boolean
 } = {}) {
   const customers = sqliteTable('customers', {
     id: options.noCustomerKey ? integer('id') : integer('id').primaryKey(),
@@ -61,18 +64,29 @@ function layerFor(options: {
   if (options.customerOrders) client.exec("INSERT INTO allocations VALUES (102, 1, 11, 1, 'main')")
   const regions = sqliteTable('regions', { id: integer('id').primaryKey(), name: text('name') })
   const tags = sqliteTable('tags', { id: integer('id').primaryKey(), customerId: integer('customer_id'), label: text('label') })
+  const customerTags = sqliteTable('customer_tags', { customerId: integer('customer_id'), tagId: integer('tag_id') })
   const customer: Cube = defineCube('Customers', {
-    sql: () => ({ from: customers }),
+    sql: () => ({
+      from: customers,
+      where: options.opaqueRule ? sql`exists (select 1 where ${customers.id} = 1)` : undefined,
+      joins: options.joinedTags ? [{ table: customerTags, type: 'left', on: eq(customers.id, customerTags.customerId) }] : []
+    }),
     joins: {
       Invoices: {
         targetCube: () => invoice, relationship: 'hasMany', sqlJoinType: options.fullJoin ? 'full' : undefined,
         on: [{ source: customers.id, target: invoices.customerId }]
       },
       ...(options.regions && {
-        Tags: { targetCube: 'Tags', relationship: 'hasMany' as const, on: [{ source: customers.id, target: tags.customerId }] }
+        Tags: {
+          targetCube: 'Tags', relationship: 'hasMany' as const,
+          on: [options.joinedTags ? { source: customerTags.tagId, target: tags.id } : { source: customers.id, target: tags.customerId }]
+        }
       }),
       ...(options.customerOrders && {
-        CustomerAllocations: { targetCube: 'CustomerAllocations', relationship: 'hasMany' as const, on: [{ source: customers.id, target: allocations.customerId }] },
+        CustomerAllocations: {
+          targetCube: 'CustomerAllocations', relationship: 'hasMany' as const, sqlJoinType: options.allocationJoin,
+          on: [{ source: customers.id, target: allocations.customerId }]
+        },
         Orders: { targetCube: () => order, relationship: 'hasMany' as const, on: [{ source: customers.id, target: orders.customerId }] }
       }),
       ...(options.customerAllocations && {
@@ -160,6 +174,8 @@ function layerFor(options: {
       CREATE TABLE tags (id INTEGER PRIMARY KEY, customer_id INTEGER, label TEXT);
       INSERT INTO regions VALUES (3, 'East');
       INSERT INTO tags VALUES (1, 1, 'vip');
+      CREATE TABLE customer_tags (customer_id INTEGER, tag_id INTEGER);
+      INSERT INTO customer_tags VALUES (1, 1), (1, 1);
     `)
     layer.registerCube(defineCube('Tags', {
       sql: () => ({ from: tags }),
@@ -234,14 +250,39 @@ describe('a measured cube that names its own route to a filtered cube', () => {
     expect(data).toEqual([{ 'Customers.name': 'North', 'Invoices.count': 1, 'Invoices.avgHours': 10 }])
   })
 
-  it('keeps a filter on an intermediate customer with the records that use it', async () => {
-    const layer = layerFor({ regions: true })
-    const forTag = (label: string) => layer.execute({
-      measures: ['Invoices.minHours'], dimensions: ['Regions.name'],
-      filters: [shipped, { member: 'Tags.label', operator: 'equals', values: [label] }]
-    }, {})
-    expect((await forTag('vip')).data).toEqual([{ 'Regions.name': 'East', 'Invoices.minHours': 10 }])
-    expect((await forTag('absent')).data).toEqual([])
+  const forTag = (label: string, measures = ['Invoices.minHours']) => ({
+    measures, dimensions: ['Regions.name'],
+    filters: [shipped, { member: 'Tags.label', operator: 'equals' as const, values: [label] }]
+  })
+
+  it.each([
+    { joinedTags: false, noCustomerKey: false },
+    { joinedTags: true, noCustomerKey: false },
+    { joinedTags: true, noCustomerKey: true }
+  ])('keeps the intermediate customer filter with %o', async options => {
+    const layer = layerFor({ regions: true, ...options })
+    expect((await layer.execute(forTag('vip'), {})).data).toEqual([{ 'Regions.name': 'East', 'Invoices.minHours': 10 }])
+    expect((await layer.execute(forTag('absent'), {})).data).toEqual([])
+    const withCount = await layer.execute(forTag('vip', ['Invoices.minHours', 'Invoices.count']), {})
+    expect(withCount.data).toEqual([{ 'Regions.name': 'East', 'Invoices.minHours': 10, 'Invoices.count': 1 }])
+  })
+
+  it('still rejects an opaque customer access rule without a record key', async () => {
+    const layer = layerFor({ regions: true, joinedTags: true, noCustomerKey: true, opaqueRule: true })
+    await expect(layer.execute(forTag('vip'), {})).rejects.toThrow(/no primary key/)
+  })
+
+  it.each(['full', 'right'] as const)('a later %s join cannot restore rows without a qualifying invoice', async allocationJoin => {
+    const layer = layerFor({ customerOrders: true, allocationJoin })
+    const query = {
+      measures: ['Invoices.count', 'Invoices.avgHours'],
+      dimensions: ['Customers.id', 'Customers.name', 'CustomerAllocations.kind']
+    }
+    const none = await layer.execute({ ...query, filters: [{ ...shipped, values: ['cancelled'] }] }, {})
+    expect(none.data).toEqual([])
+    const matches = await layer.execute({ ...query, filters: [shipped] }, {})
+    expect(matches.data.map(row => [row['CustomerAllocations.kind'], row['Invoices.count'], row['Invoices.avgHours']]).sort())
+      .toEqual([['main', 1, 10], ['other', 1, 10]])
   })
 
   it('drops customers without a qualifying invoice even on a full join', async () => {

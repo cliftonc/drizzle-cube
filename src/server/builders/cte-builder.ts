@@ -26,7 +26,7 @@ import type {
 
 import { buildRegularJoinCondition, conditionInJoin, hasOwnComparison, relationName, resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
-import { applyBaseJoins, buildSemiJoinCondition } from '../physical-plan/semi-join.js'
+import { applyBaseJoins, buildSemiJoinCondition, existenceKeyPairs } from '../physical-plan/semi-join.js'
 import { ownKeyName } from '../logical-plan/cte-planner-helpers.js'
 import { existenceJoinsForCTE } from '../logical-plan/existence-joins.js'
 import { cubeJoinRelation } from '../physical-plan/join-relation.js'
@@ -71,7 +71,8 @@ export class CTEBuilder {
     context: QueryContext,
     queryPlan: PhysicalQueryPlan,
     preBuiltFilterMap?: Map<string, SQL[]>,
-    timeJoins: readonly TimeJoin[] = this.findTimeJoins(queryPlan)
+    timeJoins: readonly TimeJoin[] = this.findTimeJoins(queryPlan),
+    requiredMatches?: SQL[]
   ): any {
     const { selections, projection, select } = this.readRecords(cteInfo, query, context, queryPlan, preBuiltFilterMap, timeJoins)
     if (Object.keys(selections).length === 0) {
@@ -84,6 +85,14 @@ export class CTEBuilder {
     groupByFields.push(...(cteInfo.tests ?? []).map(({ name }) => sql`${selected.indexOf(name) + 1}`.inlineParams()))
 
     const totals = Object.fromEntries((cteInfo.totals ?? []).map(({ name, value }) => [name, sql`${value}`.as(name)]))
+    // A later RIGHT or FULL join can restore rows with no qualifying subtotal.
+    // Check the final row, using a constant because even a real key can be NULL.
+    if (requiredMatches && existenceJoinsForCTE(queryPlan, cteInfo).length) {
+      let marker = '__matched'
+      while (Object.hasOwn(selections, marker) || Object.hasOwn(totals, marker)) marker += '_'
+      selections[marker] = sql`1`.as(marker)
+      requiredMatches.push(sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(marker)} is not null`)
+    }
     const cteQuery = select({ ...selections, ...totals })
     return context.db.$with(cteInfo.cteAlias).as(groupByFields.length > 0 ? cteQuery.groupBy(...groupByFields) : cteQuery)
   }
@@ -130,7 +139,7 @@ export class CTEBuilder {
         // (BaseQueryDefinition.joins) so columns from joined tables are in
         // scope for the selections, intermediate join chain, and WHERE
         // clause. Must run BEFORE the intermediate-cube join chain.
-        const records = this.applyIntermediateJoins(applyBaseJoins(context.db.select(selected).from(cubeBase.from), cubeBase), cteInfo, context)
+        const records = this.applyIntermediateJoins(applyBaseJoins(context.db.select(selected).from(cubeBase.from), cubeBase), cteInfo, context, queryPlan)
         return conditions.length > 0 ? records.where(conditions.length === 1 ? conditions[0] : and(...conditions)) : records
       }
     }
@@ -301,7 +310,8 @@ export class CTEBuilder {
   private applyIntermediateJoins(
     cteQuery: any,
     cteInfo: CTEInfo,
-    context: QueryContext
+    context: QueryContext,
+    plan: PhysicalQueryPlan
   ): any {
     if (!cteInfo.intermediateJoins) {
       return cteQuery
@@ -309,16 +319,23 @@ export class CTEBuilder {
 
     const joinChain = [...cteInfo.intermediateJoins].reverse()
     for (const [index, intermediate] of joinChain.entries()) {
-      const intermediateCubeBase = resolveCubeBase(intermediate.cube, context)
+      const base = resolveCubeBase(intermediate.cube, context)
+      // A filter may read a key from a table joined by the intermediate cube.
+      // Test it before visibleRows collapses repeated links to the same record.
+      const filters = (plan.existenceJoins ?? []).filter(join =>
+        !intermediate.joinedOutside && join.sourceCubeName === intermediate.cube.name)
+      const match = and(...filters.map(join => this.queryBuilder.buildExistenceCondition(join, context) ?? undefined))
+      const outerKeys = filters.flatMap(existenceKeyPairs).map(pair => pair.outer)
       const joinCondition = buildRegularJoinCondition(intermediate.joinDef)
 
       // Add JOIN with security context for the intermediate table. The
       // security conditions are materialized here (not baked into the plan)
       // from the intermediate cube's sql(context).
-      const visible = linkedThroughOwnJoin(intermediateCubeBase, cteInfo, context)
-        ? intermediateCubeBase
-        : visibleRows(intermediate.cube, intermediateCubeBase, `__visible_${index}`, context)
-      cteQuery = cteQuery.leftJoin(cubeJoinRelation(visible), and(joinCondition, visible.where && conditionInJoin(visible.where, context))!)
+      const visible = linkedThroughOwnJoin(base, cteInfo, context)
+        ? { ...base, where: and(base.where, match) }
+        : visibleRows(intermediate.cube, base, `__visible_${index}`, context, match && { condition: match, outerKeys })
+      const on = and(joinCondition, visible.where && conditionInJoin(visible.where, context))!
+      cteQuery = match ? cteQuery.innerJoin(cubeJoinRelation(visible), on) : cteQuery.leftJoin(cubeJoinRelation(visible), on)
     }
     return cteQuery
   }
@@ -356,7 +373,8 @@ export class CTEBuilder {
       allCteConditions.push(cubeBase.where)
     }
     if (cteInfo.groupFilter) allCteConditions.push(cteInfo.groupFilter)
-    for (const join of existenceJoinsForCTE(queryPlan, cteInfo)) {
+    for (const join of queryPlan.existenceJoins ?? []) {
+      if (join.sourceCubeName !== cube.name) continue
       const condition = this.queryBuilder.buildExistenceCondition(join, context)
       if (condition) allCteConditions.push(condition)
     }

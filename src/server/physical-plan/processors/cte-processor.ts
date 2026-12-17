@@ -22,6 +22,7 @@ export function buildCTEState(
 
   // Build pre-aggregation CTEs if needed
   const ctes: any[] = []
+  const requiredMatches: SQL[] = []
   const timeJoins = deps.cteBuilder.findTimeJoins(queryPlan)
   const cteAliasMap = new Map<string, string>()
   // Map downstream cubes to their CTE info (for cubes that join THROUGH a CTE)
@@ -35,7 +36,8 @@ export function buildCTEState(
         context,
         queryPlan,
         preBuiltFilterMap,
-        timeJoins
+        timeJoins,
+        requiredMatches
       )
 
       if (cte) {
@@ -49,6 +51,7 @@ export function buildCTEState(
   return {
     preBuiltFilterMap,
     ctes,
+    requiredMatches,
     cteAliasMap,
     downstreamCubeMap
   }
