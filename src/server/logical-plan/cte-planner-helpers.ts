@@ -9,7 +9,7 @@
 
 import { type AnyColumn, Column, is } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
-import type { Cube, CubeJoin, JoinKeyInfo, PreAggregationCTEInfo, SemanticQuery } from '../types/index.js'
+import type { Cube, CubeJoin, DownstreamJoinKeyInfo, JoinKeyInfo, PreAggregationCTEInfo, SemanticQuery } from '../types/index.js'
 import { compareJoinKey, hasOwnComparison } from '../cube-utils.js'
 import { extractCubeNamesFromFilter } from './planner-utils.js'
 
@@ -49,16 +49,30 @@ export function nameCTEJoinKeys(ctes: PreAggregationCTEInfo[]): void {
     const name = names.get(cte.cube.name)!
     for (const link of [cte, cte.directLink]) {
       if (!link) continue
-      for (const key of link.joinKeys) {
-        if (key.targetColumnObj) key.targetColumn = name(key.targetColumnObj)
-        const source = key.sourceCubeName && names.get(key.sourceCubeName)
-        if (source && key.sourceColumnObj) key.sourceColumn = source(key.sourceColumnObj)
-      }
-      for (const downstream of link.downstreamJoinKeys ?? []) {
-        for (const key of downstream.joinKeys) {
-          if (key.sourceColumnObj) key.sourceColumn = name(key.sourceColumnObj)
-        }
-      }
+      nameJoinKeys(link.joinKeys, name, names)
+      nameDownstreamJoinKeys(link.downstreamJoinKeys, name)
+    }
+  }
+}
+
+/** The name that a CTE gives a column it projects. */
+type KeyNames = (column: AnyColumn) => string
+
+/** The CTE projects the target of each key that joins it. The CTE of the
+ * source cube, when it has one, projects the source. */
+function nameJoinKeys(keys: JoinKeyInfo[], name: KeyNames, names: Map<string, KeyNames>): void {
+  for (const key of keys) {
+    if (key.targetColumnObj) key.targetColumn = name(key.targetColumnObj)
+    const source = key.sourceCubeName && names.get(key.sourceCubeName)
+    if (source && key.sourceColumnObj) key.sourceColumn = source(key.sourceColumnObj)
+  }
+}
+
+/** The CTE projects the source of each key that joins a cube from it. */
+function nameDownstreamJoinKeys(downstream: DownstreamJoinKeyInfo[] | undefined, name: KeyNames): void {
+  for (const { joinKeys } of downstream ?? []) {
+    for (const key of joinKeys) {
+      if (key.sourceColumnObj) key.sourceColumn = name(key.sourceColumnObj)
     }
   }
 }

@@ -47,6 +47,7 @@ import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-me
 import { refusal } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, multipliesRows, type ExistenceSplit } from './existence-joins.js'
 import { hasInverseKeys, measuredCubes, routeTo } from './planner-utils.js'
+import { filtersAssignments, joinsParentThenItsCollections } from './optional-assignment.js'
 
 /** True when two routes use the same join definitions in the same direction. */
 function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
@@ -65,19 +66,13 @@ function optionalAssignmentParent(source: Cube, joins: PlannedJoin[], query: Sem
 
   // The only step from the assignment must be its lookup. Every other
   // measure must already use a collection directly on that parent.
-  const [lookup, ...collections] = joins
-  const { joinDef: link, target: parent } = lookup
-  if (lookup.reversed || link.relationship !== 'belongsTo' || link.sqlJoinType ||
-      query.dimensions?.some(dimension => !dimension.startsWith(`${parent.name}.`)) ||
-      collections.some(join => join.sourceCubeName !== parent.name || join.relationship !== 'hasMany')) return
+  if (!joinsParentThenItsCollections(joins, query)) return
 
   // An assignment filter chooses records. A filter on the resulting total
   // must also see groups with zero assignments.
-  for (const { member } of flattenFilters(query.filters ?? [])) {
-    const [cube, field] = member.split('.')
-    if (cube === source.name && !measureForFilter(source, field)) return
-  }
+  if (filtersAssignments(source, query)) return
 
+  const [{ joinDef: link, target: parent }] = joins
   if (resolveCubeBase(source, ctx).joins?.some(join => (join.type ?? 'left') === 'left' &&
       link.on.some(key => ownsColumn(join.table, key.source.table)))) return parent.cube
 }

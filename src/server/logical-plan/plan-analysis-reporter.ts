@@ -80,20 +80,8 @@ export class PlanAnalysisReporter {
 
     const candidates = this.buildPrimaryCubeCandidates(cubeNames, query, cubes)
 
-    if (!query.ungrouped && !query.dimensions?.length && !query.timeDimensions?.length) {
-      const measured = (selectedCube: string): PrimaryCubeAnalysis =>
-        ({ selectedCube, reason: 'measured_cube', explanation: t('server.planner.measuredCube'), candidates })
-      const facts = measuredCubes({ measures: [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)] })
-      if (cubeNames.length === 2 && facts.size === 2) {
-        const parent = this.optionalCollectionParentForCounts(facts, query, cubes)
-        if (parent) return measured(parent)
-      }
-
-      const [fact] = facts
-      if (facts.size === 1 && context && this.keepsRowsWithoutLookups(fact, cubeNames, query, cubes, context)) {
-        return measured(fact)
-      }
-    }
+    const byMeasures = this.selectByMeasures(cubeNames, query, cubes, candidates, context)
+    if (byMeasures) return byMeasures
 
     // Tier 1: dimension-based selection
     const byDimensions = this.selectByDimensions(query, candidates)
@@ -110,6 +98,46 @@ export class PlanAnalysisReporter {
       explanation: 'Selected alphabetically as fallback (no cube could reach all others)',
       candidates
     }
+  }
+
+  /** A query without groups starts from a measured cube when that keeps every record its totals count. */
+  private selectByMeasures(
+    cubeNames: string[],
+    query: SemanticQuery,
+    cubes: Map<string, Cube>,
+    candidates: PrimaryCubeCandidate[],
+    context?: QueryContext
+  ): PrimaryCubeAnalysis | undefined {
+    if (query.ungrouped || query.dimensions?.length || query.timeDimensions?.length) return undefined
+    const facts = measuredCubes({ measures: [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)] })
+    const selectedCube = this.measuredCubeToStartFrom(facts, cubeNames, query, cubes, context)
+    return selectedCube === undefined ? undefined
+      : { selectedCube, reason: 'measured_cube', explanation: t('server.planner.measuredCube'), candidates }
+  }
+
+  /**
+   * The parent of an optional collection when the query counts both, or the one
+   * measured cube when filters on its lookups can pass without a record.
+   *
+   * @param facts - The cubes that the query's measures, including filtered ones, belong to
+   */
+  private measuredCubeToStartFrom(
+    facts: Set<string>,
+    cubeNames: string[],
+    query: SemanticQuery,
+    cubes: Map<string, Cube>,
+    context?: QueryContext
+  ): string | undefined {
+    if (cubeNames.length === 2 && facts.size === 2) {
+      const parent = this.optionalCollectionParentForCounts(facts, query, cubes)
+      if (parent) return parent
+    }
+
+    const [fact] = facts
+    if (facts.size === 1 && context && this.keepsRowsWithoutLookups(fact, cubeNames, query, cubes, context)) {
+      return fact
+    }
+    return undefined
   }
 
   /**

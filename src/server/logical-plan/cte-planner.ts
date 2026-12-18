@@ -24,7 +24,7 @@ import { getCountColumn } from '../count-measure.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { flattenFilters } from '../filter-cache.js'
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
-import { optionalCountCollection, routeTo } from './planner-utils.js'
+import { measuredCubes, optionalCountCollection, routeTo } from './planner-utils.js'
 import { FilterPropagation } from './filter-propagation.js'
 import type { PlannedJoin } from './types.js'
 import {
@@ -49,6 +49,53 @@ interface CTERoute {
   path: PlannedJoin[]
   intermediateJoins: IntermediateJoinInfo[]
   correctJoinKeys: CTEJoinKey[]
+}
+
+type CTEReason = 'hasMany' | 'fanOutPrevention'
+
+/** The joined cubes whose joins multiply rows. */
+interface MultiplyingJoins {
+  hasManyTargets: Set<string>
+  belongsToTargetsWithMeasures: Set<string>
+}
+
+/** A list that has items, or undefined. */
+function nonEmpty<T>(items: T[] | undefined): T[] | undefined {
+  return items && items.length > 0 ? items : undefined
+}
+
+/** Why a joined cube with measures needs a CTE, if it does. */
+function cteReasonFor(cubeName: string, { hasManyTargets, belongsToTargetsWithMeasures }: MultiplyingJoins): CTEReason | undefined {
+  // Direct hasMany/belongsToMany target → 'hasMany' (SUM in outer query)
+  if (hasManyTargets.has(cubeName)) return 'hasMany'
+  // belongsTo join with measures → grain mismatch with primary
+  if (belongsToTargetsWithMeasures.has(cubeName)) return 'fanOutPrevention'
+  // There's a hasMany elsewhere that multiplies rows.
+  // This cube has measures and is not the hasMany target → fanOutPrevention.
+  if (hasManyTargets.size > 0) return 'fanOutPrevention'
+  return undefined
+}
+
+/**
+ * A custom comparison takes real columns and can read other fields of
+ * the same row. Keep its source in scope, and the target too when the
+ * comparison runs on the outer join from a junction table.
+ */
+function cubesNeedingOwnRows(joinCubes: PlannedJoin[]): Set<string> {
+  const needsOwnRows = new Set<string>()
+  for (const { joinDef: { on, through }, sourceCubeName, target } of joinCubes) {
+    if (hasOwnComparison(through?.sourceKey ?? on)) needsOwnRows.add(sourceCubeName)
+    if (through && hasOwnComparison(through.targetKey)) needsOwnRows.add(target.name)
+  }
+  return needsOwnRows
+}
+
+/** Whether the query groups by a correlated dimension of the joined cube. */
+function groupsByCorrelatedDimension(query: SemanticQuery, { target }: PlannedJoin): boolean {
+  return query.dimensions?.some(member => {
+    const [name, field] = member.split('.')
+    return name === target.name && target.cube.dimensions[field]?.correlatesOn
+  }) === true
 }
 
 export class CTEPlanner {
@@ -132,9 +179,7 @@ export class CTEPlanner {
     const alias = joinCubeEntry.alias
 
     // Get measures from this cube (SELECT + filters)
-    const measuresFromSelect = (query.measures ?? []).filter(m => m.startsWith(cube.name + '.'))
-    const measuresFromFilters = this.extractMeasuresFromFilters(query, cube)
-    const allMeasuresFromThisCube = [...new Set([...measuresFromSelect, ...measuresFromFilters])]
+    const allMeasuresFromThisCube = this.measuresFromCube(query, cube)
 
     if (allMeasuresFromThisCube.length === 0) {
       return null // No measures from this cube
@@ -146,18 +191,7 @@ export class CTEPlanner {
     // Find propagating filters from related cubes that should apply to this CTE
     const propagatingFilters = this.filterPropagation.findPropagatingFilters(query, cube, cubes, joinCubes, ctx)
 
-    // Categorize measures for post-aggregation window function handling
-    const cubeMap = new Map([[cube.name, cube]])
-    const { aggregateMeasures, requiredBaseMeasures } = categorizeForPostAggregation(
-      allMeasuresFromThisCube,
-      cubeMap
-    )
-
-    // Combine aggregate measures with base measures required by window functions
-    const allAggregateMeasures = [...new Set([
-      ...aggregateMeasures,
-      ...Array.from(requiredBaseMeasures).filter(m => m.startsWith(cube.name + '.'))
-    ])]
+    const allAggregateMeasures = this.aggregateMeasuresOf(cube, allMeasuresFromThisCube)
 
     if (allAggregateMeasures.length === 0) {
       return null
@@ -169,11 +203,7 @@ export class CTEPlanner {
       allAggregateMeasures
     )
 
-    // A cube joined from this one joins through the CTE, which carries its key, unless
-    // it has a CTE of its own. A cube that only a window measure names has none.
-    const readElsewhere = collectDimensionCubeNames(query, cube.name)
-    const downstreamJoinKeys = this.keysOfJoinsFrom(joinCubes.filter(({ sourceCubeName, target }) =>
-      sourceCubeName === cube.name && (readElsewhere.has(target.name) || !this.isPreAggregated(target.name, query, joinCubes, cteReasons))))
+    const downstreamJoinKeys = this.keysOfJoinsThroughCTE(cube, query, joinCubes, cteReasons)
 
     return {
       cube,
@@ -181,13 +211,54 @@ export class CTEPlanner {
       cteAlias: `${cube.name.toLowerCase()}_agg`,
       joinKeys,
       measures: expandedAggregateMeasures,
-      propagatingFilters: propagatingFilters.length > 0 ? propagatingFilters : undefined,
-      downstreamJoinKeys: downstreamJoinKeys.length > 0 ? downstreamJoinKeys : undefined,
-      intermediateJoins: intermediateJoins && intermediateJoins.length > 0 ? intermediateJoins : undefined,
+      propagatingFilters: nonEmpty(propagatingFilters),
+      downstreamJoinKeys: nonEmpty(downstreamJoinKeys),
+      intermediateJoins: nonEmpty(intermediateJoins),
       directLink: nearest && this.linkDirectly(cube, nearest, intermediateJoins ?? [], joinCubes, query, cteReasons, ctx),
       cteType: 'aggregate',
       cteReason
     }
+  }
+
+  /** The cube's measures that the query selects or filters by, each once. */
+  private measuresFromCube(query: SemanticQuery, cube: Cube): string[] {
+    const measuresFromSelect = (query.measures ?? []).filter(m => m.startsWith(cube.name + '.'))
+    const measuresFromFilters = this.extractMeasuresFromFilters(query, cube)
+    return [...new Set([...measuresFromSelect, ...measuresFromFilters])]
+  }
+
+  /**
+   * The measures that the CTE aggregates: the cube's aggregate measures, and the
+   * base measures of its window measures.
+   */
+  private aggregateMeasuresOf(cube: Cube, measures: string[]): string[] {
+    // Categorize measures for post-aggregation window function handling
+    const cubeMap = new Map([[cube.name, cube]])
+    const { aggregateMeasures, requiredBaseMeasures } = categorizeForPostAggregation(
+      measures,
+      cubeMap
+    )
+
+    // Combine aggregate measures with base measures required by window functions
+    return [...new Set([
+      ...aggregateMeasures,
+      ...Array.from(requiredBaseMeasures).filter(m => m.startsWith(cube.name + '.'))
+    ])]
+  }
+
+  /**
+   * A cube joined from this one joins through the CTE, which carries its key, unless
+   * it has a CTE of its own. A cube that only a window measure names has none.
+   */
+  private keysOfJoinsThroughCTE(
+    cube: Cube,
+    query: SemanticQuery,
+    joinCubes: PlannedJoin[],
+    cteReasons: ReadonlyMap<string, unknown>
+  ): DownstreamJoinKeyInfo[] {
+    const readElsewhere = collectDimensionCubeNames(query, cube.name)
+    return this.keysOfJoinsFrom(joinCubes.filter(({ sourceCubeName, target }) =>
+      sourceCubeName === cube.name && (readElsewhere.has(target.name) || !this.isPreAggregated(target.name, query, joinCubes, cteReasons))))
   }
 
   /**
@@ -204,18 +275,9 @@ export class CTEPlanner {
     query: SemanticQuery,
     cubes: Map<string, Cube>
   ): CTELink & { nearest?: CTELink } {
-    // SQLite may compare the parent key differently from GROUP BY on the foreign
-    // key. Match the visible parent first, then group by its own key. This also
-    // keeps the parent's collation when the preferred route is the inverse lookup.
-    if (joinCubes.length === 1 && joinCubes[0].relationship === 'hasMany' &&
-        joinCubes[0].joinDef.on.some(({ source, target }) => sqliteKeyCanMatchSeveralRows(source, target, true))) {
-      const link = optionalCountCollection(query, primaryCube.name, cube.name, cubes)
-      if (link?.parent === primaryCube.name) {
-        const joinKeys = primaryKeyColumns(primaryCube) ? primaryKeyJoinKeys(primaryCube, cube)
-          : orientJoinKeys(link.collection.on.map(({ source }) => ({ source, target: source })))
-        const nearest = { joinKeys, intermediateJoins: [{ cube: primaryCube, joinDef: link.collection, joinedOutside: true }] }
-        return { ...nearest, nearest }
-      }
+    const parentLink = this.linkThroughVisibleParent(primaryCube, cube, joinCubes, query, cubes)
+    if (parentLink) {
+      return { ...parentLink, nearest: parentLink }
     }
 
     const route = this.analyzeRoute(joinCubes, cube.name)
@@ -236,6 +298,34 @@ export class CTEPlanner {
 
     const nearest = this.linkToNearest(primaryCube, cube, route)
     return { ...nearest, nearest }
+  }
+
+  /**
+   * SQLite may compare the parent key differently from GROUP BY on the foreign
+   * key. Match the visible parent first, then group by its own key. This also
+   * keeps the parent's collation when the preferred route is the inverse lookup.
+   *
+   * @returns The link through the primary cube, or undefined when the query
+   *   needs no such link
+   */
+  private linkThroughVisibleParent(
+    primaryCube: Cube,
+    cube: Cube,
+    joinCubes: PlannedJoin[],
+    query: SemanticQuery,
+    cubes: Map<string, Cube>
+  ): CTELink | undefined {
+    if (joinCubes.length !== 1 || joinCubes[0].relationship !== 'hasMany' ||
+        !joinCubes[0].joinDef.on.some(({ source, target }) => sqliteKeyCanMatchSeveralRows(source, target, true))) {
+      return undefined
+    }
+    const link = optionalCountCollection(query, primaryCube.name, cube.name, cubes)
+    if (link?.parent !== primaryCube.name) {
+      return undefined
+    }
+    const joinKeys = primaryKeyColumns(primaryCube) ? primaryKeyJoinKeys(primaryCube, cube)
+      : orientJoinKeys(link.collection.on.map(({ source }) => ({ source, target: source })))
+    return { joinKeys, intermediateJoins: [{ cube: primaryCube, joinDef: link.collection, joinedOutside: true }] }
   }
 
   /**
@@ -343,32 +433,48 @@ export class CTEPlanner {
     joinCubes: PlannedJoin[],
     query: SemanticQuery,
     context: QueryContext
-  ): Map<string, 'hasMany' | 'fanOutPrevention'> {
-    const reasons = new Map<string, 'hasMany' | 'fanOutPrevention'>()
-
-    // Step 1: Classify join relationships from the actual join plan.
-    //
-    // Two kinds of grain mismatch cause measure inflation:
-    //
-    // A) hasMany / belongsToMany: the joined cube's rows multiply the primary's rows.
-    //    → The joined cube needs a 'hasMany' CTE (SUM in outer query).
-    //    → Other cubes with measures also need 'fanOutPrevention' (MAX in outer query).
-    //
-    // B) belongsTo: the primary has MULTIPLE rows per joined row (many-to-one).
-    //    Even without any hasMany, SUM(joinedCube.measure) is inflated by the number
-    //    of primary rows per join key (e.g., SUM(dept.budget) inflated by employee count).
-    //    → The belongsTo-joined cube with measures needs 'fanOutPrevention'.
-    const hasManyTargets = new Set<string>()
-    const belongsToTargetsWithMeasures = new Set<string>()
+  ): Map<string, CTEReason> {
+    const reasons = new Map<string, CTEReason>()
 
     // Identify cubes with measures in the query (needed for both paths)
-    const cubesWithMeasures = new Set<string>()
-    if (query.measures) {
-      for (const measure of query.measures) {
-        const [cubeName] = measure.split('.')
-        cubesWithMeasures.add(cubeName)
-      }
+    const cubesWithMeasures = measuredCubes(query)
+
+    // Step 1: Classify join relationships from the actual join plan.
+    const multiplying = this.classifyMultiplyingJoins(joinCubes, cubesWithMeasures)
+
+    // Step 2: No multiplication risk → no CTEs needed
+    if (multiplying.hasManyTargets.size === 0 && multiplying.belongsToTargetsWithMeasures.size === 0) {
+      return reasons
     }
+
+    if (this.isPlainJoinShape(primaryCube, joinCubes, query, context)) {
+      return reasons
+    }
+
+    // Step 3: Assign CTE reasons
+    for (const jc of this.preAggregableJoins(joinCubes, query, cubesWithMeasures, context)) {
+      const reason = cteReasonFor(jc.target.name, multiplying)
+      if (reason) reasons.set(jc.target.name, reason)
+    }
+
+    return reasons
+  }
+
+  /**
+   * Two kinds of grain mismatch cause measure inflation:
+   *
+   * A) hasMany / belongsToMany: the joined cube's rows multiply the primary's rows.
+   *    → The joined cube needs a 'hasMany' CTE (SUM in outer query).
+   *    → Other cubes with measures also need 'fanOutPrevention' (MAX in outer query).
+   *
+   * B) belongsTo: the primary has MULTIPLE rows per joined row (many-to-one).
+   *    Even without any hasMany, SUM(joinedCube.measure) is inflated by the number
+   *    of primary rows per join key (e.g., SUM(dept.budget) inflated by employee count).
+   *    → The belongsTo-joined cube with measures needs 'fanOutPrevention'.
+   */
+  private classifyMultiplyingJoins(joinCubes: PlannedJoin[], cubesWithMeasures: Set<string>): MultiplyingJoins {
+    const hasManyTargets = new Set<string>()
+    const belongsToTargetsWithMeasures = new Set<string>()
 
     for (const jc of joinCubes) {
       if (jc.relationship === 'hasMany' || jc.relationship === 'belongsToMany') {
@@ -380,48 +486,27 @@ export class CTEPlanner {
       }
     }
 
-    // Step 2: No multiplication risk → no CTEs needed
-    if (hasManyTargets.size === 0 && belongsToTargetsWithMeasures.size === 0) {
-      return reasons
-    }
+    return { hasManyTargets, belongsToTargetsWithMeasures }
+  }
 
-    if (this.isPlainJoinShape(primaryCube, joinCubes, query, context)) {
-      return reasons
-    }
-
-    // A custom comparison takes real columns and can read other fields of
-    // the same row. Keep its source in scope, and the target too when the
-    // comparison runs on the outer join from a junction table.
-    const needsOwnRows = new Set<string>()
-    for (const { joinDef: { on, through }, sourceCubeName, target } of joinCubes) {
-      if (hasOwnComparison(through?.sourceKey ?? on)) needsOwnRows.add(sourceCubeName)
-      if (through && hasOwnComparison(through.targetKey)) needsOwnRows.add(target.name)
-    }
-
-    // Step 3: Assign CTE reasons
-    for (const jc of joinCubes) {
+  /**
+   * The joined cubes that can have a CTE: cubes with measures in the query, other
+   * than cubes grouped by a correlated dimension, cubes whose own rows the joins
+   * must read, and junctions.
+   */
+  private preAggregableJoins(
+    joinCubes: PlannedJoin[],
+    query: SemanticQuery,
+    cubesWithMeasures: Set<string>,
+    context: QueryContext
+  ): PlannedJoin[] {
+    const needsOwnRows = cubesNeedingOwnRows(joinCubes)
+    return joinCubes.filter(jc => {
       // A correlated dimension groups by both its value and its record key.
       // Both must still be available when the totals are combined.
-      if (query.dimensions?.some(member => {
-        const [name, field] = member.split('.')
-        return name === jc.target.name && jc.target.cube.dimensions[field]?.correlatesOn
-      })) continue
-      if (!cubesWithMeasures.has(jc.target.name) || needsOwnRows.has(jc.target.name) || this.isJunction(jc.target.cube, joinCubes, context)) continue
-
-      if (hasManyTargets.has(jc.target.name)) {
-        // Direct hasMany/belongsToMany target → 'hasMany' (SUM in outer query)
-        reasons.set(jc.target.name, 'hasMany')
-      } else if (belongsToTargetsWithMeasures.has(jc.target.name)) {
-        // belongsTo join with measures → grain mismatch with primary
-        reasons.set(jc.target.name, 'fanOutPrevention')
-      } else if (hasManyTargets.size > 0) {
-        // There's a hasMany elsewhere that multiplies rows.
-        // This cube has measures and is not the hasMany target → fanOutPrevention.
-        reasons.set(jc.target.name, 'fanOutPrevention')
-      }
-    }
-
-    return reasons
+      if (groupsByCorrelatedDimension(query, jc)) return false
+      return cubesWithMeasures.has(jc.target.name) && !needsOwnRows.has(jc.target.name) && !this.isJunction(jc.target.cube, joinCubes, context)
+    })
   }
 
   /**

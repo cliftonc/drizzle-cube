@@ -18,7 +18,7 @@ import {
 } from '../cube-utils.js'
 import { t } from '../../i18n/runtime.js'
 import { refusal } from '../validation-diagnostic.js'
-import { revisitsJunction } from '../resolvers/join-path-resolver.js'
+import { type InternalJoinPathStep, type JoinPathResolver, revisitsJunction } from '../resolvers/join-path-resolver.js'
 import { ResolverCache, analyzeCubeUsage, routeTo } from './planner-utils.js'
 import { collectDimensionCubeNames } from './cte-planner-helpers.js'
 import type { PlannedJoin } from './types.js'
@@ -162,20 +162,9 @@ export class JoinPlanner {
     const pairs = joins.flatMap(({ target: { cube } }) => joins.filter(({ target }) => target.cube !== cube).map(planned => ({ cube, planned })))
     for (const { cube, planned } of pairs) {
       const other = planned.target.cube
-      if (moved.has(other.name) || !collectDimensionCubeNames(query, cube.name).has(other.name)) continue
-      // A fact's own to-one link already determines the record, e.g. the
-      // department of a time entry can differ from the employee's department.
-      if (measured.has(planned.sourceCubeName) && planned.relationship && leadsToOne(planned.relationship) && !planned.reversed) continue
-      if (planned.sourceCubeName === cube.name) continue
-      const route = routeTo(routed, cube.name)
-      if (route.some(join => join.target.cube === other)) continue
-      // A group needs a link to one record: with many, such as a company's offices and its staff, every office would
-      // get all of them. A filter asks only whether one of the records that the cube's own link leads to passes.
-      const step = resolver.findSubtotalJoin(cube.name, other.name, !grouped.has(other.name))
-      if (!step || !isPreAggregated(cube.name, routed) || isPreAggregated(planned.sourceCubeName, routed)) continue
-      // Rejoining a link through its optional endpoint loses links with no endpoint.
-      const last = route.at(-1)
-      if (last && revisitsJunction(last, step)) continue
+      if (moved.has(other.name) || !mayFollowOwnLink(query, measured, cube, planned)) continue
+      const step = this.ownLinkOfPreAggregated(resolver, routed, cube, planned, grouped, isPreAggregated)
+      if (!step) continue
       moved.add(other.name)
       const join = this.buildJoinRef(other, other.name, cube.name, step.joinDef, step.reversed)
       routed = routed.map(each => each === planned ? join : each)
@@ -186,6 +175,35 @@ export class JoinPlanner {
     const needed = new Set(routed.filter(join => used.has(join.target.name)).flatMap(join => routeTo(routed, join.target.name)))
     return routed.filter(join => needed.has(join))
       .sort((a, b) => routeTo(routed, a.target.name).length - routeTo(routed, b.target.name).length)
+  }
+
+  /**
+   * The link of a pre-aggregated cube to the target of a planned join, when the
+   * cube's route doesn't reach that target already and the join's source has no
+   * pre-aggregation of its own.
+   *
+   * @param routed - The joins by their routes so far
+   * @param grouped - Cubes that the query groups by
+   */
+  private ownLinkOfPreAggregated(
+    resolver: JoinPathResolver,
+    routed: PlannedJoin[],
+    cube: Cube,
+    planned: PlannedJoin,
+    grouped: Set<string>,
+    isPreAggregated: (cubeName: string, joins: PlannedJoin[]) => boolean
+  ): InternalJoinPathStep | undefined {
+    const other = planned.target.cube
+    const route = routeTo(routed, cube.name)
+    if (route.some(join => join.target.cube === other)) return undefined
+    // A group needs a link to one record: with many, such as a company's offices and its staff, every office would
+    // get all of them. A filter asks only whether one of the records that the cube's own link leads to passes.
+    const step = resolver.findSubtotalJoin(cube.name, other.name, !grouped.has(other.name))
+    if (!step || !isPreAggregated(cube.name, routed) || isPreAggregated(planned.sourceCubeName, routed)) return undefined
+    // Rejoining a link through its optional endpoint loses links with no endpoint.
+    const last = route.at(-1)
+    if (last && revisitsJunction(last, step)) return undefined
+    return step
   }
 
   /**
@@ -281,4 +299,18 @@ export class JoinPlanner {
 
 function leadsToOne(relationship: string): boolean {
   return relationship === 'belongsTo' || relationship === 'hasOne'
+}
+
+/**
+ * Whether a cube might reach the target of a planned join by a link of its own:
+ * the query groups or filters by the target, and the join doesn't start from the cube.
+ *
+ * @param measured - Cubes whose measures the query selects
+ */
+function mayFollowOwnLink(query: SemanticQuery, measured: Set<string>, cube: Cube, planned: PlannedJoin): boolean {
+  if (!collectDimensionCubeNames(query, cube.name).has(planned.target.cube.name)) return false
+  // A fact's own to-one link already determines the record, e.g. the
+  // department of a time entry can differ from the employee's department.
+  if (measured.has(planned.sourceCubeName) && planned.relationship && leadsToOne(planned.relationship) && !planned.reversed) return false
+  return planned.sourceCubeName !== cube.name
 }

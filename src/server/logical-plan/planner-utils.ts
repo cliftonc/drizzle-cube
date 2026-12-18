@@ -10,7 +10,7 @@
 
 import { Column, is, type AnyColumn } from 'drizzle-orm'
 import { getJoinType, getPrimaryKeyDimensions, hasOwnComparison, ownsColumn, resolveCubeReference } from '../cube-utils.js'
-import type { Cube, CubeJoin, SemanticQuery } from '../types/index.js'
+import type { Cube, CubeJoin, Measure, SemanticQuery } from '../types/index.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measuresInFilters } from '../measure-classification.js'
 import { JoinPathResolver } from '../resolvers/join-path-resolver.js'
@@ -45,11 +45,16 @@ function countsBothCubes(query: SemanticQuery, first: Cube, second: Cube): boole
     const member = query.measures?.find(name => name.startsWith(`${cube.name}.`))
     const measure = member && cube.measures[member.split('.')[1]]
     if (!measure || measure.filters?.length) return false
-    if (measure.type === 'count') return true
-    const [key, other] = getPrimaryKeyDimensions(cube)
-    const id = key && cube.dimensions[key].sql
-    return measure.type === 'countDistinct' && !other && is(id, Column) && is(measure.sql, Column) && sameColumn(id, measure.sql)
+    return countsRecords(cube, measure)
   })
+}
+
+/** A `count`, or a `countDistinct` of the cube's primary key when that is one column. */
+function countsRecords(cube: Cube, measure: Measure): boolean {
+  if (measure.type === 'count') return true
+  const [key, other] = getPrimaryKeyDimensions(cube)
+  const id = key && cube.dimensions[key].sql
+  return measure.type === 'countDistinct' && !other && is(id, Column) && is(measure.sql, Column) && sameColumn(id, measure.sql)
 }
 
 /** A single optional collection and its default lookup must name the same key pairs. */
