@@ -15,6 +15,10 @@ export * from './comparisonUtils.js'
 export * from './gapFilling.js'
 export { applyAutoGranularity, granularityForSpan } from './autoGranularity.js'
 
+// Labels and colours from a dimension's `categories` and `unmappedValueDisplay`
+export { getDimensionCategories, getCategory, createCategoryLabeler } from './dimensionCategories.js'
+export type { CategoryPresentation } from './dimensionCategories.js'
+
 // Thumbnail utilities (requires html2canvas peer dependency)
 export { captureThumbnail, isThumbnailCaptureAvailable } from './thumbnail.js'
 
