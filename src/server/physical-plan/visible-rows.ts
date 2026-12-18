@@ -37,6 +37,18 @@ interface OwnColumn {
 /** The join that keeps the same rows of `from`, without the rows that have none */
 const JOIN_KEEPING_FROM = { inner: 'inner', right: 'inner', left: 'left', full: 'left' } as const
 
+/** The lists of visible rows that visibleRows returns, each of which matches a row of `from` once at most */
+const visibleLists = new WeakSet<QueryableRelation>()
+
+/**
+ * True when a cube's base query keeps a join of the cube's own sql, which can
+ * match a row of `from` several times. The list of visible rows that
+ * visibleRows joins instead cannot.
+ */
+export function keepsOwnJoins({ joins = [] }: BaseQueryDefinition): boolean {
+  return joins.some(join => !visibleLists.has(join.table))
+}
+
 /**
  * A cube's base query for when only its own table is needed.
  *
@@ -116,6 +128,7 @@ export function visibleRows(
   const visible = visibleOnly(context.db.select(Object.fromEntries(listed.map(({ key, reference }) => [key, sql`${reference}`.as(key)]))))
     .groupBy(...listed.map(({ reference }) => reference))
     .as(alias)
+  visibleLists.add(visible)
   const on = and(...listed.map(({ key, reference, nullable }) => {
     const value = sql`${sql.identifier(alias)}.${sql.identifier(key)}`
     const equal = sql`${reference} = ${value}`

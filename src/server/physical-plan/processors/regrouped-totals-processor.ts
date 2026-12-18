@@ -12,6 +12,7 @@ import { sqliteKeyCanMatchSeveralRows } from '../../logical-plan/sqlite-join-key
 import { refusal } from '../../validation-diagnostic.js'
 import { missingRow } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
+import { keepsOwnJoins } from '../visible-rows.js'
 import { filterReadsOnly } from './joins-processor.js'
 import { groupKeys, measureOf, neededTotals, selectMergedTotals, totalsNames, type TotalsGroup } from './merged-totals.js'
 import { queryGroupsByColumn, shouldUseMaxForHasManyAtJoinKeyGrain } from './selection-processor.js'
@@ -201,8 +202,9 @@ function needsRegrouping(
   const overlaps = (cte: PreAggregationCTEInfo) => cte.intermediateJoins?.some(({ joinDef, joinedOutside }) =>
     hasOwnComparison(joinDef.on) && (!joinedOutside || !groupsByKey(cte)))
   const preAggregated = (cubeName: string) => ctes.some(cte => cte.cube.name === cubeName)
-  // A joined cube that keeps joins in its own sql (see withOwnTableCubes) can match a record several times
-  const joinsOthers = (cube: Cube) => Boolean(resolveCubeBase(cube, context).joins?.length)
+  // A joined cube that keeps the joins in its own sql (see withOwnTableCubes) can match a record several times.
+  // Its list of visible rows, which withOwnTableCubes joins instead, cannot.
+  const joinsOthers = (cube: Cube) => keepsOwnJoins(resolveCubeBase(cube, context))
   const repeats = (cubeName: string) =>
     (cubeName !== queryPlan.primaryCube.name && !preAggregated(cubeName)) ||
     queryPlan.joinCubes.some(join => !preAggregated(join.cube.name) &&

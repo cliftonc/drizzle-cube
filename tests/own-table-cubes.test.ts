@@ -74,6 +74,7 @@ function cubesWith(options: { people?: (ctx: QueryContext) => BaseQueryDefinitio
 
 describe('A query that needs the tables a cube joins in its own sql', () => {
   let executor: QueryExecutor
+  let db: QueryContext['db']
   let close: () => void
   let links: Link[]
   let departmentOf: Map<number, number>
@@ -91,6 +92,7 @@ describe('A query that needs the tables a cube joins in its own sql', () => {
   beforeAll(async () => {
     const database = await createTestDatabaseExecutor()
     executor = new QueryExecutor(database.executor)
+    db = database.executor.db
     close = database.close
 
     const linksCube = defineCube('Links', {
@@ -229,7 +231,15 @@ describe('A query that needs the tables a cube joins in its own sql', () => {
     })
     const onLinks = [{ source: employeeTeams.teamId, target: teams.id }]
     const withEventsToPeople = (cubes: Cube[]) => cubes.map(cube => cube.name === 'Events'
-      ? { ...cube, joins: { People: { targetCube: 'People', relationship: 'belongsTo' as const, on: [{ source: productivity.employeeId, target: employees.id }] } } }
+      ? {
+          ...cube,
+          joins: { People: { targetCube: 'People', relationship: 'belongsTo' as const, on: [{ source: productivity.employeeId, target: employees.id }] } },
+          measures: {
+            ...cube.measures,
+            count: { name: 'count', type: 'count' as const, sql: productivity.id },
+            averageLines: { name: 'averageLines', type: 'avg' as const, sql: productivity.linesOfCode }
+          }
+        }
       : cube)
 
     it.each<[string, Parameters<typeof cubesWith>[0]]>([
@@ -251,6 +261,92 @@ describe('A query that needs the tables a cube joins in its own sql', () => {
         .toEqual(sorted(teamIds.map(team => [team, total(links.filter(link => link.team === team))])))
       expect(await run({ dimensions: ['Events.id', 'Teams.id'], measures: ['Events.lines'] }, cubes))
         .toEqual(sorted(events.flatMap(([id, employee, lines]) => teamsOf(Number(employee)).map(team => [id, team, lines]))))
+    })
+
+    it('counts and averages the events of each team, and adds up those of each role and person, once', async () => {
+      // Only the events lead to the people, so each event meets every row of its person
+      const toTeams: Record<string, CubeJoin> = { Teams: { targetCube: 'Teams', relationship: 'belongsTo', on: onLinks } }
+      const cubes = withEventsToPeople(cubesWith({ people })).map(cube => cube.name === 'People' ? { ...cube, joins: toTeams } : cube)
+      const read = await run({ dimensions: ['Events.id', 'Events.employee'], measures: ['Events.lines'] })
+      // Every event has lines, so their average is their sum over their number
+      expect(read.every(([, , lines]) => lines !== null)).toBe(true)
+      const events = read.map(([, employee, lines]) => ({ employee: Number(employee), lines: Number(lines) }))
+      /** For each value of a column of the links, the events of the people with a link that has it, each event once */
+      const eventsBy = <T>(column: (link: Link) => T) => [...new Set(links.map(column))].map(value => {
+        const people = new Set(links.filter(link => column(link) === value).map(link => link.employee))
+        return [value, events.filter(event => people.has(event.employee))] as const
+      })
+      const lines = (some: typeof events) => some.reduce((sum, event) => sum + event.lines, 0)
+
+      expect(await run({ dimensions: ['People.role'], measures: ['Events.lines'] }, cubes))
+        .toEqual(sorted(eventsBy(link => link.role).map(([role, some]) => [role, lines(some)])))
+      expect(await run({ dimensions: ['People.id'], measures: ['Events.lines'] }, cubes))
+        .toEqual(sorted(eventsBy(link => link.employee).map(([employee, some]) => [employee, lines(some)])))
+      expect(await run({ dimensions: ['Teams.id'], measures: ['Events.count', 'Events.averageLines'] }, cubes))
+        .toEqual(sorted(eventsBy(link => link.team).map(([team, some]) => [team, some.length, lines(some) / some.length]))
+          .map(([team, count, average]) => [team, count, expect.closeTo(average, 2)]))
+    })
+  })
+
+  describe('when its own joins match each record once', () => {
+    // A person is visible through a department of the same organisation, and an
+    // event through its person. Each join has one row for each record, so nothing
+    // repeats. Totals over distinct records would need a key for the events, so
+    // events without one are added up only if the plain join is kept.
+    const owner = aliasedTable(employees, 'owner')
+    const inDepartment = (ctx: QueryContext): BaseQueryDefinition => ({
+      from: employees,
+      joins: [{ table: departments, type: 'inner', on: eq(departments.id, employees.departmentId) }],
+      where: and(eq(employees.organisationId, org(ctx)), eq(departments.organisationId, org(ctx)))
+    })
+    const scoped = (eventKey: boolean): Cube[] => cubesWith({ people: inDepartment, dimensions: { active: { name: 'active', type: 'boolean', sql: employees.active } } })
+      .map(cube => cube.name === 'People' ? { ...cube, joins: {} } : cube.name === 'Events' ? {
+        ...cube,
+        sql: (ctx: QueryContext): BaseQueryDefinition => ({
+          from: productivity,
+          joins: [{ table: owner, type: 'inner', on: eq(owner.id, productivity.employeeId) }],
+          where: and(eq(productivity.organisationId, org(ctx)), eq(owner.organisationId, org(ctx)))
+        }),
+        dimensions: { id: number('id', productivity.id, eventKey) },
+        measures: { ...cube.measures, count: { name: 'count', type: 'count', sql: productivity.id } },
+        joins: { People: { targetCube: 'People', relationship: 'belongsTo', on: [{ source: productivity.employeeId, target: employees.id }] } }
+      } : cube)
+    /** Read with plain SQL: each visible person's flag, and the person and lines of each visible event */
+    let active: Map<number, number>
+    let events: Array<{ employee: number; lines: number }>
+
+    beforeAll(async () => {
+      const organisation = testSecurityContexts.org1.organisationId
+      active = new Map((await db.select({ id: employees.id, active: employees.active }).from(employees)
+        .innerJoin(departments, eq(departments.id, employees.departmentId))
+        .where(and(eq(employees.organisationId, organisation), eq(departments.organisationId, organisation))))
+        .map((row: { id: unknown; active: unknown }) => [Number(row.id), Number(row.active)]))
+      events = (await db.select({ employee: productivity.employeeId, lines: productivity.linesOfCode }).from(productivity)
+        .innerJoin(employees, eq(employees.id, productivity.employeeId))
+        .where(and(eq(productivity.organisationId, organisation), eq(employees.organisationId, organisation))))
+        .map((row: { employee: unknown; lines: unknown }) => ({ employee: Number(row.employee), lines: Number(row.lines) }))
+    })
+
+    it.each([['without', false], ['with', true]])('adds up the events of each flag and person %s a key for the events', async (_name, eventKey) => {
+      // Events whose person has no visible department are left out with the person
+      const shown = events.filter(event => active.has(event.employee))
+      expect(shown.length).toBeGreaterThan(0)
+      expect(shown.length).toBeLessThan(events.length)
+      const totalsBy = (group: (employee: number) => number) => sorted([...new Set(shown.map(event => group(event.employee)))].map(value => {
+        const some = shown.filter(event => group(event.employee) === value)
+        return [value, some.reduce((sum, event) => sum + event.lines, 0), some.length]
+      }))
+      const cubes = scoped(eventKey)
+
+      expect(await run({ dimensions: ['People.active'], measures: ['Events.lines', 'Events.count'] }, cubes)).toEqual(totalsBy(employee => active.get(employee)!))
+      expect(await run({ dimensions: ['People.id'], measures: ['Events.lines', 'Events.count'] }, cubes)).toEqual(totalsBy(employee => employee))
+    })
+
+    it('builds the same query with a key for the events as without one', async () => {
+      const query: SemanticQuery = { dimensions: ['People.active'], measures: ['Events.lines'] }
+      const sqlOf = async (eventKey: boolean) => (await executor.dryRunSQL(new Map(scoped(eventKey).map(cube => [cube.name, cube])), query, testSecurityContexts.org1)).sql
+
+      expect(await sqlOf(true)).toBe(await sqlOf(false))
     })
   })
 
