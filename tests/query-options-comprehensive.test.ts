@@ -60,7 +60,10 @@ const mergedCubes = new Map<string, Cube>([
     sql: ctx => ({ from: employees, where: eq(employees.organisationId, org(ctx)) }),
     joins: toDepartments(employees.departmentId),
     dimensions: { id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true } },
-    measures: { balance: { name: 'balance', type: 'sum', sql: sql`0 - ${employees.salary}` } }
+    measures: {
+      balance: { name: 'balance', type: 'sum', sql: sql`0 - ${employees.salary}` },
+      averageBalance: { name: 'averageBalance', type: 'avg', sql: sql`0 - ${employees.salary}` }
+    }
   }),
   defineCube('Budgets', {
     sql: ctx => ({ from: departments, where: eq(departments.organisationId, org(ctx)) }),
@@ -496,6 +499,31 @@ describe('Comprehensive Query Options', () => {
         expect(result.data.slice(5).map(row => Number(row['Staff.balance']))).toEqual([
           -490000, -232000, -225000, -193000, -168000, -160000, -82000
         ])
+      })
+
+      it('ranks every average of a merged report that shows 0 as 0, as the report without the merge does', async () => {
+        // Org 1's average salary by department from enhancedEmployees, below 0: R&D 116000,
+        // Engineering 98000, Finance 96500, Sales 84000, Operations 82000, HR 80000, Marketing
+        // 75000. Quality Assurance's one employee has no salary, and the four departments
+        // without staff have no records. All five average no values, so they show 0.
+        const averages = async (direction: 'asc' | 'desc', options: Partial<SemanticQuery> = {}) => {
+          const result = await mergedExecutor.executeQuery({
+            measures: ['Staff.averageBalance', 'Budgets.total'], dimensions: ['Departments.name'],
+            order: { 'Staff.averageBalance': direction, 'Departments.name': 'asc' }, ...options
+          })
+          return result.data.map(row => [row['Departments.name'], Number(row['Staff.averageBalance'])])
+        }
+        const zeros = [['Consulting', 0], ['Customer Success', 0], ['Legal & Compliance', 0], ['Quality Assurance', 0], ['Temporary Projects', 0]]
+        const negatives = [['R&D', -116000], ['Engineering', -98000], ['Finance', -96500], ['Sales', -84000], ['Operations', -82000], ['HR', -80000], ['Marketing', -75000]]
+
+        expect(await averages('asc')).toEqual([...negatives, ...zeros])
+        expect(await averages('desc')).toEqual([...zeros, ...[...negatives].reverse()])
+        // The lowest three are the ones the average alone gives
+        const alone = await mergedExecutor.executeQuery({
+          measures: ['Staff.averageBalance'], dimensions: ['Departments.name'], order: { 'Staff.averageBalance': 'asc' }, limit: 3
+        })
+        expect(await averages('asc', { limit: 3 })).toEqual(alone.data.map(row => [row['Departments.name'], Number(row['Staff.averageBalance'])]))
+        expect(await averages('asc', { limit: 3 })).toEqual(negatives.slice(0, 3))
       })
 
       it('puts the departments without staff before the years of hires in the time order', async () => {

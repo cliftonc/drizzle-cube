@@ -113,26 +113,28 @@ export function selectMergedTotals(
   // were unknown.
   const shownAsZero = (member: string, measure: Measure) =>
     measure.type === 'avg' || (Boolean(mergeStrategy) && measure.type === 'sum' && !filteredSums.has(member))
-  // A window and the query's order rank the totals themselves, as a query without the
-  // merge would: empty for a group without records, so the order sorts it as the
-  // smallest value and not as the 0 it shows. The merged average is already 0 for a
-  // group whose records have no values, as it is without the merge.
-  const total = (member: string, measure: Measure, ranked: boolean) => {
+  // A window ranks the totals themselves, as a query without the merge would: empty
+  // for a group without records. The merged average is already 0 for a group whose
+  // records have no values, as it is without the merge. The query's order ranks a
+  // sum the same way, so an empty one sorts as the smallest value and not as the 0
+  // it shows, and an average by the 0 it shows, as the order without the merge does.
+  const total = (member: string, measure: Measure, rank?: 'window' | 'order') => {
     const merge = merged(member)
-    if (ranked && mergeStrategy && shownAsZero(member, measure)) return merge
+    const ranksEmpty = rank === 'window' || (rank === 'order' && measure.type !== 'avg')
+    if (ranksEmpty && mergeStrategy && shownAsZero(member, measure)) return merge
     return shownAsZero(member, measure) ? sql`coalesce(${merge}, 0)` : coalesceEmptyCount(measure, merge)
   }
 
-  const value = (member: string, ranked = false): SQL => {
+  const value = (member: string, rank?: 'window' | 'order'): SQL => {
     const measure = measureOf(member, cubes)!
-    if (measure.type !== 'calculated') return total(member, measure, ranked)
+    if (measure.type !== 'calculated') return total(member, measure, rank)
     // An empty count of 0 would fail in a formula that divides by it
     const dividesSafely = [...measureDependencies(cubes, [member])].every(part => {
       const formula = measureOf(part, cubes)?.calculatedSql
       return !formula || CalculatedMeasureResolver.dividesOnlyBySafeDivisors(formula)
     })
     const resolved = deps.queryBuilder.buildResolvedMeasures([member], cubes, context, (part, partMeasure) =>
-      dividesSafely ? total(part, partMeasure, ranked) : merged(part))
+      dividesSafely ? total(part, partMeasure, rank) : merged(part))
     return resolved.get(member)!()
   }
 
@@ -142,7 +144,7 @@ export function selectMergedTotals(
     ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes)))
       .map(member => [member, sql`${value(member)}`.as(member)])
   ])
-  addWindows(selections, member => value(member, true), queryPlan, query, context, cubes, deps)
+  addWindows(selections, member => value(member, 'window'), queryPlan, query, context, cubes, deps)
   // Windows were not there for the order of columns
   const ordered: SelectionMap = Object.fromEntries([...keys, ...query.measures ?? []].map(member => [member, selections[member]]))
 
@@ -155,7 +157,7 @@ export function selectMergedTotals(
   if (conditions.length > 0) result = result.where(and(...conditions))
   const orderExpressions = new Map([
     ...keys.map(key => [key, merged(key)] as const),
-    ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes))).map(member => [member, value(member, true)] as const)
+    ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes))).map(member => [member, value(member, 'order')] as const)
   ])
   const orderBy = deps.queryBuilder.buildOrderBy(query, Object.keys(ordered), orderExpressions)
   // UNION ALL and the final grouping have no natural order. Use the
