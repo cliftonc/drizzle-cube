@@ -16,7 +16,7 @@
 import type { Cube, QueryContext, PhysicalQueryPlan, QueryWarning, Measure, ExistenceJoin } from '../types/index.js'
 import type { QueryAnalysis, PreAggregationAnalysis, PrimaryCubeAnalysis, JoinPathAnalysis } from '../types/analysis.js'
 import type { SemanticQuery } from '../types/query.js'
-import { resolveCubeBase, resolveCubeReference } from '../cube-utils.js'
+import { ownsColumn, resolveCubeBase } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
 import type { LogicalPlanner } from './logical-planner.js'
 import { hasPostAggregationWindows, measureForFilter, selectWindowMembers, withFormulaTotals } from '../measure-classification.js'
@@ -46,7 +46,7 @@ import type {
 import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-merge.js'
 import { refusal } from '../validation-diagnostic.js'
 import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, multipliesRows, type ExistenceSplit } from './existence-joins.js'
-import { measuredCubes, routeTo } from './planner-utils.js'
+import { hasInverseKeys, measuredCubes, routeTo } from './planner-utils.js'
 
 /** True when two routes use the same join definitions in the same direction. */
 function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
@@ -57,32 +57,44 @@ function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
 }
 
 /**
- * For totals over records, optional assignments and other collections of
- * those records, start from the records so an absent assignment loses
- * neither the record nor its other children.
+ * For totals and groups defined by the parent, starting from optional
+ * assignments loses unassigned records and their other children.
  */
-function optionalAssignmentParent(source: Cube, used: Set<string>, cubes: Map<string, Cube>, query: SemanticQuery, ctx: QueryContext): string | undefined {
-  if (used.size < 2 || query.ungrouped || query.dimensions?.length ||
-      query.timeDimensions?.length || measuredCubes(query).size !== used.size) return
+function optionalAssignmentParent(source: Cube, joins: PlannedJoin[], query: SemanticQuery, ctx: QueryContext): Cube | undefined {
+  if (!joins.length || query.ungrouped || query.timeDimensions?.length || measuredCubes(query).size !== joins.length + 1) return
 
-  const links = Object.values(source.joins ?? {}).flatMap(link => {
-    const name = resolveCubeReference(link.targetCube, cubes)?.name
-    return name && name !== source.name && used.has(name) ? [{ link, name }] : []
-  })
-  if (links.length !== 1) return
-  const [{ link, name }] = links
-  if (link.relationship !== 'belongsTo' || link.sqlJoinType ||
-      flattenFilters(query.filters ?? []).some(filter => filter.member.startsWith(`${source.name}.`))) return
+  // The only step from the assignment must be its lookup. Every other
+  // measure must already use a collection directly on that parent.
+  const [lookup, ...collections] = joins
+  const { joinDef: link, target: parent } = lookup
+  if (lookup.reversed || link.relationship !== 'belongsTo' || link.sqlJoinType ||
+      query.dimensions?.some(dimension => !dimension.startsWith(`${parent.name}.`)) ||
+      collections.some(join => join.sourceCubeName !== parent.name || join.relationship !== 'hasMany')) return
 
-  const parent = cubes.get(name)
-  if (!parent) return
-  for (const other of used) {
-    if (other === name || other === source.name) continue
-    if (!Object.values(parent.joins ?? {}).some(join => join.relationship === 'hasMany' &&
-        resolveCubeReference(join.targetCube, cubes)?.name === other)) return
+  // An assignment filter chooses records. A filter on the resulting total
+  // must also see groups with zero assignments.
+  for (const { member } of flattenFilters(query.filters ?? [])) {
+    const [cube, field] = member.split('.')
+    if (cube === source.name && !measureForFilter(source, field)) return
   }
+
   if (resolveCubeBase(source, ctx).joins?.some(join => (join.type ?? 'left') === 'left' &&
-      link.on.some(key => key.source.table === join.table))) return name
+      link.on.some(key => ownsColumn(join.table, key.source.table)))) return parent.cube
+}
+
+/** Changing the starting cube must only reverse the assignment lookup. */
+function reversesOnlyLookup([lookup, ...collections]: PlannedJoin[], fromParent: PlannedJoin[]): boolean {
+  const assignment = fromParent.find(join => join.target.name === lookup.sourceCubeName)
+  if (!assignment?.reversed || assignment.joinDef !== lookup.joinDef) return false
+  return collections.every(join => {
+    const other = fromParent.find(candidate => candidate.target.name === join.target.name)
+    if (!other || other.sourceCubeName !== join.sourceCubeName || other.joinType !== join.joinType ||
+        other.relationship !== join.relationship) return false
+    // A first-hop preference can select the same collection via its inverse lookup.
+    return join.reversed === other.reversed
+      ? join.joinDef === other.joinDef
+      : hasInverseKeys(join.joinDef, other.joinDef)
+  })
 }
 
 export interface LogicalPlanWithAnalysis {
@@ -179,28 +191,31 @@ export class LogicalPlanBuilder {
     }
 
     const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
-    const source = cubes.get(primaryCubeSelection.selectedCube)
-    const parent = source && optionalAssignmentParent(source, used, cubes, query, ctx)
-    if (parent) {
-      primaryCubeSelection.selectedCube = parent
-      primaryCubeSelection.reason = 'optional_assignment'
-      primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
-    }
-    const primaryCubeName = primaryCubeSelection.selectedCube
-    const primaryCube = cubes.get(primaryCubeName)
+    let primaryCube = cubes.get(primaryCubeSelection.selectedCube)
     if (!primaryCube) {
-      throw new Error(t('server.errors.primaryCubeNotFound', { cubeName: primaryCubeName }))
+      throw new Error(t('server.errors.primaryCubeNotFound', { cubeName: primaryCubeSelection.selectedCube }))
     }
 
+    let joinCubes = cubeNames.length > 1
+      ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, query)
+      : []
+    const parent = optionalAssignmentParent(primaryCube, joinCubes, query, ctx)
+    if (parent) {
+      const fromParent = this.queryPlanner.buildJoinPlanForPrimary(cubes, parent, cubeNames, ctx, query)
+      if (reversesOnlyLookup(joinCubes, fromParent)) {
+        primaryCube = parent
+        joinCubes = fromParent
+        primaryCubeSelection.selectedCube = parent.name
+        primaryCubeSelection.reason = 'optional_assignment'
+        primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
+      }
+    }
+
+    const primaryCubeName = primaryCubeSelection.selectedCube
     const cubesToJoin = cubeNames.filter(name => name !== primaryCubeName)
     const joinPaths = cubesToJoin.map(targetCube =>
       this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, query)
     )
-
-    const joinCubes =
-      cubeNames.length > 1
-        ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, query)
-        : []
 
     return this.assemblePlan(cubes, query, ctx, {
       cubeNames, primaryCubeSelection, primaryCube, joinPaths: this.describePlannedRoutes(joinPaths, joinCubes), joinCubes

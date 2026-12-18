@@ -11,7 +11,7 @@ import { getTestDatabaseType } from './helpers/test-database'
 
 const branches = sqliteTable('branches', { id: text().primaryKey(), org: integer(), budget: integer() })
 const badges = sqliteTable('badges', { id: text().primaryKey(), org: integer() })
-const awards = sqliteTable('awards', { badge: text(), member: text(), org: integer() })
+const awardsTable = sqliteTable('awards', { badge: text(), member: text(), org: integer() })
 const cards = sqliteTable('cards', { id: text().primaryKey(), member: text(), credit: integer() })
 const clubs = sqliteTable('clubs', { id: text().primaryKey(), org: integer(), fee: integer(), chair: text() })
 const shelves = sqliteTable('shelves', { id: text().primaryKey(), size: integer(), org: integer() })
@@ -32,6 +32,7 @@ interface LibraryOptions {
   sharedMembers?: boolean
   membersTable?: string
   membersAlias?: string
+  awardsAlias?: string
   membershipsTable?: string
   /** The name of the dimension for a member's key. */
   memberKey?: string
@@ -206,6 +207,7 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
       ? { Members: { targetCube: 'Members', relationship: 'belongsTo', on: [{ source: clubs.chair, target: members.id }] } }
       : {}
   }))
+  const awards = options.awardsAlias ? aliasedTable(awardsTable, options.awardsAlias) : awardsTable
   layer.registerCube(defineCube('Badges', {
     sql: ctx => ({
       from: badges,
@@ -897,6 +899,113 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     layer = newLayer()
     registerLibrary(layer, { requireLoan: true })
     expect(await run({ measures })).toEqual([{ [m]: 3, [b]: 2, [l]: 5 }])
+  })
+
+  it('keeps members without a badge when grouping by member, with or without loans', async () => {
+    const m = 'Members.count', b = 'Badges.members', l = 'Loans.count', id = 'Members.id'
+    const groups = { dimensions: [id], order: { [id]: 'asc' } } satisfies SemanticQuery
+    const rows = [
+      { [id]: 'a', [m]: 1, [b]: 1, [l]: 3 },
+      { [id]: 'b', [m]: 1, [b]: 0, [l]: 1 },
+      { [id]: 'c', [m]: 1, [b]: 1, [l]: 1 },
+      { [id]: 'd', [m]: 1, [b]: 0, [l]: 0 }
+    ]
+    const withoutLoans = rows.map(row => ({ [id]: row[id], [m]: row[m], [b]: row[b] }))
+    for (const measures of [[m, b], [b, m], [m, b, l], [m, l, b], [b, m, l], [b, l, m], [l, m, b], [l, b, m]]) {
+      expect(await run({ ...groups, measures })).toEqual(measures.includes(l) ? rows : withoutLoans)
+    }
+    const query = { ...groups, measures: [m, b, l] }
+    expect(await run({ ...query, filters: [only('Loans.member', 'b')] })).toEqual([rows[1]])
+    expect(await run({ ...query, filters: [only('Badges.id', 'silver')] })).toEqual([rows[0]])
+    expect(await run(query, 2)).toEqual([{ [id]: 'z', [m]: 1, [b]: 1, [l]: 1 }])
+
+    // Starting from Members can prefer the same loan link declared in reverse.
+    const loanCube = layer.getCube('Loans', { org: 1 })
+    if (!loanCube?.joins) throw new Error('Missing loan joins')
+    const lookup = { ...loanCube.joins.Members, preferredFor: ['Members'] }
+    layer.registerCube({ ...loanCube, joins: { Members: lookup } })
+    expect(await run(query)).toEqual(rows)
+    expect(await run({ measures: query.measures })).toEqual([{ [m]: 4, [b]: 2, [l]: 5 }])
+
+    // A different role, comparison or join type must keep the original route.
+    const key = lookup.on[0]
+    for (const change of [
+      { on: [{ ...key, source: loans.id }] },
+      { on: [{ ...key, as: () => sql`1 = 0` }] },
+      { sqlJoinType: 'inner' as const }
+    ]) {
+      layer.registerCube({ ...loanCube, joins: { Members: { ...lookup, ...change } } })
+      expect(await run(query)).toEqual([rows[0], rows[2]])
+    }
+
+    layer = newLayer()
+    registerLibrary(layer, { requireLoan: true })
+    expect(await run(query)).toEqual(rows.slice(0, 3))
+    db.exec("UPDATE loans SET org = 2 WHERE member = 'b'")
+    expect(await run(query)).toEqual([rows[0], rows[2]])
+  })
+
+  it('keeps every member in a shared group even when nobody has a badge and the assignment is aliased', async () => {
+    layer = newLayer()
+    registerLibrary(layer, { awardsAlias: 'my_awards' })
+    const query = {
+      measures: ['Members.count', 'Badges.members'], dimensions: ['Members.branch'], order: { 'Members.branch': 'asc' }
+    } satisfies SemanticQuery
+    expect(await run(query)).toEqual([
+      { 'Members.branch': 'north', 'Members.count': 2, 'Badges.members': 1 },
+      { 'Members.branch': 'south', 'Members.count': 2, 'Badges.members': 1 }
+    ])
+    db.exec('DELETE FROM awards WHERE org = 1')
+    expect(await run(query)).toEqual([
+      { 'Members.branch': 'north', 'Members.count': 2, 'Badges.members': 0 },
+      { 'Members.branch': 'south', 'Members.count': 2, 'Badges.members': 0 }
+    ])
+  })
+
+  it('keeps members whose badge count is zero when filtering the grouped count', async () => {
+    expect(await run({
+      dimensions: ['Members.id'], measures: ['Members.count', 'Badges.members'], order: { 'Members.id': 'asc' },
+      filters: [{ member: 'Badges.members', operator: 'equals', values: [0] }]
+    })).toEqual([
+      { 'Members.id': 'b', 'Members.count': 1, 'Badges.members': 0 },
+      { 'Members.id': 'd', 'Members.count': 1, 'Badges.members': 0 }
+    ])
+  })
+
+  it.each(['Members', 'Loans'])('keeps the preferred badge route through cards to %s', async targetCube => {
+    const { Cards, Badges, Members, Loans } = Object.fromEntries(layer.getAllCubes({ org: 1 }).map(cube => [cube.name, cube]))
+    if (!Badges.joins || !Members.joins || !Loans.joins) throw new Error('Missing library joins')
+    const { source, target } = Badges.joins.Members.on[0]
+    layer.registerCube({ ...Members, joins: { Loans: Members.joins.Loans } })
+    layer.registerCube({ ...Badges, joins: {
+      ...Badges.joins,
+      Cards: { targetCube: 'Cards', relationship: 'belongsTo', preferredFor: [targetCube], on: [{ source, target: cards.member }] }
+    } })
+    const link: CubeJoin = targetCube === 'Members'
+      ? { targetCube, relationship: 'belongsTo', on: [{ source: cards.member, target }] }
+      : { targetCube, relationship: 'hasMany', sqlJoinType: 'inner', on: [{ source: cards.member, target: Loans.joins.Members.on[0].source }] }
+    layer.registerCube({ ...Cards, joins: { [targetCube]: link } })
+    // Both a and c have a badge, but only a has a card.
+    const measures = ['Members.count', 'Badges.members']
+    if (targetCube === 'Loans') measures.push('Loans.count')
+    const member = { 'Members.id': 'a', 'Members.count': 1, 'Badges.members': 1 }
+    expect(await run({ dimensions: ['Members.id'], measures })).toEqual([
+      targetCube === 'Loans' ? { ...member, 'Loans.count': 3 } : member
+    ])
+  })
+
+  it('still requires a badge when grouping by badge or explicitly requesting a match', async () => {
+    const measures = ['Members.count', 'Badges.members']
+    const query = { measures, dimensions: ['Members.id'], order: { 'Members.id': 'asc' } } satisfies SemanticQuery
+    const a = { 'Members.id': 'a', 'Members.count': 1, 'Badges.members': 1 }
+    const c = { ...a, 'Members.id': 'c' }
+    expect(await run({ measures, dimensions: ['Members.id', 'Badges.id'], order: { ...query.order, 'Badges.id': 'asc' } })).toEqual([
+      { ...a, 'Badges.id': 'gold' }, { ...a, 'Badges.id': 'silver' }, { ...c, 'Badges.id': 'gold' }
+    ])
+    const badges = layer.getCube('Badges', { org: 1 })
+    if (!badges?.joins) throw new Error('Missing badge joins')
+    layer.registerCube({ ...badges, joins: { Members: { ...badges.joins.Members, sqlJoinType: 'inner' } } })
+    expect(await run(query)).toEqual([a, c])
   })
 
   it('uses the registered member joins when a badge references the original cube', async () => {

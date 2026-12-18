@@ -10,7 +10,7 @@
 
 import { Column, is, type AnyColumn } from 'drizzle-orm'
 import { getJoinType, getPrimaryKeyDimensions, hasOwnComparison, ownsColumn, resolveCubeReference } from '../cube-utils.js'
-import type { Cube, SemanticQuery } from '../types/index.js'
+import type { Cube, CubeJoin, SemanticQuery } from '../types/index.js'
 import { flattenFilters } from '../filter-cache.js'
 import { measuresInFilters } from '../measure-classification.js'
 import { JoinPathResolver } from '../resolvers/join-path-resolver.js'
@@ -67,15 +67,20 @@ export function optionalCountCollection(query: SemanticQuery, a: string, b: stri
   if (collection.relationship !== 'hasMany' || getJoinType(collection.relationship, collection.sqlJoinType) !== 'left' ||
       lookup.relationship !== 'belongsTo' || lookup.sqlJoinType ||
       flattenFilters(query.filters ?? []).some(filter => filter.member.startsWith(`${child}.`))) return
+  if (hasInverseKeys(collection, lookup)) return { parent, child, collection }
+}
+
+/** Match the full set of equality keys, including repeated pairs, in either declaration order. */
+export function hasInverseKeys(collection: CubeJoin, lookup: CubeJoin): boolean {
   if (collection.through || lookup.through || !collection.on.length || collection.on.length !== lookup.on.length ||
-      hasOwnComparison(collection.on) || hasOwnComparison(lookup.on)) return
+      hasOwnComparison(collection.on) || hasOwnComparison(lookup.on)) return false
   const unmatched = [...lookup.on]
   for (const { source, target } of collection.on) {
     const index = unmatched.findIndex(key => sameColumn(source, key.target) && sameColumn(target, key.source))
-    if (index < 0) return
+    if (index < 0) return false
     unmatched.splice(index, 1)
   }
-  return { parent, child, collection }
+  return true
 }
 
 /** The joins that lead from the primary cube to a cube in a join plan, in order. */
