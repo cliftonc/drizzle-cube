@@ -27,7 +27,7 @@ import { withServerGroups } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { multiFactFilterDiagnostic } from './logical-plan/multi-fact-merge.js'
-import { measureDependencies } from './measure-classification.js'
+import { measureDependencies, measureForFilter } from './measure-classification.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
@@ -222,7 +222,7 @@ function validateStepFilterMembers(
   for (const member of new Set(flattenFilters(stepFilters).map(filter => filter.member))) {
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
-    if (cube?.measures?.[fieldName] && !cube.dimensions?.[fieldName]) {
+    if (measureForFilter(cube, fieldName)) {
       errors.push('server.validation.query.stepFilterIsMeasure', { member })
     } else if (readCube && cubeName !== readCube) {
       errors.push('server.validation.query.stepFilterOnOtherCube', { member, cube: readCube })
@@ -437,7 +437,10 @@ function validateMeasureFeatures(
   cubes: Map<string, Cube>,
   errors: ValidationErrors
 ): void {
-  const filtered = flattenFilters(query.filters ?? []).map(filter => filter.member)
+  const filtered = flattenFilters(query.filters ?? []).map(filter => filter.member).filter(member => {
+    const [cubeName, field] = member.split('.')
+    return measureForFilter(cubes.get(cubeName), field)
+  })
   for (const member of measureDependencies(cubes, [...(query.measures ?? []), ...filtered])) {
     const [cubeName, fieldName] = member.split('.')
     const measure = cubes.get(cubeName)?.measures?.[fieldName]
@@ -693,7 +696,7 @@ function validateUngroupedMeasureFilters(
   for (const { member } of flattenFilters(query.filters ?? [])) {
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
-    if (cube?.measures[fieldName] && !cube.dimensions[fieldName]) {
+    if (measureForFilter(cube, fieldName)) {
       errors.push('server.validation.query.ungroupedIncompatibleMeasureFilter', { member })
     }
   }
@@ -920,7 +923,7 @@ function validateOrGroupMemberKinds(
   for (const { member } of flattenFilters(orFilters)) {
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
-    if (cube?.measures[fieldName]) measures.push(member)
+    if (measureForFilter(cube, fieldName)) measures.push(member)
     else if (cube?.dimensions[fieldName]) dimensions.push(member)
   }
   if (measures.length > 0 && dimensions.length > 0) {

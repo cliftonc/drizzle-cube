@@ -2,7 +2,7 @@ import { and, type AnyColumn, Column, eq, exists, getTableColumns, getTableName,
 
 import type { TimeJoin } from '../../builders/cte-builder.js'
 import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, resolveCubeBase } from '../../cube-utils.js'
-import { isPostAggregationWindow, isWindowFunction, totalsOfOtherCubes } from '../../measure-classification.js'
+import { isPostAggregationWindow, isWindowFunction, measureForFilter, totalsOfOtherCubes } from '../../measure-classification.js'
 import { getMemberReferences } from '../../template-substitution.js'
 import { flattenFilters, getFilterKey } from '../../filter-cache.js'
 import type { BaseQueryDefinition, Cube, Filter, FilterCondition, Measure, PhysicalQueryPlan, PreAggregationCTEInfo, QueryContext, SemanticQuery } from '../../types/index.js'
@@ -679,7 +679,7 @@ function buildTests(
   deps: PhysicalBuildDependencies,
   ownFiltersToo = false
 ): PreAggregationCTEInfo['tests'] {
-  const tested = ownFiltersToo ? flattenFilters(query.filters ?? []).filter(({ member }) => !cube.measures[member.split('.')[1]]) : filtersAcrossCubes(query)
+  const tested = ownFiltersToo ? flattenFilters(query.filters ?? []).filter(({ member }) => !measureForFilter(cube, member.split('.')[1])) : filtersAcrossCubes(query)
   const filters = new Map(tested.filter(({ member }) => member.startsWith(`${cube.name}.`)).map(filter => [getFilterKey(filter), filter]))
   // Without a key that is never empty, only this tells a linked row from a missing one
   const linked = joinKeys.every(key => key.compare) ? [{ filterKey: LINKED, name: LINKED, condition: sql`1 = 1`, whenMissing: false }] : []
@@ -707,7 +707,7 @@ function cubesFilteredApart(queryPlan: PhysicalQueryPlan, query: SemanticQuery):
 function filtersRecordsOf(cube: Cube, query: SemanticQuery): boolean {
   const onRecords = (filter: Filter): boolean => 'and' in filter && filter.and
     ? filter.and.some(onRecords)
-    : flattenFilters([filter]).every(({ member }) => member.startsWith(`${cube.name}.`) && !cube.measures[member.slice(cube.name.length + 1)])
+    : flattenFilters([filter]).every(({ member }) => member.startsWith(`${cube.name}.`) && !measureForFilter(cube, member.slice(cube.name.length + 1)))
   return Boolean(query.filters?.some(onRecords) ||
     query.timeDimensions?.some(({ dimension, dateRange }) => Boolean(dateRange) && dimension.startsWith(`${cube.name}.`)))
 }

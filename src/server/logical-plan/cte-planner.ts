@@ -19,7 +19,7 @@ import type {
   PreAggregationCTEInfo
 } from '../types/index.js'
 import { hasOwnComparison, resolveCubeBase } from '../cube-utils.js'
-import { categorizeForPostAggregation } from '../measure-classification.js'
+import { categorizeForPostAggregation, measureForFilter } from '../measure-classification.js'
 import { getCountColumn } from '../count-measure.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { flattenFilters } from '../filter-cache.js'
@@ -624,7 +624,7 @@ export class CTEPlanner {
       if (cubeName === targetCube.name) {
         // Only include if this is actually a measure, not a dimension
         // Dimension filters should not trigger CTE creation
-        if (targetCube.measures && targetCube.measures[fieldName]) {
+        if (measureForFilter(targetCube, fieldName)) {
           measures.push(memberName)
         }
         // Dimension filters are intentionally excluded - they don't cause fan-out

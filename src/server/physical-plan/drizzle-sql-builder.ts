@@ -32,6 +32,7 @@ import { resolveSqlExpression, resolveJunctionSecurity } from '../cube-utils.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import { getFilterKey, getTimeDimensionFilterKey, flattenFilters } from '../filter-cache.js'
 import { buildSemiJoinCondition, buildCubeSemiJoin, existenceKeyPairs, toKeyPairs } from './semi-join.js'
+import { measureForFilter } from '../measure-classification.js'
 import { refusal } from '../validation-diagnostic.js'
 import { DateTimeBuilder } from '../builders/date-time-builder.js'
 import { FilterBuilder } from '../builders/filter-builder.js'
@@ -431,7 +432,7 @@ export class DrizzleSqlBuilder {
 
     // Find the field in dimensions or measures
     const dimension = cube.dimensions[fieldKey]
-    const measure = cube.measures[fieldKey]
+    const measure = measureForFilter(cube, fieldKey)
     const field = dimension || measure
     if (!field) return null
 

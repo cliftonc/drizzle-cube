@@ -11,7 +11,7 @@ import type {
   QueryableRelation,
   SemanticQuery
 } from '../types/index.js'
-import { measureDependencies } from '../measure-classification.js'
+import { measureDependencies, measureForFilter } from '../measure-classification.js'
 import { isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
 import { relationName, resolveCubeBase } from '../cube-utils.js'
@@ -74,7 +74,7 @@ export function splitExistenceFilters(
 
   const isMeasure = (member: string) => {
     const [cubeName, field] = member.split('.')
-    return Boolean(cubes.get(cubeName)?.measures?.[field])
+    return Boolean(measureForFilter(cubes.get(cubeName), field))
   }
   const measureFilters = cubeFilters.filter(({ conditions }) => conditions.some(condition => isMeasure(condition.member)))
   const usedCubes = analyzeCubeUsage({ ...query, filters: [...kept, ...measureFilters.map(({ filter }) => filter)] })
@@ -243,7 +243,7 @@ export function canPassWithoutRecord(cube: Cube, filters: Filter[], context: Que
     if ('or' in filter && filter.or) return filter.or.some(canPass)
     const condition = filter as FilterCondition
     const [cubeName, field] = condition.member.split('.')
-    return cubeName !== cube.name || Boolean(cube.measures[field]) || resultWithoutRecord(cube, condition, context) !== false
+    return cubeName !== cube.name || Boolean(measureForFilter(cube, field)) || resultWithoutRecord(cube, condition, context) !== false
   }
   return filters.every(canPass)
 }

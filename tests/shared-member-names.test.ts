@@ -59,6 +59,7 @@ const cubes = new Map<string, Cube>([
       active: { name: 'active', type: 'boolean', sql: employees.active }
     },
     measures: {
+      count: { name: 'count', type: 'count', sql: employees.id },
       total: { name: 'total', type: 'sum', sql: employees.salary },
       // Named like a dimension, the primary key, and the column that joins the cube
       id: { name: 'id', type: 'sum', sql: employees.salary },
@@ -99,6 +100,35 @@ describe('Measures that share a name', () => {
     it.each(['salary', 'id', employees.departmentId.name])('%s', async measure => {
       expect(await totals(measure, query)).toEqual(await totals('total', query))
     })
+  })
+
+  it('filters staff before counting both sides of a left join when a measure has the same name', async () => {
+    const { data } = await executor.execute(cubes, {
+      dimensions: ['Departments.id'],
+      measures: ['Departments.count', 'Staff.count'],
+      filters: [{ member: 'Staff.salary', operator: 'lt', values: [80000] }]
+    }, testSecurityContexts.org1)
+
+    // Marketing has two qualifying salaries (72000 and 68000), but their sum exceeds the threshold.
+    const counts = data.map(row => [Number(row['Departments.count']), Number(row['Staff.count'])])
+    expect(counts.filter(([, staff]) => staff > 0).sort()).toEqual([[1, 1], [1, 1], [1, 1], [1, 2]])
+    expect(counts).toContainEqual([0, 0])
+  })
+
+  it('filters the dimension while selecting its namesake measure and filtering a separate total', async () => {
+    const totalsAt = async (total: number) => {
+      const { data } = await executor.execute(cubes, {
+        measures: ['Staff.salary'],
+        filters: [
+          { member: 'Staff.salary', operator: 'equals', values: [95000] },
+          { member: 'Staff.total', operator: 'equals', values: [total] }
+        ]
+      }, testSecurityContexts.org1)
+      return data.map(row => Number(row['Staff.salary']))
+    }
+
+    expect(await totalsAt(190000)).toEqual([190000])
+    expect(await totalsAt(95000)).toEqual([])
   })
 
   it('groups by a dimension named like the column that joins its cube', async () => {

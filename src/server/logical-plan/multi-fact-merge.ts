@@ -11,6 +11,7 @@
 import type { Cube } from '../types/index.js'
 import type { Filter, SemanticQuery } from '../types/query.js'
 import { resolveCubeReference } from '../cube-utils.js'
+import { measureForFilter } from '../measure-classification.js'
 import { flattenFilters } from '../filter-cache.js'
 import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 
@@ -115,7 +116,7 @@ export function multiFactFilterDiagnostic(
 
   const isTotal = (member: string) => {
     const [cubeName, field] = member.split('.')
-    return Boolean(cubes.get(cubeName)?.measures[field]) && !cubes.get(cubeName)?.dimensions[field]
+    return Boolean(measureForFilter(cubes.get(cubeName), field))
   }
   const acrossCubes = new Set(query.filters.flatMap(filter =>
     membersOfOrGroupsAcrossCubes(filter, merge.sharedDimensionCubeName, isTotal)))

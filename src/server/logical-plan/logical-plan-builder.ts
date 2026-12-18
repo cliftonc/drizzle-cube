@@ -19,7 +19,7 @@ import type { SemanticQuery } from '../types/query.js'
 import { resolveCubeBase, resolveCubeReference } from '../cube-utils.js'
 import { flattenFilters } from '../filter-cache.js'
 import type { LogicalPlanner } from './logical-planner.js'
-import { hasPostAggregationWindows, selectWindowMembers, withFormulaTotals } from '../measure-classification.js'
+import { hasPostAggregationWindows, measureForFilter, selectWindowMembers, withFormulaTotals } from '../measure-classification.js'
 import { t } from '../../i18n/runtime.js'
 import {
   buildMeasureRefs,
@@ -555,10 +555,10 @@ export class LogicalPlanBuilder {
 
     const groupNodes: LogicalNode[] = []
     // A filter on a total of the shared cube needs that total over the cube's own records
-    const { measures, dimensions } = cubes.get(sharedDimensionCubeName)!
+    const sharedCube = cubes.get(sharedDimensionCubeName)!
     const sharedTotals = [...new Set(flattenFilters(query.filters ?? []).map(filter => filter.member))].filter(member => {
       const [cubeName, field] = member.split('.')
-      return cubeName === sharedDimensionCubeName && Boolean(measures[field]) && !dimensions[field]
+      return cubeName === sharedDimensionCubeName && Boolean(measureForFilter(sharedCube, field))
     })
     for (const measureCubeName of [...measureCubeNames, ...(sharedTotals.length > 0 ? [sharedDimensionCubeName] : [])]) {
       const groupMeasures = [...query.measures ?? [], ...sharedTotals].filter(
@@ -829,7 +829,7 @@ export class LogicalPlanBuilder {
   ): boolean {
     const hasMeasureMember = (member: string): boolean => {
       const [memberCube, localName] = member.split('.')
-      return memberCube === cubeName && Boolean(cube.measures?.[localName])
+      return memberCube === cubeName && Boolean(measureForFilter(cube, localName))
     }
 
     const walk = (filters?: SemanticQuery['filters']): boolean => {

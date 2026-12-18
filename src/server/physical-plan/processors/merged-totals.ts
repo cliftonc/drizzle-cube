@@ -4,7 +4,7 @@ import { relationName, resolveCubeBase } from '../../cube-utils.js'
 import { aliasedRelationNames } from '../join-relation.js'
 import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
-import { isPostAggregationWindow, measureDependencies } from '../../measure-classification.js'
+import { isPostAggregationWindow, measureDependencies, measureForFilter } from '../../measure-classification.js'
 import { CalculatedMeasureResolver } from '../../resolvers/calculated-measure-resolver.js'
 import type { Cube, Filter, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
@@ -78,10 +78,9 @@ export function measuresInFilters(filters: Filter[] | undefined, cubes: Map<stri
   })
 }
 
-/** A dimension and a measure may share a name. A filter on it means the dimension. */
 function isMeasureFilter(filter: Extract<Filter, { member: string }>, cubes: Map<string, Cube>): boolean {
   const [cubeName, field] = filter.member.split('.')
-  return Boolean(cubes.get(cubeName)?.measures?.[field]) && !cubes.get(cubeName)?.dimensions?.[field]
+  return Boolean(measureForFilter(cubes.get(cubeName), field))
 }
 
 /**

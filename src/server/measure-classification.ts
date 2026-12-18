@@ -23,6 +23,11 @@ export const WINDOW_FUNCTION_TYPES = [
   'ntile', 'firstValue', 'lastValue', 'movingAvg', 'movingSum'
 ] as const
 
+/** A filter on a name shared by a dimension and a measure refers to the dimension. */
+export function measureForFilter(cube: Cube | undefined, field: string): Measure | undefined {
+  return cube?.dimensions?.[field] ? undefined : cube?.measures?.[field]
+}
+
 /** Check if a measure type is a window function. */
 export function isWindowFunction(measureType: string): boolean {
   return (WINDOW_FUNCTION_TYPES as readonly string[]).includes(measureType)
