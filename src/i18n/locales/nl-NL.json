@@ -975,6 +975,8 @@
   "server.validation.query.keyIgnoredInAnalysisMode": "Een {mode}-query past '{key}' op het hoogste niveau niet toe. Verwijder het uit de query.",
   "server.validation.query.unknownQueryKey": "Onbekende querysleutel '{key}'. Een query accepteert: {keys}.",
   "server.validation.query.timeZoneNotSupported": "Tijdzone {timezone} wordt niet ondersteund. Resultaten zijn in UTC: verwijder 'timezone' of zet het op 'UTC'.",
+  "server.validation.query.invalidTimeZone": "Tijdzone {timezone} is geen geldige IANA-tijdzonenaam, zoals 'UTC' of 'Europe/Amsterdam'.",
+  "server.validation.query.invalidRowCount": "'{key}' moet een geheel aantal rijen zijn, 0 of meer, niet {value}.",
   "server.validation.query.incompleteAnalysisConfig": "De {mode}-configuratie is onvolledig en zou worden genegeerd. Vereist: {fields}",
   "server.validation.query.segmentsNotSupported": "Segmenten worden niet ondersteund: {segments}. Gebruik filters.",
   "server.validation.query.windowMemberNotSelected": "Venstermeting '{measure}' gebruikt '{member}', maar de query selecteert dat niet. Voeg het toe aan de query of pas de windowConfig van de meting aan.",

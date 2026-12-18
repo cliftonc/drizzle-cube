@@ -133,6 +133,18 @@ const REFUSED: Refused[] = [
   ['a time zone other than UTC',
     { measures: ['Employees.count'], timezone: 'America/New_York' } as unknown as SemanticQuery,
     [{ code: query('timeZoneNotSupported'), members: [] }]],
+  ['a time zone that does not exist',
+    { measures: ['Employees.count'], timezone: 'Not/AZone' } as unknown as SemanticQuery,
+    [{ code: query('invalidTimeZone'), members: [] }]],
+  ['a limit that is not a whole number of rows',
+    { measures: ['Employees.count'], limit: -1 },
+    [{ code: query('invalidRowCount'), members: [] }]],
+  ['a time dimension without a date range beside a funnel, which reads only its steps',
+    { funnel: { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [
+      { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },
+      { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
+    ] }, timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'month' }] },
+    [{ code: query('keyIgnoredInAnalysisMode'), members: ['Employees.createdAt'] }]],
   ['analysis members named with more than two parts',
     { funnel: { bindingKey: [{ cube: 'Employees', dimension: 'Employees.id.extra' }], timeDimension: 'Employees.createdAt.month', steps: [
       { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },
@@ -393,8 +405,9 @@ describe('validateQuery of the semantic layer', () => {
   })
 
   it('returns a validation result for a negative limit', () => {
+    // Refused before building SQL, which used to fail with only the dry-run reason
     expect(validate({ measures: ['Employees.count'], limit: -1 })).toMatchObject({ isValid: false,
-      reasons: [{ code: 'server.validation.ai.dryRunFailed' }] })
+      reasons: [{ code: 'server.validation.query.invalidRowCount' }] })
   })
 
   it('validates a filter-only time dimension on the same fact join as execution', async () => {

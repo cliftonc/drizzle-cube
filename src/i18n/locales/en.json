@@ -975,6 +975,8 @@
   "server.validation.query.keyIgnoredInAnalysisMode": "A {mode} query does not apply top-level '{key}'. Remove it from the query.",
   "server.validation.query.unknownQueryKey": "Unknown query key '{key}'. A query takes: {keys}.",
   "server.validation.query.timeZoneNotSupported": "Time zone {timezone} is not supported. Results are in UTC: remove 'timezone' or set it to 'UTC'.",
+  "server.validation.query.invalidTimeZone": "Time zone {timezone} is not a valid IANA time zone name, such as 'UTC' or 'Europe/London'.",
+  "server.validation.query.invalidRowCount": "'{key}' must be a whole number of rows, 0 or more, not {value}.",
   "server.validation.query.incompleteAnalysisConfig": "The {mode} configuration is incomplete and would be ignored. It needs: {fields}",
   "server.validation.query.segmentsNotSupported": "Segments are not supported: {segments}. Use filters instead.",
   "server.validation.query.windowMemberNotSelected": "Window measure '{measure}' uses '{member}', which the query does not select. Add it to the query, or change the measure's windowConfig.",

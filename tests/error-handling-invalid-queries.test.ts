@@ -254,19 +254,16 @@ describe('Error Handling - Invalid Query Structures', () => {
       expect(result.errors).toHaveLength(0)
     })
 
-    // Note: The current validation system doesn't validate data types for limit/offset/granularity
-    // These would cause runtime errors later during query execution rather than validation errors
-    it('should validate query structure but not data types at validation stage', () => {
-      // The current validator focuses on field existence, not data type validation
-      // Data type errors would surface during query execution
+    // A limit or offset must be a whole number of rows, as in Cube.js, so a wrong type is refused before any SQL runs
+    it('should refuse a limit that is not a number of rows at validation stage', () => {
       const query: SemanticQuery = {
         measures: ['Employees.count'],
-        limit: 'string' as any // This would fail at execution time, not validation time
+        limit: 'string' as any
       }
-      
-      // Current validation system doesn't check data types, so this passes validation
+
       const result = compiler.validateQuery(query, SINGLE_TENANT_CONTEXT)
-      expect(result.isValid).toBe(true) // Validation only checks field existence
+      expect(result.isValid).toBe(false)
+      expect(result.errors.join(' ')).toContain("'limit'")
     })
   })
 

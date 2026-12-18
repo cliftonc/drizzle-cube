@@ -1024,6 +1024,27 @@ describe('Silent query drops', () => {
       }
     })
 
+    it('refuses a time zone that does not exist, apart from one it does not support', () => {
+      const unknown = validate(loose({ measures: ['Employees.count'], timezone: 'Not/AZone' })).errors.join(' ')
+      const valid = validate(loose({ measures: ['Employees.count'], timezone: 'America/New_York' })).errors.join(' ')
+      expect(unknown).toContain('not a valid')
+      expect(valid).not.toContain('not a valid')
+    })
+
+    it('refuses a limit or offset that is not a whole number of rows', async () => {
+      // SQLite read LIMIT -1 as no limit and returned every row; Postgres refused it with its own error.
+      for (const [key, value] of [['limit', -1], ['limit', 1.5], ['limit', 'ten'], ['offset', -1], ['offset', 2.5]] as const) {
+        await refusedFor(loose({ measures: ['Employees.count'], dimensions: ['Employees.name'], [key]: value }), `'${key}'`)
+      }
+    })
+
+    it('still applies a whole-number limit and offset', async () => {
+      const names: SemanticQuery = { measures: ['Employees.count'], dimensions: ['Employees.name'], order: { 'Employees.name': 'asc' } }
+      const all = (await run(names)).data
+      expect((await run({ ...names, limit: 2 })).data).toEqual(all.slice(0, 2))
+      expect((await run({ ...names, limit: 2, offset: 1 })).data).toEqual(all.slice(1, 3))
+    })
+
     const events = { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' }
     const busy: Filter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [100] }
     const funnel: SemanticQuery = { funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter: busy }] } }
@@ -1041,7 +1062,9 @@ describe('Silent query drops', () => {
       ['order', { order: { 'Nope.member': 'asc' } }],
       ['limit', { limit: 1 }],
       ['offset', { offset: 1 }],
-      ['total', { total: true }]
+      ['total', { total: true }],
+      ['timeDimensions', { timeDimensions: [{ dimension: 'Productivity.date', granularity: 'month' }] }],
+      ['fillMissingDatesValue', { fillMissingDatesValue: 0 }]
     ]
 
     it('refuses a top-level key that a funnel, flow or retention does not read', async () => {
@@ -1058,8 +1081,15 @@ describe('Silent query drops', () => {
       await refusedFor(loose({ ...funnel, measures: ['Productivity.recordCount'] }), "'measures'")
     })
 
+    it('gives a dated time dimension beside an analysis one error, not two', () => {
+      const dated = loose({ ...funnel, timeDimensions: [{ dimension: 'Productivity.date', dateRange: ['2024-01-01', '2024-12-31'] }] })
+      expect(validate(dated).errors).toHaveLength(1)
+      expect(validate(dated).errors.join(' ')).not.toContain("'timeDimensions'")
+    })
+
     it('still runs an analysis beside empty keys that ask for nothing', async () => {
-      const empty = { measures: [], dimensions: [], segments: [], order: {}, total: false }
+      const empty = { measures: [], dimensions: [], segments: [], order: {}, total: false,
+        timeDimensions: [{ dimension: 'Productivity.date' }], ungrouped: false, fillMissingDatesValue: null }
       for (const [mode, analysis] of analyses) {
         expect(validate(loose({ ...analysis, ...empty })).errors, mode).toEqual([])
       }
