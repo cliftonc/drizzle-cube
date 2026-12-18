@@ -6,6 +6,7 @@
 import { sql } from 'drizzle-orm'
 import { databendTestSchema, employees, departments, productivity, timeEntries, analyticsPages, teams, employeeTeams, products, sales, inventory } from './schema'
 import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData, enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
+import { analyticsPageRows } from '../shared-seed'
 
 // Dynamic imports for Databend since it's an optional peer dependency
 let drizzleFn: any
@@ -304,38 +305,7 @@ export async function setupDatabendTestData(db: any) {
   await db.insert(employeeTeams).values(updatedEmployeeTeams)
 
   // Insert analytics pages data
-  const analyticsData = [
-    {
-      id: 1,
-      name: 'Employee Dashboard',
-      organisationId: 1,
-      createdAt: new Date('2024-01-01'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'employees-count', x: 0, y: 0, w: 6, h: 3 },
-          { i: 'avg-salary', x: 6, y: 0, w: 6, h: 3 },
-        ],
-        portlets: [
-          { id: 'employees-count', type: 'metric', title: 'Total Employees' },
-          { id: 'avg-salary', type: 'metric', title: 'Average Salary' }
-        ]
-      })
-    },
-    {
-      id: 2,
-      name: 'Productivity Analytics',
-      organisationId: 1,
-      createdAt: new Date('2024-01-15'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'productivity-chart', x: 0, y: 0, w: 12, h: 6 },
-        ],
-        portlets: [
-          { id: 'productivity-chart', type: 'chart', title: 'Lines of Code Over Time' }
-        ]
-      })
-    }
-  ]
+  const analyticsData = analyticsPageRows.map((page, index) => ({ id: index + 1, ...page }))
 
   await db.insert(analyticsPages).values(analyticsData)
 
