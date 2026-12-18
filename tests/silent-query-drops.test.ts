@@ -1002,13 +1002,16 @@ describe('Silent query drops', () => {
     const count: SemanticQuery = { measures: ['Employees.count'] }
     const daily: SemanticQuery = { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }] }
     const warning = (code: string, message: string) => ({ code, severity: 'warning', message })
+    /** A flow lists its nodes and links in no set order; DuckDB returns them in a different order each run. */
+    const inAnyOrder = (rows: Record<string, unknown>[]) => rows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) =>
+      [key, Array.isArray(value) ? value.map(item => JSON.stringify(item)).sort() : value])))
     /** Accepted, and where the engine runs the query, the same rows as without the extra keys, and these warnings. */
     const ranAsWithout = async (query: SemanticQuery, extra: object, warnings: unknown[] | undefined, runsHere = true) => {
       const label = JSON.stringify(extra)
       expect(validate(loose({ ...query, ...extra })).errors, label).toEqual([])
       if (!runsHere) return
       const result = await run(loose({ ...query, ...extra }))
-      expect(result.data, label).toEqual((await run(query)).data)
+      expect(inAnyOrder(result.data), label).toEqual(inAnyOrder((await run(query)).data))
       expect(result.warnings, label).toEqual(warnings)
     }
 
