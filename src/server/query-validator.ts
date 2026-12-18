@@ -496,39 +496,7 @@ function validateTimeDimensions(
   if (!query.timeDimensions) return
 
   for (const timeDimension of query.timeDimensions) {
-    const [cubeName, fieldName] = timeDimension.dimension.split('.')
-
-    if (!cubeName || !fieldName) {
-      errors.push('server.validation.query.invalidTimeDimensionFormat', { dimension: timeDimension.dimension }, [timeDimension.dimension])
-      continue
-    }
-
-    referencedCubes.add(cubeName)
-    if (refuseLongMemberPath(timeDimension.dimension, cubes, errors)) continue
-
-    const cube = cubes.get(cubeName)
-    if (!cube) {
-      errors.pushMissingMember('timeDimension', timeDimension.dimension,
-        'server.validation.query.cubeNotFoundForTimeDimension', { cubeName, dimension: timeDimension.dimension })
-      continue
-    }
-
-    // timeDimensions reference dimensions
-    if (!cube.dimensions[fieldName]) {
-      errors.pushMissingMember('timeDimension', timeDimension.dimension,
-        'server.validation.query.timeDimensionNotFound', { fieldName, cubeName })
-    }
-
-    // Without this, the SQL builder would group by the raw time
-    if (timeDimension.granularity && !Object.hasOwn(GRANULARITIES, timeDimension.granularity)) {
-      errors.push('server.validation.query.invalidGranularity', {
-        dimension: timeDimension.dimension,
-        granularity: JSON.stringify(timeDimension.granularity),
-        granularities: Object.keys(GRANULARITIES).join(', ')
-      }, [timeDimension.dimension])
-    }
-
-    validateTimeDimensionRanges(timeDimension, errors)
+    validateTimeDimension(timeDimension, cubes, errors, referencedCubes)
   }
 
   if (query.timeDimensions.filter(timeDimension => (timeDimension.compareDateRange?.length ?? 0) >= 2).length > 1) {
@@ -536,6 +504,51 @@ function validateTimeDimensions(
   }
 
   validateGranularityLessTimeDimensions(query, errors)
+}
+
+/** Check one timeDimension's member, granularity and date ranges. */
+function validateTimeDimension(
+  timeDimension: TimeDimension,
+  cubes: Map<string, Cube>,
+  errors: ValidationErrors,
+  referencedCubes: Set<string>
+): void {
+  const [cubeName, fieldName] = timeDimension.dimension.split('.')
+
+  if (!cubeName || !fieldName) {
+    errors.push('server.validation.query.invalidTimeDimensionFormat', { dimension: timeDimension.dimension }, [timeDimension.dimension])
+    return
+  }
+
+  referencedCubes.add(cubeName)
+  if (refuseLongMemberPath(timeDimension.dimension, cubes, errors)) return
+
+  const cube = cubes.get(cubeName)
+  if (!cube) {
+    errors.pushMissingMember('timeDimension', timeDimension.dimension,
+      'server.validation.query.cubeNotFoundForTimeDimension', { cubeName, dimension: timeDimension.dimension })
+    return
+  }
+
+  // timeDimensions reference dimensions
+  if (!cube.dimensions[fieldName]) {
+    errors.pushMissingMember('timeDimension', timeDimension.dimension,
+      'server.validation.query.timeDimensionNotFound', { fieldName, cubeName })
+  }
+
+  validateGranularity(timeDimension, errors)
+  validateTimeDimensionRanges(timeDimension, errors)
+}
+
+/** Without this, the SQL builder would group by the raw time */
+function validateGranularity(timeDimension: TimeDimension, errors: ValidationErrors): void {
+  if (timeDimension.granularity && !Object.hasOwn(GRANULARITIES, timeDimension.granularity)) {
+    errors.push('server.validation.query.invalidGranularity', {
+      dimension: timeDimension.dimension,
+      granularity: JSON.stringify(timeDimension.granularity),
+      granularities: Object.keys(GRANULARITIES).join(', ')
+    }, [timeDimension.dimension])
+  }
 }
 
 /** Relative-range examples quoted in date-range error messages. */
