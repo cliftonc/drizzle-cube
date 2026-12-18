@@ -1080,6 +1080,57 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     }
   })
 
+  it('keeps every member and branch of a branch measure when adding the number of members with badges', async () => {
+    const m = 'Members.count', b = 'Badges.members', br = 'Branches.count', branch = 'Branches.id', id = 'Members.id'
+    // Each visible member or branch, the visible members, those of them with a visible badge, and the visible branches.
+    const held = '(SELECT aw.member FROM badges bd JOIN awards aw ON aw.badge = bd.id AND aw.org = bd.org WHERE bd.org = 1) held'
+    const counts = `count(DISTINCT mb.id) AS "${m}", count(DISTINCT held.member) AS "${b}", count(DISTINCT br.id) AS "${br}"`
+    const fromBranches = `FROM branches br LEFT JOIN members mb ON mb.branch = br.id AND mb.org = 1 LEFT JOIN ${held} ON held.member = mb.id WHERE br.org = 1`
+    const fromMembers = `FROM members mb LEFT JOIN branches br ON br.id = mb.branch AND br.org = 1 LEFT JOIN ${held} ON held.member = mb.id WHERE mb.org = 1`
+    const total = [{ [m]: 4, [b]: 2, [br]: 3 }]
+    const byBranch = [
+      { [branch]: 'empty', [m]: 0, [b]: 0, [br]: 1 },
+      { [branch]: 'north', [m]: 2, [b]: 1, [br]: 1 },
+      { [branch]: 'south', [m]: 2, [b]: 1, [br]: 1 }
+    ]
+    // Members b and d have no badge.
+    const byMember = [
+      { [id]: 'a', [m]: 1, [b]: 1, [br]: 1 },
+      { [id]: 'b', [m]: 1, [b]: 0, [br]: 1 },
+      { [id]: 'c', [m]: 1, [b]: 1, [br]: 1 },
+      { [id]: 'd', [m]: 1, [b]: 0, [br]: 1 }
+    ]
+    expect(db.prepare(`SELECT ${counts} ${fromBranches}`).all()).toEqual(total)
+    expect(db.prepare(`SELECT br.id AS "${branch}", ${counts} ${fromBranches} GROUP BY br.id ORDER BY br.id`).all()).toEqual(byBranch)
+    expect(db.prepare(`SELECT mb.id AS "${id}", ${counts} ${fromMembers} GROUP BY mb.id ORDER BY mb.id`).all()).toEqual(byMember)
+
+    const memberBranch = byBranch.slice(1).map(({ [branch]: name, ...totals }) => ({ 'Members.branch': name, ...totals }))
+    const shapes: Array<[SemanticQuery, Array<Record<string, unknown>>]> = [
+      [{}, total],
+      [{ dimensions: [branch], order: { [branch]: 'asc' } }, byBranch],
+      [{ dimensions: ['Members.branch'], order: { 'Members.branch': 'asc' } }, memberBranch],
+      [{ dimensions: [id], order: { [id]: 'asc' } }, byMember]
+    ]
+    const without = (rows: Array<Record<string, unknown>>, measure: string) => rows.map(({ [measure]: _, ...row }) => row)
+    for (const [query, rows] of shapes) {
+      // Each measure has these values without the badge count, and the control without a branch measure keeps its own.
+      expect(await run({ ...query, measures: [m, br] })).toEqual(without(rows, b))
+      expect(await run({ ...query, measures: [m, b] })).toEqual(without(rows, br))
+      for (const measures of [[m, b, br], [m, br, b], [b, m, br], [b, br, m], [br, m, b], [br, b, m]]) {
+        expect(await run({ ...query, measures })).toEqual(rows)
+      }
+    }
+
+    // A sum over the branches keeps each branch's own budget, which the members and badges joined to it repeat.
+    const budget = 'Branches.budget'
+    const budgets = [{ [branch]: 'empty', [budget]: 40 }, { [branch]: 'north', [budget]: 100 }, { [branch]: 'south', [budget]: 100 }]
+    expect(db.prepare(`SELECT id AS "${branch}", budget AS "${budget}" FROM branches WHERE org = 1 ORDER BY id`).all()).toEqual(budgets)
+    const byBranchBudget = byBranch.map(({ [br]: _, ...row }, at) => ({ ...row, ...budgets[at] }))
+    const query = { dimensions: [branch], order: { [branch]: 'asc' } } satisfies SemanticQuery
+    expect(await run({ ...query, measures: [m, budget] })).toEqual(without(byBranchBudget, b))
+    for (const measures of [[m, b, budget], [budget, b, m]]) expect(await run({ ...query, measures })).toEqual(byBranchBudget)
+  })
+
   it('keeps members whose badge count is zero when filtering the grouped count', async () => {
     expect(await run({
       dimensions: ['Members.id'], measures: ['Members.count', 'Badges.members'], order: { 'Members.id': 'asc' },

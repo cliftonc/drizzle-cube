@@ -245,7 +245,8 @@ export class LogicalPlanBuilder {
 
   /**
    * Start a query with an optional assignment where the assignment's parent and
-   * the cubes it looks up for groups start without it, so that grouping by such
+   * the cubes it looks up start without the assignment's measures, so that the
+   * other measures count the same records as without them, and grouping by such
    * a cube counts the same records as grouping by the parent's own key to it.
    *
    * @param parent - The parent that the assignment looks up
@@ -260,8 +261,10 @@ export class LogicalPlanBuilder {
     cubeNames: string[],
     joinsFromAssignment: PlannedJoin[]
   ): { start: Cube; joins: PlannedJoin[] } | undefined {
-    const grouped = new Set([parent.name, ...(query.dimensions ?? []).map(dimension => dimension.split('.')[0])])
-    const start = cubes.get(this.queryPlanner.analyzePrimaryCube([...grouped], query, cubes, ctx).selectedCube)
+    const [{ sourceCubeName: assignment }, ...others] = joinsFromAssignment
+    const lookups = others.filter(join => join.relationship === 'belongsTo').map(join => join.target.name)
+    const withoutAssignment = { ...query, measures: query.measures?.filter(measure => measure.split('.')[0] !== assignment) }
+    const start = cubes.get(this.queryPlanner.analyzePrimaryCube([parent.name, ...lookups], withoutAssignment, cubes, ctx).selectedCube)
     if (!start) return
     const joins = this.queryPlanner.buildJoinPlanForPrimary(cubes, start, cubeNames, ctx, query)
     return reversesOnlyLookups(joinsFromAssignment, joins, start.name) ? { start, joins } : undefined
