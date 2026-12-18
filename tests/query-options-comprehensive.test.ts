@@ -36,14 +36,23 @@ const toDepartments = (key: typeof employees.departmentId | typeof departments.i
 /**
  * Org 1's departments with two facts each: their staff's balance, salaries as money going
  * out, below 0, and their budgets. A query with both merges the totals of each fact by
- * department.
+ * department. A department also reaches the hire dates of its staff.
  */
 const mergedCubes = new Map<string, Cube>([
   defineCube('Departments', {
     sql: ctx => ({ from: departments, where: eq(departments.organisationId, org(ctx)) }),
+    joins: { Hires: { targetCube: 'Hires', relationship: 'hasMany', on: [{ source: departments.id, target: employees.departmentId }] } },
     dimensions: {
       id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true },
       name: { name: 'name', type: 'string', sql: departments.name }
+    },
+    measures: { count: { name: 'count', type: 'count', sql: departments.id } }
+  }),
+  defineCube('Hires', {
+    sql: ctx => ({ from: employees, where: eq(employees.organisationId, org(ctx)) }),
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true },
+      hiredAt: { name: 'hiredAt', type: 'time', sql: employees.createdAt }
     },
     measures: {}
   }),
@@ -405,20 +414,20 @@ describe('Comprehensive Query Options', () => {
     })
 
     /**
-     * Empty values go last in a descending order on every database, as they do in window
-     * orders. Org 1's salaries by department, added up by hand from enhancedEmployees:
-     * 1: 490000, 7: 232000, 2: 225000, 5: 193000, 3: 168000, 4: 160000, 6: 82000, the
-     * employee without a department: 50000, and department 8, whose one employee has no
-     * salary: empty.
+     * Empty values sort as the smallest value on every database: last when descending and
+     * first when ascending. Org 1's salaries by department, added up by hand from
+     * enhancedEmployees: 1: 490000, 7: 232000, 2: 225000, 5: 193000, 3: 168000, 4: 160000,
+     * 6: 82000, the employee without a department: 50000, and department 8, whose one
+     * employee has no salary: empty.
      */
-    describe('empty values last when descending', () => {
-      const salaries = async (order: SemanticQuery['order'], options: Partial<SemanticQuery> = {}) => {
-        const result = await testExecutor.executeQuery({
-          measures: ['Employees.totalSalary'], dimensions: ['Employees.departmentId'], order, ...options
-        })
-        return result.data.map(row => [numberOrNull(row['Employees.departmentId']), numberOrNull(row['Employees.totalSalary'])])
-      }
+    const salaries = async (order: SemanticQuery['order'], options: Partial<SemanticQuery> = {}) => {
+      const result = await testExecutor.executeQuery({
+        measures: ['Employees.totalSalary'], dimensions: ['Employees.departmentId'], order, ...options
+      })
+      return result.data.map(row => [numberOrNull(row['Employees.departmentId']), numberOrNull(row['Employees.totalSalary'])])
+    }
 
+    describe('empty values last when descending', () => {
       it('ranks a department without a salary total below every total', async () => {
         expect(await salaries({ 'Employees.totalSalary': 'desc' }, { limit: 3 })).toEqual([[1, 490000], [7, 232000], [2, 225000]])
         expect(await salaries({ 'Employees.totalSalary': 'desc' })).toEqual([
@@ -455,6 +464,51 @@ describe('Comprehensive Query Options', () => {
         expect(result.data.slice(0, 7).map(row => Number(row['Staff.balance']))).toEqual([
           -82000, -160000, -168000, -193000, -225000, -232000, -490000
         ])
+      })
+    })
+
+    describe('empty values first when ascending', () => {
+      it('ranks a department without a salary total below every total', async () => {
+        expect(await salaries({ 'Employees.totalSalary': 'asc' }, { limit: 3 })).toEqual([[8, null], [null, 50000], [6, 82000]])
+        expect(await salaries({ 'Employees.totalSalary': 'asc' })).toEqual([
+          [8, null], [null, 50000], [6, 82000], [4, 160000], [3, 168000], [5, 193000], [2, 225000], [7, 232000], [1, 490000]
+        ])
+      })
+
+      it('puts the employee without a department before every department', async () => {
+        const byDepartment = await salaries({ 'Employees.departmentId': 'asc' })
+
+        expect(byDepartment.map(([department]) => department)).toEqual([null, 1, 2, 3, 4, 5, 6, 7, 8])
+      })
+
+      it('ranks an empty total of a merged report below every total, not as the 0 it shows', async () => {
+        // The departments and balances of the descending case: empty for Quality Assurance
+        // and the four departments without staff.
+        const result = await mergedExecutor.executeQuery({
+          measures: ['Staff.balance', 'Budgets.total'], dimensions: ['Departments.name'],
+          order: { 'Staff.balance': 'asc', 'Departments.name': 'asc' }
+        })
+
+        expect(result.data.map(row => row['Departments.name'])).toEqual([
+          'Consulting', 'Customer Success', 'Legal & Compliance', 'Quality Assurance', 'Temporary Projects',
+          'Engineering', 'R&D', 'Marketing', 'Finance', 'Sales', 'HR', 'Operations'
+        ])
+        expect(result.data.slice(5).map(row => Number(row['Staff.balance']))).toEqual([
+          -490000, -232000, -225000, -193000, -168000, -160000, -82000
+        ])
+      })
+
+      it('puts the departments without staff before the years of hires in the time order', async () => {
+        // Customer Success, Legal & Compliance, Consulting and Temporary Projects have no staff
+        const result = await mergedExecutor.executeQuery({
+          measures: ['Departments.count'], timeDimensions: [{ dimension: 'Hires.hiredAt', granularity: 'year' }]
+        })
+        const [empty, ...years] = result.data
+        const times = years.map(row => new Date(String(row['Hires.hiredAt'])).getTime())
+
+        expect(empty['Hires.hiredAt']).toBeNull()
+        expect(Number(empty['Departments.count'])).toBe(4)
+        expect(times.every((time, index) => !Number.isNaN(time) && (index === 0 || time > times[index - 1]))).toBe(true)
       })
     })
   })

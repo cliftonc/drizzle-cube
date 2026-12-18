@@ -634,7 +634,7 @@ export class DrizzleSqlBuilder {
 
   /**
    * Build ORDER BY clause with automatic time dimension sorting. The adapter writes each
-   * key, so a descending one puts empty values last on every database.
+   * key, so empty values sort as the smallest value on every database.
    */
   buildOrderBy(query: SemanticQuery, selectedFields?: string[], orderExpressions?: ReadonlyMap<string, SQL>): SQL[] {
     const orderClauses: SQL[] = []

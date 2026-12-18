@@ -25,7 +25,7 @@ export class MySQLAdapter extends BaseDatabaseAdapter {
     return oneKey ? sql`${field} ASC` : sql`ANY_VALUE(${field}) IS NULL, ${field} ASC`
   }
 
-  /** Without NULLS LAST: MySQL already sorts empty values last when descending. */
+  /** MySQL has no NULLS FIRST or LAST, and already sorts empty values as the smallest value. */
   buildSortKey({ field, direction }: WindowOrder): SQL {
     return direction === 'desc' ? sql`${field} DESC` : sql`${field} ASC`
   }

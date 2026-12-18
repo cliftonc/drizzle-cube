@@ -4,8 +4,10 @@
  * Handles SingleStore-specific behaviors and limitations
  */
 
+import type { SQL } from 'drizzle-orm'
+import { emptySmallestSortKey } from './base-adapter.js'
 import { MySQLAdapter } from './mysql-adapter.js'
-import { standardSortKey } from './window-function-builder.js'
+import { standardSortKey, type WindowOrder } from './window-function-builder.js'
 
 export class SingleStoreAdapter extends MySQLAdapter {
   getEngineType(): 'singlestore' {
@@ -14,6 +16,11 @@ export class SingleStoreAdapter extends MySQLAdapter {
 
   // Unlike MySQL, SingleStore has NULLS LAST in window functions
   protected readonly windowSortKey = standardSortKey
+
+  // and NULLS FIRST or LAST in ORDER BY, whose default placement it does not document
+  buildSortKey(order: WindowOrder): SQL {
+    return emptySmallestSortKey(order)
+  }
 
   // SingleStore inherits most MySQL functionality
   // Override methods here only if SingleStore-specific behavior is needed

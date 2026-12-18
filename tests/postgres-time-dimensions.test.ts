@@ -455,8 +455,8 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     }
     const result = await compiler.execute(query, { organisationId: 7 })
     expect(result.data).toEqual([
-      { 'Events.id': 14, 'TenantLinks.fees': 13, 'Events.count': 1, 'OptionalSchedule.amount': null },
-      { 'Events.id': null, 'TenantLinks.fees': 1100, 'Events.count': 0, 'OptionalSchedule.amount': null }
+      { 'Events.id': null, 'TenantLinks.fees': 1100, 'Events.count': 0, 'OptionalSchedule.amount': null },
+      { 'Events.id': 14, 'TenantLinks.fees': 13, 'Events.count': 1, 'OptionalSchedule.amount': null }
     ])
     // Removing the other tenant's visit and link cannot change the matched or unmatched total.
     await client`BEGIN`

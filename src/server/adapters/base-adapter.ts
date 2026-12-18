@@ -9,6 +9,10 @@ import { parseIsoDuration } from '../../shared/iso-duration.js'
 import type { TimeGranularity } from '../types/index.js'
 import { buildWindowOverClause, buildWindowExpression, standardSortKey, type WindowOrder, type WindowSortKey } from './window-function-builder.js'
 
+/** A sort key of the query's ORDER BY that sorts empty values as the smallest value. */
+export const emptySmallestSortKey = ({ field, direction }: WindowOrder): SQL =>
+  direction === 'desc' ? sql`${field} DESC NULLS LAST` : sql`${field} ASC NULLS FIRST`
+
 /**
  * An expression as the operand of `::type`. The cast binds to the last word before it, so
  * anything but one column or value needs parentheses.
@@ -297,8 +301,9 @@ export interface DatabaseAdapter {
   ): SQL | null
 
   /**
-   * A sort key of the query's ORDER BY. Empty values go last when descending, so a top N
-   * is the same on every database. Ascending keeps the database's own place for them.
+   * A sort key of the query's ORDER BY. Empty values sort as the smallest value on every
+   * database: last when descending and first when ascending, so a top N or a bottom N is
+   * the same everywhere. Window orders keep their own rule, empty last either way.
    */
   buildSortKey(order: WindowOrder): SQL
 }
@@ -590,8 +595,8 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
     return buildWindowExpression(type, fieldExpr, over, config)
   }
 
-  buildSortKey({ field, direction }: WindowOrder): SQL {
-    return direction === 'desc' ? sql`${field} DESC NULLS LAST` : sql`${field} ASC`
+  buildSortKey(order: WindowOrder): SQL {
+    return emptySmallestSortKey(order)
   }
 
   /**
