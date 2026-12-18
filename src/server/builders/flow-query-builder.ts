@@ -581,29 +581,11 @@ export class FlowQueryBuilder {
 
     const isBefore = direction === 'before'
     const stepBound = isBefore ? config.stepsBefore : config.stepsAfter
-    const timeOp = isBefore ? sql`<` : sql`>`
     const orderDir = isBefore ? sql`DESC` : sql`ASC`
 
     for (let depth = 1; depth <= stepBound; depth++) {
-      const prevAlias = depth === 1 ? 'starting_entities' : `${direction}_step_${depth - 1}`
-      const prevTimeColumn = depth === 1 ? 'start_time' : 'step_time'
-      const alias = `${direction}_step_${depth}`
-
-      const whereConditions: SQL[] = []
-      if (cubeBase.where) {
-        whereConditions.push(cubeBase.where)
-      }
-      whereConditions.push(
-        sql`${bindingKeyExpr} = ${sql.identifier(prevAlias)}.binding_key`,
-        sql`${timeExpr} ${timeOp} ${sql.identifier(prevAlias)}.${sql.identifier(prevTimeColumn)}`
-      )
-      const combinedWhere = combineWhere(whereConditions)
-
-      const eventPathExpr = isSunburst
-        ? (isBefore
-            ? sql`${eventExpr} || ${'→'} || ${sql.identifier(prevAlias)}.event_path`
-            : sql`${sql.identifier(prevAlias)}.event_path || ${'→'} || ${eventExpr}`)
-        : sql`${eventExpr}`
+      const { prevAlias, alias, cubeWhere, follows, eventPathExpr } = directionalStep(direction, depth, resolved, isSunburst)
+      const combinedWhere = combineWhere([...cubeWhere, sql`${bindingKeyExpr} = ${sql.identifier(prevAlias)}.binding_key`, follows])
 
       const events = context.db
         .select({
@@ -657,35 +639,11 @@ export class FlowQueryBuilder {
 
     const isBefore = direction === 'before'
     const stepBound = isBefore ? config.stepsBefore : config.stepsAfter
-    const timeOp = isBefore ? sql`<` : sql`>`
     const orderDir = isBefore ? sql`DESC` : sql`ASC`
 
     for (let depth = 1; depth <= stepBound; depth++) {
-      const prevAlias = depth === 1 ? 'starting_entities' : `${direction}_step_${depth - 1}`
-      const prevTimeColumn = depth === 1 ? 'start_time' : 'step_time'
-      const alias = `${direction}_step_${depth}`
-
-      // Build WHERE conditions
-      const whereConditions: SQL[] = []
-      if (cubeBase.where) {
-        whereConditions.push(cubeBase.where)
-      }
-
-      // Time constraint: event must be BEFORE/AFTER the reference time
-      whereConditions.push(
-        sql`${timeExpr} ${timeOp} ${sql.identifier(prevAlias)}.${sql.identifier(prevTimeColumn)}`
-      )
-
-      const combinedWhere = combineWhere(whereConditions)
-
-      // Build event_path expression for sunburst mode
-      // For before steps, prepend current event to previous path (reverse order);
-      // for after steps, append current event to previous path
-      const eventPathExpr = isSunburst
-        ? (isBefore
-            ? sql`${eventExpr} || ${'→'} || ${sql.identifier(prevAlias)}.event_path`
-            : sql`${sql.identifier(prevAlias)}.event_path || ${'→'} || ${eventExpr}`)
-        : sql`${eventExpr}` // For sankey mode, just use event_type as path
+      const { prevAlias, alias, cubeWhere, follows, eventPathExpr } = directionalStep(direction, depth, resolved, isSunburst)
+      const combinedWhere = combineWhere([...cubeWhere, follows])
 
       // Build the CTE using a subquery with ROW_NUMBER window function
       // ROW_NUMBER() OVER (PARTITION BY binding_key ORDER BY time DESC/ASC) gives us the Nth previous/following event
@@ -996,5 +954,31 @@ export class FlowQueryBuilder {
       .from(sql`(${unionQuery}) AS final_union`)
 
     return context.db.$with('final_result').as(query)
+  }
+}
+
+/**
+ * What a before/after step builds the same way in both strategies: the step it
+ * follows, its alias, the cube's own filter, the condition that it comes
+ * before or after the previous step's time, and its event path. Sunburst paths
+ * prepend the event for before steps and append it for after steps; sankey
+ * uses the event type alone.
+ */
+function directionalStep(direction: 'before' | 'after', depth: number, resolved: ResolvedFlowConfig, isSunburst: boolean) {
+  const { cubeBase, timeExpr, eventExpr } = resolved
+  const isBefore = direction === 'before'
+  const prevAlias = depth === 1 ? 'starting_entities' : `${direction}_step_${depth - 1}`
+  const prevTimeColumn = depth === 1 ? 'start_time' : 'step_time'
+  const timeOp = isBefore ? sql`<` : sql`>`
+  return {
+    prevAlias,
+    alias: `${direction}_step_${depth}`,
+    cubeWhere: cubeBase.where ? [cubeBase.where] : [],
+    follows: sql`${timeExpr} ${timeOp} ${sql.identifier(prevAlias)}.${sql.identifier(prevTimeColumn)}`,
+    eventPathExpr: isSunburst
+      ? (isBefore
+          ? sql`${eventExpr} || ${'→'} || ${sql.identifier(prevAlias)}.event_path`
+          : sql`${sql.identifier(prevAlias)}.event_path || ${'→'} || ${eventExpr}`)
+      : sql`${eventExpr}`
   }
 }
