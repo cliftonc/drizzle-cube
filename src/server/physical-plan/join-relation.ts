@@ -1,6 +1,7 @@
 /** How a relation is written as the target of a join. */
 
-import { is, sql, Table, View, ViewBaseConfig, type SQL } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
+import { aliasedRelationNames } from '../cube-utils.js'
 import type { BaseQueryDefinition, Cube, QueryableRelation } from '../types/index.js'
 
 /**
@@ -72,57 +73,4 @@ export function fromItem(relation: QueryableRelation): SQL {
     return sql`${qualifiedName}`
   }
   return sql`${qualifiedName} ${sql.identifier(aliased.alias)}`
-}
-
-interface AliasedRelationNames {
-  originalName: string
-  schema: string | undefined
-  alias: string
-}
-
-/** Drizzle wraps an aliased column's table again. Views also expose columns through table proxies. */
-export function ownsColumn(relation: QueryableRelation, table: Table): boolean {
-  if (relation === table) return true
-  const owner = aliasedRelationNames(table)
-  if (!owner) return false
-  const candidate = aliasedRelationNames(relation, true)
-  return candidate?.alias === owner.alias && candidate.schema === owner.schema && candidate.originalName === owner.originalName
-}
-
-/**
- * Read Drizzle's runtime alias metadata, which its public typings omit. Table
- * metadata lives on symbols Drizzle registers globally (`Symbol.for`); a view's
- * lives on the exported ViewBaseConfig symbol. Every value is checked at
- * runtime, so an unexpected shape reads as "not aliased" instead of a cast.
- */
-export function aliasedRelationNames(relation: QueryableRelation, includeView = false): AliasedRelationNames | undefined {
-  if (is(relation, Table)) {
-    if (Reflect.get(relation, Symbol.for('drizzle:IsAlias')) !== true) {
-      return undefined
-    }
-    return toAliasedNames(
-      Reflect.get(relation, Symbol.for('drizzle:OriginalName')),
-      Reflect.get(relation, Symbol.for('drizzle:Schema')),
-      Reflect.get(relation, Symbol.for('drizzle:Name'))
-    )
-  }
-  if (is(relation, View)) {
-    const config: unknown = Reflect.get(relation, ViewBaseConfig)
-    if (typeof config !== 'object' || config === null || (!includeView && Reflect.get(config, 'isAlias') !== true)) {
-      return undefined
-    }
-    return toAliasedNames(
-      Reflect.get(config, 'originalName'),
-      Reflect.get(config, 'schema'),
-      Reflect.get(config, 'name')
-    )
-  }
-  return undefined
-}
-
-function toAliasedNames(originalName: unknown, schema: unknown, alias: unknown): AliasedRelationNames | undefined {
-  if (typeof originalName !== 'string' || typeof alias !== 'string') {
-    return undefined
-  }
-  return { originalName, schema: typeof schema === 'string' ? schema : undefined, alias }
 }

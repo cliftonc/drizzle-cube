@@ -25,10 +25,10 @@ import type {
   QueryContext
 } from '../../types/index.js'
 import { JoinedTables, type SharedRow } from '../joined-tables.js'
-import { cubeJoinRelation, fromItem, joinRelation, ownsColumn } from '../join-relation.js'
+import { cubeJoinRelation, fromItem, joinRelation } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
 import { applyJoinByType, hasRowPreservingJoin } from './shared.js'
-import { conditionInJoin, resolveSqlExpression, resolveCubeBase, resolveJunctionSecurity } from '../../cube-utils.js'
+import { conditionInJoin, ownsColumn, resolveSqlExpression, resolveCubeBase, resolveJunctionSecurity } from '../../cube-utils.js'
 import type {
   CTEBuildState,
   JoinBuildState,

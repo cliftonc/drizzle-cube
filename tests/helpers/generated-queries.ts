@@ -45,6 +45,8 @@ interface Link {
   /** The relationship as the parent sees it */
   kind: 'hasMany' | 'hasOne' | 'belongsTo' | 'belongsToMany'
   declaredOn: 'parent' | 'child'
+  /** The compiler also sees the inverse lookup. It cannot change the reference population. */
+  declareInverseLookup?: boolean
   /** Set when neither cube declares the join, and only a junction reads its keys */
   undeclared?: boolean
   join: 'left' | 'inner'
@@ -357,6 +359,12 @@ function createLayer(generated: GeneratedCase) {
       relationship: owner === holder ? 'belongsTo' : link.kind === 'hasOne' ? 'hasOne' : 'hasMany',
       sqlJoinType: link.join,
       on: pairs.map(({ foreign, own }) => owner === holder ? { source: foreign, target: own } : { source: own, target: foreign })
+    }
+    if (link.declareInverseLookup) {
+      joins[holder][link.prefix + pointedTo] = {
+        targetCube: () => registered[pointedTo], relationship: 'belongsTo',
+        on: pairs.map(({ foreign, own }) => ({ source: foreign, target: own }))
+      }
     }
   }
 

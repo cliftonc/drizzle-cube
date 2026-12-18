@@ -24,7 +24,7 @@ import { getCountColumn } from '../count-measure.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { flattenFilters } from '../filter-cache.js'
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
-import { routeTo } from './planner-utils.js'
+import { optionalCountCollection, routeTo } from './planner-utils.js'
 import { FilterPropagation } from './filter-propagation.js'
 import type { PlannedJoin } from './types.js'
 import {
@@ -141,7 +141,7 @@ export class CTEPlanner {
     }
 
     // Resolve join keys + any intermediate joins to absorb (multi-hop fan-out)
-    const { joinKeys, intermediateJoins, nearest } = this.resolveCTEJoinKeys(primaryCube, cube, joinCubes)
+    const { joinKeys, intermediateJoins, nearest } = this.resolveCTEJoinKeys(primaryCube, cube, joinCubes, query, cubes)
 
     // Find propagating filters from related cubes that should apply to this CTE
     const propagatingFilters = this.filterPropagation.findPropagatingFilters(query, cube, cubes, joinCubes, ctx)
@@ -199,8 +199,24 @@ export class CTEPlanner {
   private resolveCTEJoinKeys(
     primaryCube: Cube,
     cube: Cube,
-    joinCubes: PlannedJoin[]
+    joinCubes: PlannedJoin[],
+    query: SemanticQuery,
+    cubes: Map<string, Cube>
   ): CTELink & { nearest?: CTELink } {
+    // SQLite may compare the parent key differently from GROUP BY on the foreign
+    // key. Match the visible parent first, then group by its own key. This also
+    // keeps the parent's collation when the preferred route is the inverse lookup.
+    if (joinCubes.length === 1 && joinCubes[0].relationship === 'hasMany' &&
+        joinCubes[0].joinDef.on.some(({ source, target }) => sqliteKeyCanMatchSeveralRows(source, target, true))) {
+      const link = optionalCountCollection(query, primaryCube.name, cube.name, cubes)
+      if (link?.parent === primaryCube.name) {
+        const joinKeys = primaryKeyColumns(primaryCube) ? primaryKeyJoinKeys(primaryCube, cube)
+          : orientJoinKeys(link.collection.on.map(({ source }) => ({ source, target: source })))
+        const nearest = { joinKeys, intermediateJoins: [{ cube: primaryCube, joinDef: link.collection, joinedOutside: true }] }
+        return { ...nearest, nearest }
+      }
+    }
+
     const route = this.analyzeRoute(joinCubes, cube.name)
     const { path, intermediateJoins, correctJoinKeys } = route
     if (intermediateJoins.length > 0) {

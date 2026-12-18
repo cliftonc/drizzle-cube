@@ -22,6 +22,30 @@ async function expectRightTotals(generated: GeneratedCase): Promise<void> {
 
 // The cases have a SQLite database of their own, so one engine's run is enough
 describe.skipIf(getTestDatabaseType() !== 'sqlite')('Generated queries', () => {
+  it('counts the same parents with or without an unused join on the child', async () => {
+    const parents = [{ id: 1, org: 1 }, { id: 2, org: 1 }, { id: 3, org: 2 }, { id: 4, org: 1 }]
+    const children = [
+      { id: 1, org: 1, alpha_id: 1 }, { id: 2, org: 1, alpha_id: 1 },
+      { id: 3, org: 2, alpha_id: 2 }, { id: 4, org: 1, alpha_id: 3 }, { id: 5, org: 1, alpha_id: null }
+    ]
+    const visible = new Set(parents.filter(row => row.org === 1).map(row => row.id))
+    const linked = children.filter(row => row.org === 1 && row.alpha_id !== null && visible.has(row.alpha_id))
+    const collection = { kind: 'hasMany', declaredOn: 'parent', join: 'left', keyIsDimension: true, prefix: '' } as const
+    for (const unused of [false, true]) {
+      await expectRightTotals({
+        seed: 0,
+        cubes: [{ name: 'Alpha', rows: parents }, { name: 'Beta', rows: children }, { name: 'Gamma', rows: [] }]
+          .map(cube => ({ ...cube, declaresKey: true, compositeKey: false })),
+        links: [
+          { ...collection, parent: 'Alpha', child: 'Beta', junction: [], declareInverseLookup: true },
+          ...unused ? [{ ...collection, parent: 'Beta', child: 'Gamma', junction: [] }] : []
+        ],
+        query: { dimensions: [], measures: ['Alpha.count', 'Beta.count'] },
+        expectedRows: [{ 'Alpha.count': visible.size, 'Beta.count': linked.length }]
+      })
+    }
+  })
+
   it('checks the measured records when a filter can match a missing link', async () => {
     await expectRightTotals({ ...generateCase(115), expectedRows: [{ 'Alpha.ratio': 8.5 }] })
   })

@@ -2,7 +2,7 @@ import { and, type AnyColumn, Column, eq, exists, getTableColumns, getTableName,
 
 import type { TimeJoin } from '../../builders/cte-builder.js'
 import { requiresDateMatch } from '../../execution/query-normalizer.js'
-import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, resolveCubeBase } from '../../cube-utils.js'
+import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, ownsColumn, resolveCubeBase } from '../../cube-utils.js'
 import { categorizeForPostAggregation, isPostAggregationWindow, measureForFilter, measuresInFilters, totalsOfOtherCubes } from '../../measure-classification.js'
 import { getMemberReferences } from '../../template-substitution.js'
 import { flattenFilters, getFilterKey } from '../../filter-cache.js'
@@ -10,7 +10,7 @@ import type { BaseQueryDefinition, Cube, Filter, FilterCondition, Measure, Physi
 import { canPassWithoutRecord, resultWithoutRecord } from '../../logical-plan/existence-joins.js'
 import { sqliteKeyCanMatchSeveralRows } from '../../logical-plan/sqlite-join-keys.js'
 import { refusal } from '../../validation-diagnostic.js'
-import { missingRow, ownsColumn } from '../join-relation.js'
+import { missingRow } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
 import { filterReadsOnly } from './joins-processor.js'
 import { groupKeys, measureOf, neededTotals, selectMergedTotals, totalsNames, type TotalsGroup } from './merged-totals.js'

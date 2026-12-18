@@ -4,7 +4,7 @@
  */
 
 import type { AnyColumn, SQLWrapper } from 'drizzle-orm'
-import { and, Column, eq, getTableColumns, getTableName, getViewName, getViewSelectedFields, is, isSQLWrapper, Param, sql, SQL, StringChunk, Subquery, Table, View } from 'drizzle-orm'
+import { and, Column, eq, getTableColumns, getTableName, getViewName, getViewSelectedFields, is, isSQLWrapper, Param, sql, SQL, StringChunk, Subquery, Table, View, ViewBaseConfig } from 'drizzle-orm'
 import { MySqlDialect } from 'drizzle-orm/mysql-core'
 import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 import type {
@@ -17,6 +17,59 @@ import type {
   MultiCubeQueryContext,
   SqlExpression
 } from './types/index.js'
+
+interface AliasedRelationNames {
+  originalName: string
+  schema: string | undefined
+  alias: string
+}
+
+/** Drizzle wraps an aliased column's table again. Views also expose columns through table proxies. */
+export function ownsColumn(relation: QueryableRelation, table: Table): boolean {
+  if (relation === table) return true
+  const owner = aliasedRelationNames(table)
+  if (!owner) return false
+  const candidate = aliasedRelationNames(relation, true)
+  return candidate?.alias === owner.alias && candidate.schema === owner.schema && candidate.originalName === owner.originalName
+}
+
+/**
+ * Read Drizzle's runtime alias metadata, which its public typings omit. Table
+ * metadata lives on symbols Drizzle registers globally (`Symbol.for`); a view's
+ * lives on the exported ViewBaseConfig symbol. Every value is checked at
+ * runtime, so an unexpected shape reads as "not aliased" instead of a cast.
+ */
+export function aliasedRelationNames(relation: QueryableRelation, includeView = false): AliasedRelationNames | undefined {
+  if (is(relation, Table)) {
+    if (Reflect.get(relation, Symbol.for('drizzle:IsAlias')) !== true) {
+      return undefined
+    }
+    return toAliasedNames(
+      Reflect.get(relation, Symbol.for('drizzle:OriginalName')),
+      Reflect.get(relation, Symbol.for('drizzle:Schema')),
+      Reflect.get(relation, Symbol.for('drizzle:Name'))
+    )
+  }
+  if (is(relation, View)) {
+    const config: unknown = Reflect.get(relation, ViewBaseConfig)
+    if (typeof config !== 'object' || config === null || (!includeView && Reflect.get(config, 'isAlias') !== true)) {
+      return undefined
+    }
+    return toAliasedNames(
+      Reflect.get(config, 'originalName'),
+      Reflect.get(config, 'schema'),
+      Reflect.get(config, 'name')
+    )
+  }
+  return undefined
+}
+
+function toAliasedNames(originalName: unknown, schema: unknown, alias: unknown): AliasedRelationNames | undefined {
+  if (typeof originalName !== 'string' || typeof alias !== 'string') {
+    return undefined
+  }
+  return { originalName, schema: typeof schema === 'string' ? schema : undefined, alias }
+}
 
 export function relationName(relation: QueryableRelation): string | undefined {
   if (is(relation, Table)) return getTableName(relation)

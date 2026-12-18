@@ -770,6 +770,101 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     expect(await run({ measures })).toEqual([{ ...visible, 'Badges.members': memberScope === 'or' ? 2 : 0 }])
   })
 
+  it('keeps an empty branch when counting branches and their members', async () => {
+    const b = 'Branches.count', m = 'Members.count'
+    db.exec("INSERT INTO members VALUES ('orphan', 1, NULL, 10), ('hidden', 2, 'empty', 10)")
+    for (const measures of [[b, m], [m, b]]) {
+      expect(await run({ measures })).toEqual([{ [b]: 3, [m]: 4 }])
+      expect(await run({ measures, filters: [only('Branches.id', 'empty')] })).toEqual([{ [b]: 1, [m]: 0 }])
+      expect(await run({ measures, filters: [only('Members.id', 'a')] })).toEqual([{ [b]: 1, [m]: 1 }])
+      expect(await run({ measures, filters: [{ member: 'Members.id', operator: 'notSet', values: [] }] }))
+        .toEqual([{ [b]: 0, [m]: 0 }])
+      expect(await run({ measures }, 2)).toEqual([{ [b]: 1, [m]: 1 }])
+    }
+  })
+
+  it('keeps empty branches when the member table has an alias', async () => {
+    layer = newLayer()
+    registerLibrary(layer, { membersAlias: 'borrowers' })
+    expect(await run({ measures: ['Members.count', 'Branches.count'] })).toEqual([
+      { 'Branches.count': 3, 'Members.count': 4 }
+    ])
+  })
+
+  it.each([
+    { kind: 'case', childrenCount: 2 },
+    { kind: 'case', childrenCount: 2, inferred: true },
+    { kind: 'affinity', childrenCount: 2 },
+    { kind: 'composite', childrenCount: 2 },
+    { kind: 'child collation', childrenCount: 1 },
+    { kind: 'affinity', childrenCount: 2, preferred: true },
+    { kind: 'child collation', childrenCount: 1, preferred: true },
+    { kind: 'keyless', childrenCount: 2, oneWay: true },
+    { kind: 'keyless', childrenCount: 2 }
+  ])('counts each parent once across matching keys %j', async ({ kind, childrenCount, preferred, oneWay, inferred }) => {
+    const numeric = kind === 'affinity'
+    const childCollation = kind === 'child collation'
+    const keyless = kind === 'keyless'
+    const preferredFor = preferred ? ['Parents'] : undefined
+    const parents = sqliteTable('parents', { id: numeric ? integer().primaryKey() : text().primaryKey(), org: integer() })
+    const children = sqliteTable('children', { id: keyless ? integer().notNull() : integer().primaryKey(), parent: text(), org: integer() })
+    db.exec(`
+      CREATE TABLE parents (id ${numeric ? 'INTEGER' : childCollation || keyless ? 'TEXT' : 'TEXT COLLATE NOCASE'} PRIMARY KEY, org INTEGER);
+      CREATE TABLE children (id INTEGER ${keyless ? 'NOT NULL' : 'PRIMARY KEY'}, parent TEXT ${childCollation ? 'COLLATE NOCASE' : ''}, org INTEGER);
+      INSERT INTO parents VALUES (${numeric ? "1" : "'A'"}, 1), (${numeric ? "2" : "'B'"}, 1);
+      INSERT INTO children VALUES (1, '${numeric ? "1" : "A"}', 1), (2, '${numeric ? "01" : keyless ? "A" : "a"}', 1);
+    `)
+    const on: CubeJoin['on'] = [{ source: parents.id, target: children.parent }]
+    if (kind === 'composite') on.push({ source: parents.org, target: children.org })
+    const inverse = on.map(({ source, target }) => ({ source: target, target: source, as: kind === 'composite' ? eq : undefined })).reverse()
+    layer.registerCube(defineCube('Parents', {
+      sql: ctx => ({ from: parents, where: eq(parents.org, Number(ctx.securityContext.org)) }),
+      dimensions: { id: { name: 'id', type: numeric ? 'number' : 'string', sql: parents.id, primaryKey: !inferred } },
+      measures: { count: { name: 'count', type: 'count', sql: parents.id } },
+      joins: { children: { targetCube: 'Children', relationship: 'hasMany', on } }
+    }))
+    layer.registerCube(defineCube('Children', {
+      sql: ctx => ({ from: children, where: eq(children.org, Number(ctx.securityContext.org)) }),
+      dimensions: { id: { name: 'id', type: 'number', sql: children.id, primaryKey: !keyless } },
+      measures: { count: { name: 'count', type: 'count', sql: children.id } },
+      joins: oneWay ? {} : { parent: { targetCube: 'Parents', relationship: 'belongsTo', on: inverse, preferredFor } }
+    }))
+    const expected = { 'Parents.count': 2, 'Children.count': childrenCount }
+    expect(db.prepare(`
+      SELECT count(DISTINCT p.id) AS "Parents.count", count(c.id) AS "Children.count"
+      FROM parents p LEFT JOIN children c ON p.id = c.parent AND p.org = c.org WHERE p.org = 1
+    `).get()).toEqual(expected)
+    for (const measures of [['Children.count', 'Parents.count'], ['Parents.count', 'Children.count']]) {
+      expect(await run({ measures })).toEqual([expected])
+    }
+  })
+
+  it('respects a required collection and a lookup that keeps unmatched members', async () => {
+    const measures = ['Branches.count', 'Members.count']
+    const { Branches, Members } = Object.fromEntries(layer.getAllCubes({ org: 1 }).map(cube => [cube.name, cube]))
+    if (!Branches.joins || !Members.joins) throw new Error('Missing library joins')
+    layer.registerCube({ ...Branches, joins: { Members: { ...Branches.joins.Members, sqlJoinType: 'inner' } } })
+    expect(await run({ measures })).toEqual([{ 'Branches.count': 2, 'Members.count': 4 }])
+    layer.registerCube(Branches)
+    db.exec("INSERT INTO members VALUES ('orphan', 1, NULL, 10)")
+    layer.registerCube({ ...Members, joins: { ...Members.joins, Branches: { ...Members.joins.Branches, sqlJoinType: 'left' } } })
+    expect(await run({ measures })).toEqual([{ 'Branches.count': 2, 'Members.count': 5 }])
+  })
+
+  it('does not treat another role or a custom join as the inverse of the member lookup', async () => {
+    const branch = layer.getCube('Branches', { org: 1 })
+    const link = branch?.joins?.Members
+    if (!branch || !link) throw new Error('Missing branch collection')
+    const members = sqliteTable('members', { id: text() })
+    const key = link.on[0]
+    for (const on of [[{ ...key, target: members.id }], [{ ...key, as: () => sql`1 = 0` }]]) {
+      layer.registerCube({ ...branch, joins: { Members: { ...link, on } } })
+      expect(await run({ measures: ['Branches.count', 'Members.count'] })).toEqual([
+        { 'Branches.count': 2, 'Members.count': 4 }
+      ])
+    }
+  })
+
   it('counts members without a badge in either order and in each tenant', async () => {
     const measures = ['Members.count', 'Badges.members']
     const expected = { 'Members.count': 4, 'Badges.members': 2 }

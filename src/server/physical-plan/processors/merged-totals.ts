@@ -1,7 +1,6 @@
 import { and, sql, type SQL } from 'drizzle-orm'
 
-import { relationName, resolveCubeBase } from '../../cube-utils.js'
-import { aliasedRelationNames } from '../join-relation.js'
+import { aliasedRelationNames, relationName, resolveCubeBase } from '../../cube-utils.js'
 import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
 import { isPostAggregationWindow, measureDependencies, measureForFilter, measuresInFilters } from '../../measure-classification.js'

@@ -28,7 +28,7 @@ import {
 import { flattenFilters } from '../filter-cache.js'
 import { MISSING_ROW_OPERATORS } from './existence-joins.js'
 import { measuresInFilters } from '../measure-classification.js'
-import { ResolverCache, analyzeCubeUsage, measuredCubes } from './planner-utils.js'
+import { ResolverCache, analyzeCubeUsage, measuredCubes, optionalCountCollection } from './planner-utils.js'
 import type { PlannedJoin } from './types.js'
 
 /** True when two paths join the same cubes by the same columns. */
@@ -43,6 +43,18 @@ function sameSteps(path: JoinPathStep[], other: JoinPathStep[]): boolean {
 
 export class PlanAnalysisReporter {
   constructor(private readonly resolverCache: ResolverCache) {}
+
+  /** Unused relationships must not decide whether parents with no children count. */
+  private optionalCollectionParentForCounts(facts: Set<string>, query: SemanticQuery, cubes: Map<string, Cube>): string | undefined {
+    const [a, b] = facts
+    const link = optionalCountCollection(query, a, b, cubes)
+    if (!link) return
+    const { parent, child } = link
+    // A preferred indirect route can impose different restrictions.
+    const resolver = this.resolverCache.get(cubes)
+    if (resolver.findPathPreferring(child, parent, facts)?.length === 1 &&
+        resolver.findPathPreferring(parent, child, facts)?.length === 1) return parent
+  }
 
   /**
    * Analyze why a particular cube was chosen as primary
@@ -63,11 +75,18 @@ export class PlanAnalysisReporter {
 
     const candidates = this.buildPrimaryCubeCandidates(cubeNames, query, cubes)
 
-    // An optional lookup can match a missing record. Reverse a lone
-    // left join to keep the measured rows. A different route back can
-    // impose different access rules, especially across a junction.
     if (cubeNames.length === 2 && !query.ungrouped && !query.dimensions?.length && !query.timeDimensions?.length) {
+      const measured = (selectedCube: string): PrimaryCubeAnalysis =>
+        ({ selectedCube, reason: 'measured_cube', explanation: t('server.planner.measuredCube'), candidates })
       const facts = measuredCubes({ measures: [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)] })
+      if (facts.size === 2) {
+        const parent = this.optionalCollectionParentForCounts(facts, query, cubes)
+        if (parent) return measured(parent)
+      }
+
+      // An optional lookup can match a missing record. Reverse a lone
+      // left join to keep the measured rows. A different route back can
+      // impose different access rules, especially across a junction.
       const [fact] = facts
       const other = cubeNames.find(name => name !== fact)
       if (facts.size === 1 && other && !candidates.some(c => c.cubeName === fact && c.canReachAll) &&
@@ -78,7 +97,7 @@ export class PlanAnalysisReporter {
         const reverse = resolver.findPathPreferring(fact, other, used, new Set(), facts)
         if (forward?.length === 1 && reverse?.length === 1 && reverse[0].reversed &&
             forward[0].joinDef === reverse[0].joinDef && forward[0].joinDef.sqlJoinType === 'left') {
-          return { selectedCube: fact, reason: 'measured_cube', explanation: t('server.planner.measuredCube'), candidates }
+          return measured(fact)
         }
       }
     }
