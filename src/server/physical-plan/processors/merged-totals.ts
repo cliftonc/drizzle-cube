@@ -108,14 +108,16 @@ export function selectMergedTotals(
     context, deps, alias, reserve('merged_rows'), groups, keyColumns, filteredSums, keysAlias, mergeStrategy
   )
   const merged = (member: string) => column(alias, columns.get(member)!)
+  // A sparse merged report shows 0 for a group without a sum. A filtered sum must
+  // keep its original value, including NULL when all inputs were unknown.
+  const sumShownAsZero = (member: string, measure: Measure) =>
+    Boolean(mergeStrategy) && measure.type === 'sum' && !filteredSums.has(member)
+  // An average without values is 0, as in every other query
   const filled = (member: string, measure: Measure) => {
     const total = merged(member)
-    // Preserve the zero display for sparse reports. A filtered sum must
-    // keep its original value, including NULL when all inputs were unknown.
-    if (measure.type === 'avg' || (mergeStrategy && measure.type === 'sum' && !filteredSums.has(member))) {
-      return sql`coalesce(${total}, 0)`
-    }
-    return coalesceEmptyCount(measure, total)
+    return measure.type === 'avg' || sumShownAsZero(member, measure)
+      ? sql`coalesce(${total}, 0)`
+      : coalesceEmptyCount(measure, total)
   }
 
   const value = (member: string): SQL => {
@@ -137,7 +139,16 @@ export function selectMergedTotals(
     ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes)))
       .map(member => [member, sql`${value(member)}`.as(member)])
   ])
-  applyPostAggregationWindows(selections, queryPlan, query, context, cubes, deps, false)
+  // A window orders the totals themselves, as a query without the merge would.
+  // The 0 shown for a group without a sum is not a total, so it sorts last.
+  const windowInputs: SelectionMap = { ...selections }
+  for (const member of query.measures ?? []) {
+    if (sumShownAsZero(member, measureOf(member, cubes)!)) windowInputs[member] = merged(member)
+  }
+  applyPostAggregationWindows(windowInputs, queryPlan, query, context, cubes, deps, false)
+  for (const member of query.measures ?? []) {
+    if (isPostAggregationWindow(measureOf(member, cubes))) selections[member] = windowInputs[member]
+  }
   // Windows were not there for the order of columns
   const ordered: SelectionMap = Object.fromEntries([...keys, ...query.measures ?? []].map(member => [member, selections[member]]))
 

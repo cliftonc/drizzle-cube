@@ -14,7 +14,7 @@ import type { Cube, Measure, QueryContext, SemanticQuery } from '../src/server/t
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
-const { departments, employees } = await getTestSchema()
+const { departments, employees, timeEntries } = await getTestSchema()
 const org = (ctx: QueryContext) => ctx.securityContext.organisationId
 
 type Config = NonNullable<Measure['windowConfig']>
@@ -96,7 +96,39 @@ const cubes = new Map<string, Cube>([
   })
 ].map(cube => [cube.name, cube]))
 
-const round = (value: unknown) => value === null || value === undefined ? null : Math.round(Number(value) * 1000) / 1000
+/** Windows without a partition, over salaries and time entries as two facts of a department */
+const unpartitioned = ['rank', 'rankUp', 'change'] as const
+const twoFacts = new Map<string, Cube>([
+  defineCube('Departments', {
+    sql: ctx => ({ from: departments, where: eq(departments.organisationId, org(ctx)) }),
+    joins: {
+      Staff: { targetCube: 'Staff', relationship: 'hasMany', on: [{ source: departments.id, target: employees.departmentId }] },
+      Entries: { targetCube: 'Entries', relationship: 'hasMany', on: [{ source: departments.id, target: timeEntries.departmentId }] }
+    },
+    dimensions: { id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true } },
+    measures: { count: { name: 'count', type: 'count', sql: departments.id } }
+  }),
+  defineCube('Staff', {
+    sql: ctx => ({ from: employees, where: eq(employees.organisationId, org(ctx)) }),
+    joins: { Departments: { targetCube: 'Departments', relationship: 'belongsTo', on: [{ source: employees.departmentId, target: departments.id }] } },
+    dimensions: { id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true } },
+    measures: {
+      total: { name: 'total', type: 'sum', sql: employees.salary },
+      ...Object.fromEntries(unpartitioned.map(name => {
+        const [type, { partitionBy: _partition, ...config }] = windows('Departments.id')[name]
+        return [name, { name, type, windowConfig: { measure: 'total', ...config } }]
+      }))
+    }
+  }),
+  defineCube('Entries', {
+    sql: ctx => ({ from: timeEntries, where: eq(timeEntries.organisationId, org(ctx)) }),
+    joins: { Departments: { targetCube: 'Departments', relationship: 'belongsTo', on: [{ source: timeEntries.departmentId, target: departments.id }] } },
+    dimensions: { id: { name: 'id', type: 'number', sql: timeEntries.id, primaryKey: true } },
+    measures: { count: { name: 'count', type: 'count', sql: timeEntries.id } }
+  })
+].map(cube => [cube.name, cube]))
+
+const round =(value: unknown) => value === null || value === undefined ? null : Math.round(Number(value) * 1000) / 1000
 const truth = (value: unknown) => typeof value === 'boolean' ? Number(value) : value === null || value === undefined ? null : Number(value)
 
 /** The window's value for every row, worked out from the rows alone. */
@@ -215,6 +247,21 @@ describe('Window measures against a reference', () => {
 
     expect(new Set(Object.values(ranks(rows))).size).toBeGreaterThan(1)
     expect(ranks(rows)).toEqual(ranks(named))
+  })
+
+  it.each(unpartitioned)('%s puts a department without salaries last when its time entries join the report', async name => {
+    const [type, { partitionBy: _partition, ...config }] = windows('Departments.id')[name]
+    const member = `Staff.${name}`
+    const query = (measures: string[]): SemanticQuery => ({ dimensions: ['Departments.id'], measures })
+    const salaries = (await executor.execute(twoFacts, query(['Staff.total']), testSecurityContexts.org1)).data
+    const totals = new Map(salaries.map(row => [Number(row['Departments.id']), row['Staff.total']]))
+    const rows = (await executor.execute(twoFacts, query(['Staff.total', 'Entries.count', member]), testSecurityContexts.org1)).data
+    // The salary total of each department, empty for one without salaries
+    const plain = rows.map(row => ({ ...row, 'Staff.total': totals.get(Number(row['Departments.id'])) ?? null }))
+    expect(plain.filter(row => row['Staff.total'] === null).length).toBeGreaterThan(1)
+
+    expect(keyed(rows, ['Departments.id'], rows.map(row => row[member] as number | null)))
+      .toEqual(keyed(plain, ['Departments.id'], reference(plain, type, { measure: 'total', ...config })))
   })
 
   it('needs no order for a single row', async () => {
