@@ -446,7 +446,8 @@ function referenceRoute(generated: GeneratedCase, analysis: QueryAnalysis) {
   // For a single total the measured side owns the records. A filter
   // on an optional lookup can match when the lookup has no record.
   const facts = memberCubes(generated, [...query.measures!, ...(query.filters ?? []).filter(filtersTotal).flatMap(leaves).map(f => f.member)])
-  const oneFact = facts.length === 1 && !query.dimensions!.length && !query.timeDimensions?.length &&
+  // A time dimension without a granularity is only a date filter
+  const oneFact = facts.length === 1 && !query.dimensions!.length && !query.timeDimensions?.some(time => time.granularity) &&
     used.every(name => paths(facts[0], name).length > 0) && roots.length <= 1
   const start = oneFact ? facts[0] : roots.sort((a, b) => dimensions(b) - dimensions(a) || degree(b) - degree(a))[0] ?? used[0]
 
