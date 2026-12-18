@@ -15,5 +15,8 @@ export { createCubeClient } from './client/CubeClient.js'
 // Provider-related types
 export type {
   CubeApiOptions,
-  CubeQueryOptions
+  CubeQueryOptions,
+  UsageEventsClientOptions,
+  UsageEventClientContext,
+  UsageEventPayload
 } from './types.js'

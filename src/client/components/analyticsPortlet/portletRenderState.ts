@@ -10,6 +10,7 @@ import type { RetentionChartData } from '../../types/retention.js'
 import type { CubeQuery, MultiQueryConfig, ServerFunnelQuery } from '../../types.js'
 import type { ServerFlowQuery } from '../../types/flow.js'
 import type { ServerRetentionQuery } from '../../types/retention.js'
+import type { DashboardDataState } from '../../usage-events/DashboardUsageContext.js'
 
 export type PortletRenderKind =
   | 'config-required'
@@ -102,4 +103,19 @@ export function resolvePortletRenderKind(p: PortletRenderStateParams): PortletRe
   if (!hasValidDataForMode(p)) return p.rendersWithoutData ? 'chart' : 'no-data'
 
   return 'chart'
+}
+
+/**
+ * A dashboard view counts a chart that shows a current query result, including
+ * an empty result. An error view reports a failure. Loading, placeholder data
+ * and charts without a query report no result.
+ */
+export function resolvePortletDataState(
+  p: PortletRenderStateParams,
+  renderKind: PortletRenderKind,
+  isPlaceholderData: boolean
+): DashboardDataState {
+  if (renderKind === 'error') return 'failed'
+  if (renderKind !== 'chart' || p.shouldSkipQuery || isPlaceholderData || !hasValidDataForMode(p)) return null
+  return 'usable'
 }

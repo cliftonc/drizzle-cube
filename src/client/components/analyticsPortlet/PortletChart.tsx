@@ -6,7 +6,7 @@
 
 import { LazyChart, isValidChartType } from '../../charts/ChartLoader.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
-import type { ChartAxisConfig, ChartDisplayConfig, ChartExportHandler, ChartPagination, ChartType, CubeQuery } from '../../types.js'
+import type { ChartAxisConfig, ChartDisplayConfig, ChartExportHandler, ChartPagination, ChartProps, ChartType, CubeQuery } from '../../types.js'
 import type { FlowChartData } from '../../types/flow.js'
 import type { RetentionChartData } from '../../types/retention.js'
 import type { ColorPalette } from '../../utils/colorPalettes.js'
@@ -42,10 +42,14 @@ export interface PortletChartProps {
   onViewStateChange?: (state: unknown) => void
   /** Registers the export of the chart (`ChartProps.onExportReady`) */
   onExportReady?: (handler: ChartExportHandler | null) => void
+  /** Receives each export the chart runs (`ChartProps.onExported`) */
+  onExported?: ChartProps['onExported']
   /** The id of the latest portlet Refresh (`ChartProps.refreshId`) */
   refreshId?: string | null
   /** The title of the portlet (`ChartProps.title`) */
   title?: string
+  /** Receives the data reports of a chart that loads its own data (`ChartProps.onDataStateChange`) */
+  onDataStateChange?: ChartProps['onDataStateChange']
 }
 
 /**
@@ -101,8 +105,10 @@ export function PortletChart(props: PortletChartProps) {
     initialViewState,
     onViewStateChange,
     onExportReady,
+    onExported,
     refreshId,
-    title
+    title,
+    onDataStateChange
   } = props
 
   try {
@@ -149,8 +155,10 @@ export function PortletChart(props: PortletChartProps) {
         initialViewState={initialViewState}
         onViewStateChange={onViewStateChange}
         onExportReady={onExportReady}
+        onExported={onExported}
         refreshId={refreshId}
         title={title}
+        onDataStateChange={onDataStateChange}
         fallback={
           <div
             className="dc:flex dc:items-center dc:justify-center dc:w-full"

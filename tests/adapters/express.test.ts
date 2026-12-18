@@ -11,6 +11,14 @@ import {
 } from '../helpers/test-database'
 import { testSecurityContexts } from '../helpers/enhanced-test-data'
 import { createTestCubesForCurrentDatabase } from '../helpers/test-cubes'
+import {
+  batchClaimingUser,
+  invalidEventBatches,
+  paddedEventBody,
+  recordedUserIds,
+  recordingUsageEvents,
+  viewEvent
+} from '../helpers/usage-events'
 
 describe('Express Adapter', () => {
   let app: Express
@@ -534,6 +542,96 @@ describe('Express Adapter', () => {
         .send(rpc)
         .expect(200)
       expect(response.body.result.tools).toBeDefined()
+    })
+  })
+
+  describe('usage events', () => {
+    it('authenticates before the events route parses JSON', async () => {
+      const extractSecurityContext = vi.fn(() => { throw new Error('Authentication failed') })
+      const { options } = recordingUsageEvents()
+      const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options, extractSecurityContext }))
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const response = await request(eventsApp).post('/cubejs-api/v1/events')
+          .set('Content-Type', 'application/json').send('{"events":').expect(500)
+
+        expect(response.body.error).toBe('Authentication failed')
+        expect(response.headers['cache-control']).toBe('private, no-store')
+        expect(extractSecurityContext).toHaveBeenCalledOnce()
+      } finally {
+        log.mockRestore()
+      }
+    })
+
+    it('routes POST /events under the base path and delivers with identity from the security context', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options, basePath: '/api/analytics' }))
+
+      const meta = await request(eventsApp).get('/api/analytics/meta').expect(200)
+      expect(meta.body.usageEvents.events).toHaveProperty('dashboard.view', [1])
+
+      const response = await request(eventsApp).post('/api/analytics/events').send(batchClaimingUser('someone-else')).expect(202)
+      expect(response.headers['cache-control']).toBe('private, no-store')
+      await vi.waitFor(() => expect(recordedUserIds(batches)).toEqual(['1']))
+    })
+
+    it('rejects an oversized raw batch with a small parsed body', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options }))
+      const req = request(eventsApp).post('/cubejs-api/v1/events').set('Content-Type', 'application/json')
+      req.write(paddedEventBody)
+      await req.expect(413)
+      expect(batches).toEqual([])
+    })
+
+    it.each(invalidEventBatches)('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
+      const { options, batches } = recordingUsageEvents()
+      const eventsApp = createCubeApp(createRouterOptions({ usageEvents: options }))
+
+      await request(eventsApp).post('/cubejs-api/v1/events').send(body).expect(status)
+      expect(batches).toEqual([])
+    })
+
+    it("leaves a host's own POST at the events path to the host when no sink is registered", async () => {
+      const host = express()
+      host.use('/', createCubeRouter(createRouterOptions()))
+      host.post('/cubejs-api/v1/events', (_req, res) => { res.json({ host: true }) })
+
+      const response = await request(host).post('/cubejs-api/v1/events').send({ events: [] }).expect(200)
+
+      expect(response.body).toEqual({ host: true })
+    })
+
+    it('answers 404 and leaves /meta without usageEvents when no sink is registered', async () => {
+      await request(app).post('/cubejs-api/v1/events').send({ events: [viewEvent()] }).expect(404)
+      const meta = await request(app).get('/cubejs-api/v1/meta').expect(200)
+      expect(meta.body).not.toHaveProperty('usageEvents')
+    })
+
+    it("uses an injected compiler's registry and warns once about its own usageEvents option", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const injected = recordingUsageEvents()
+        const ignored = recordingUsageEvents()
+        const semanticLayer = new SemanticLayerCompiler({
+          drizzle: drizzleDb,
+          schema: currentSchema,
+          engineType: getTestDatabaseType() as 'postgres' | 'mysql' | 'sqlite',
+          usageEvents: injected.options
+        })
+        semanticLayer.registerCube(dynamicEmployeesCube)
+        const eventsApp = createCubeApp(createRouterOptions({ semanticLayer, usageEvents: ignored.options }))
+
+        await request(eventsApp).post('/cubejs-api/v1/events').send({ events: [viewEvent()] }).expect(202)
+        await semanticLayer.usageEvents.drain()
+
+        expect(injected.batches).toHaveLength(1)
+        expect(ignored.batches).toEqual([])
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(String(warn.mock.calls[0][0])).toContain('usageEvents')
+      } finally {
+        warn.mockRestore()
+      }
     })
   })
 })

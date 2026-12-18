@@ -86,8 +86,16 @@ export interface CubeMetaCube {
   }
 }
 
+/** `/meta`'s usage-event field. The server sends it only when it has a usage-event sink. */
+export interface CubeMetaUsageEvents {
+  /** Every event name the server accepts, with the schema versions it accepts for each. */
+  events: Record<string, number[]>
+}
+
 export interface CubeMeta {
   cubes: CubeMetaCube[]
+  /** Present only when the server has a usage-event sink. Without it the browser sends no usage events. */
+  usageEvents?: CubeMetaUsageEvents
 }
 
 export type FieldLabelMap = Record<string, string>
@@ -695,6 +703,49 @@ export interface CubeApiOptions {
   minSubscribeIntervalSeconds?: number
 }
 
+/**
+ * A usage event as the browser sends it to `POST {apiUrl}/events`, matching the
+ * server's usage-event model.
+ */
+export interface UsageEventPayload {
+  /** A catalog event name, such as `dashboard.view`. */
+  name: string
+  /** A UUID. Sinks use it to deduplicate. */
+  id: string
+  /** When the event happened, as an ISO 8601 UTC instant. */
+  timestamp: string
+  schemaVersion: number
+  attributes: Readonly<Record<string, string | number | readonly string[]>>
+  /** Context the host supplied. The server passes it on marked as untrusted. */
+  clientContext?: Readonly<Record<string, string>>
+}
+
+/**
+ * Context the host attaches to a usage event, such as its analytics session ID
+ * under `session.id` or the page path. Empty values are left out.
+ */
+export type UsageEventClientContext = Record<string, string | null | undefined>
+
+/**
+ * Host options for the usage events drizzle-cube's dashboard components emit.
+ * The browser sends usage events only when the server's `/meta` reports a
+ * usage-event sink, so a host without a sink sees no event requests.
+ *
+ * Each event goes to `POST {apiUrl}/events` with the API URL, headers and token
+ * in effect when it happened. A host that authenticates with cookies sends the
+ * cookies the browser holds when the request leaves.
+ */
+export interface UsageEventsClientOptions {
+  /**
+   * Returns context to attach to each usage event. Called once per event, when
+   * the event happens. The server hands it to its sinks marked as untrusted,
+   * because the browser supplied it. At most 8 entries are kept; an entry with
+   * an empty value, a key over 64 characters or a value over 256 characters is
+   * left out. When the call throws, the event goes without context.
+   */
+  getClientContext?: () => UsageEventClientContext | null | undefined
+}
+
 // Result set types
 /**
  * An unknown member the server rejected, mirroring the server's
@@ -804,6 +855,8 @@ export interface AnalyticsPortletProps {
   onFreshnessChange?: (freshness: PortletFreshness) => void
   /** Passed to the chart as `ChartProps.onExportReady`. */
   onExportReady?: (handler: ChartExportHandler | null) => void
+  /** Passed to the chart as `ChartProps.onExported`. */
+  onExported?: ChartProps['onExported']
 }
 
 /** Freshness of a portlet's data, as reported by `AnalyticsPortlet`. */
@@ -842,7 +895,7 @@ export interface PortletViewState {
 export interface PortletExpandPayload {
   portletId: string
   title: string
-  /** The resolved properties that the card gives to `AnalyticsPortlet`. */
+  /** The resolved card properties, including export reporting for its dashboard visit. */
   chartProps: AnalyticsPortletProps
   /** The view state of the card chart when the user clicked Expand. */
   viewState: PortletViewState
@@ -858,6 +911,13 @@ export interface AnalyticsPortletRef {
   /** Returns the current view state of this chart instance. */
   getViewState: () => PortletViewState
 }
+
+/**
+ * How the viewer reached a dashboard: `automatic` when the app chose the
+ * dashboard for them, such as a redirect to the last-viewed dashboard;
+ * `navigated` otherwise.
+ */
+export type DashboardEntryType = 'automatic' | 'navigated'
 
 export interface AnalyticsDashboardProps {
   /** Remount with a different React key when switching to another dashboard record. */
@@ -893,6 +953,22 @@ export interface AnalyticsDashboardProps {
   onPortletExpand?: (payload: PortletExpandPayload) => void
   /** Time window the host applies itself; features.autoGranularity picks granularities from it when a query has no range */
   dateRangeHint?: DateRangeHint
+  /**
+   * The host's ID for this dashboard: at most 128 characters, without
+   * whitespace. With it, the dashboard sends a `dashboard.view` usage event
+   * once per visit, when a card first shows a usable result while the page is
+   * visible. Without it, such as on a page that creates a new dashboard, it
+   * sends none. A new ID starts a new visit, so change it together with the
+   * config it identifies. Usage events go out only when the server has a
+   * usage-event sink.
+   */
+  dashboardId?: string
+  /**
+   * How the viewer reached this dashboard, sent with its views. Defaults to
+   * `navigated`. It is read when a visit starts, so clearing a redirect marker
+   * after the landing does not change the visit.
+   */
+  entryType?: DashboardEntryType
 }
 
 /**
@@ -902,6 +978,9 @@ export interface AnalyticsDashboardProps {
  * the promise settles.
  */
 export type ChartExportHandler = (context: { fileName: string }) => Promise<void>
+
+/** What a chart that loads its own data reports through `ChartProps.onDataStateChange`. */
+export type ChartDataState = 'usable' | 'failed'
 
 export interface ChartProps {
   data: any[]
@@ -959,6 +1038,29 @@ export interface ChartProps {
    * Absent in the AnalysisBuilder preview.
    */
   title?: string
+  /**
+   * Set only on a card of a dashboard that has a `dashboardId`, for a chart
+   * whose config sets `fetchesOwnData`. Report `usable` after the current
+   * query's own load completes and the chart shows its result, including an
+   * empty result. Report `failed` if that load fails. When the query changes,
+   * wait for the new query's load to finish before reporting again. A change
+   * to this callback alone does not make the previous query's rows current.
+   * The dashboard counts reports toward its view like other cards' results.
+   */
+  onDataStateChange?: (change: { state: ChartDataState }) => void
+  /**
+   * Set on a card of a dashboard that has a `dashboardId`, and on the chart of
+   * its built-in Expand modal or a host view rendered from the Expand
+   * payload's chart props. Call it once for every export the chart runs,
+   * whether the card's Download started it through the handler the chart
+   * registered with `onExportReady` or the chart's own control did. Call it
+   * after the file is produced, never for an export that failed. `format` is a
+   * short code without whitespace, such as `xlsx` or `csv`, and `rowCount` is
+   * the number of data rows in the file. The dashboard sends each call as one
+   * `portlet.export` usage event; an export the chart does not report is not
+   * counted. The card's built-in export reports itself.
+   */
+  onExported?: (exported: { format: string; rowCount: number }) => void
 }
 
 /**

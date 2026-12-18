@@ -18,13 +18,15 @@ import type {
   DrizzleDatabase,
   Cube,
   CacheConfig,
-  RLSSetupFn
+  RLSSetupFn,
+  UsageEventsOptions
 } from '../../server/index.js'
 import type { AgentConfig } from '../../server/agent/types.js'
 import { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js'
 import type { MySql2Database } from 'drizzle-orm/mysql2'
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
+import { USAGE_EVENT_LIMITS } from '../../shared/usage-events/catalog.js'
 import {
   formatErrorResponse,
   type MCPOptions
@@ -34,7 +36,9 @@ import {
   serializeSseEvent
 } from '../mcp-transport.js'
 import { ensureClientRequestHeaders } from '../cors-headers.js'
+import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
 import { createCubeHttpHandler, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
+import { UsageEventBodyError } from '../core/event-body.js'
 
 /**
  * Construct an {@link McpHttpPort} over an Express request/response pair.
@@ -129,7 +133,7 @@ export interface ExpressAdapterOptions {
   basePath?: string
 
   /**
-   * JSON body parser limit (default: '10mb')
+   * JSON body parser limit (default: '10mb'). The usage-events route has its own 64 KiB limit.
    */
   jsonLimit?: string
 
@@ -159,6 +163,16 @@ export interface ExpressAdapterOptions {
    * to configure RLS (e.g., set JWT claims and switch Postgres roles), then runs the query.
    */
   rlsSetup?: RLSSetupFn
+
+  /**
+   * Sinks for drizzle-cube's usage events, such as dashboard views, and how to
+   * identify the person and tenant behind a request. With a sink registered,
+   * `/meta` lists the supported events and `POST {basePath}/events` accepts
+   * them; with none, that endpoint answers 404 and the browser sends nothing.
+   * Ignored, with a warning, when `semanticLayer` is provided: pass it to that
+   * compiler instead.
+   */
+  usageEvents?: UsageEventsOptions
 }
 
 type CorsStaticOrigin = boolean | string | RegExp | Array<boolean | string | RegExp>
@@ -246,19 +260,15 @@ export function createCubeRouter(
     router.use(lazyCorsMiddleware(clientAwareCorsConfig))
   }
 
-  // JSON body parser with size limit
-  router.use(express.json({ limit: jsonLimit }))
-
-  // URL-encoded parser (for GET requests with complex queries)
-  router.use(express.urlencoded({ extended: true, limit: jsonLimit }))
-
   // Create semantic layer and register all cubes
+  warnIfUsageEventsIgnored(options)
   const semanticLayer = options.semanticLayer ?? new SemanticLayerCompiler({
     drizzle,
     schema,
     engineType,
     cache,
-    rlsSetup: options.rlsSetup
+    rlsSetup: options.rlsSetup,
+    usageEvents: options.usageEvents
   })
 
   // Register cubes only when we created the compiler (not caller-managed)
@@ -281,6 +291,33 @@ export function createCubeRouter(
   // Per-request base-context thunk: the user's extractSecurityContext closed
   // over the real Express req/res. The core merges the request locale on top.
   const baseContext = (req: Request, res: Response) => () => extractSecurityContext(req, res)
+
+  // Register before the router-wide parsers so this route can authenticate
+  // first and apply its own lower body limit.
+  if (semanticLayer.usageEvents.enabled) {
+    const parseBody = express.json({ limit: USAGE_EVENT_LIMITS.maxBatchBytes })
+    router.post(`${basePath}/events`, async (req: Request, res: Response) => {
+      const port = createExpressPort(req, res)
+      port.getBody = () => new Promise<unknown>((resolve, reject) => {
+        parseBody(req, res, (error?: unknown) => {
+          if (!error) {
+            resolve(req.body)
+            return
+          }
+          const status = typeof error === 'object' && 'status' in error ? error.status : undefined
+          if (status === 400 || status === 413 || status === 415) {
+            reject(new UsageEventBodyError(status, 'Unable to read usage-event request as JSON'))
+          } else {
+            reject(error)
+          }
+        })
+      })
+      await httpHandler.handleEventsPost(port, baseContext(req, res))
+    })
+  }
+
+  router.use(express.json({ limit: jsonLimit }))
+  router.use(express.urlencoded({ extended: true, limit: jsonLimit }))
 
   // ============================================
   // REST endpoints (all served via the core)

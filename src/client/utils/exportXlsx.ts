@@ -398,6 +398,54 @@ function triggerDownload(buffer: ArrayBuffer, filename: string): void {
 // ============================================================================
 
 /**
+ * Download portlet data as a formatted XLSX file. Returns the number of data
+ * rows in the file, across its worksheets, or null when it downloaded no file.
+ */
+export async function downloadPortletXlsx(
+  portletTitle: string,
+  debugData: PortletDebugDataEntry
+): Promise<number | null> {
+  const ExcelJS = await getExcelModule()
+  if (!ExcelJS) {
+    console.warn('[drizzle-cube] Cannot export: exceljs not available')
+    return null
+  }
+
+  try {
+    const workbook = new ExcelJS.Workbook()
+    const colors = resolveThemeColors()
+    const { data } = debugData
+    let rowCount: number
+
+    if (isFlowChartData(data)) {
+      // Flow data: two sheets for nodes and links
+      addTableSheet(workbook, 'Nodes', data.nodes as unknown as Record<string, unknown>[], colors)
+      addTableSheet(workbook, 'Links', data.links as unknown as Record<string, unknown>[], colors)
+      rowCount = data.nodes.length + data.links.length
+    } else if (isRetentionChartData(data)) {
+      // Retention data: export rows
+      addTableSheet(workbook, portletTitle, data.rows as unknown as Record<string, unknown>[], colors)
+      rowCount = data.rows.length
+    } else if (Array.isArray(data)) {
+      // Standard flat data
+      addTableSheet(workbook, portletTitle, data as Record<string, unknown>[], colors)
+      rowCount = data.length
+    } else {
+      console.warn('[drizzle-cube] Cannot export: unrecognized data format')
+      return null
+    }
+
+    const buffer = await workbook.xlsx.writeBuffer()
+    triggerDownload(buffer as ArrayBuffer, portletXlsxFilename(portletTitle))
+
+    return rowCount
+  } catch (error) {
+    console.error('[drizzle-cube] Failed to export XLSX:', error)
+    return null
+  }
+}
+
+/**
  * Export portlet data as a formatted XLSX file.
  * Returns true on success, false on failure.
  */
@@ -405,38 +453,5 @@ export async function exportPortletToXlsx(
   portletTitle: string,
   debugData: PortletDebugDataEntry
 ): Promise<boolean> {
-  const ExcelJS = await getExcelModule()
-  if (!ExcelJS) {
-    console.warn('[drizzle-cube] Cannot export: exceljs not available')
-    return false
-  }
-
-  try {
-    const workbook = new ExcelJS.Workbook()
-    const colors = resolveThemeColors()
-    const { data } = debugData
-
-    if (isFlowChartData(data)) {
-      // Flow data: two sheets for nodes and links
-      addTableSheet(workbook, 'Nodes', data.nodes as unknown as Record<string, unknown>[], colors)
-      addTableSheet(workbook, 'Links', data.links as unknown as Record<string, unknown>[], colors)
-    } else if (isRetentionChartData(data)) {
-      // Retention data: export rows
-      addTableSheet(workbook, portletTitle, data.rows as unknown as Record<string, unknown>[], colors)
-    } else if (Array.isArray(data)) {
-      // Standard flat data
-      addTableSheet(workbook, portletTitle, data as Record<string, unknown>[], colors)
-    } else {
-      console.warn('[drizzle-cube] Cannot export: unrecognized data format')
-      return false
-    }
-
-    const buffer = await workbook.xlsx.writeBuffer()
-    triggerDownload(buffer as ArrayBuffer, portletXlsxFilename(portletTitle))
-
-    return true
-  } catch (error) {
-    console.error('[drizzle-cube] Failed to export XLSX:', error)
-    return false
-  }
+  return (await downloadPortletXlsx(portletTitle, debugData)) !== null
 }

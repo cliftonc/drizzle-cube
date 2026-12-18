@@ -228,6 +228,7 @@ The client expects a Cube.js compatible API with these endpoints:
 
 - `POST /cubejs-api/v1/load` - Execute queries
 - `GET /cubejs-api/v1/meta` - Get cube metadata
+- `POST /cubejs-api/v1/events` - Receive usage events, when the server registers a sink
 
 See `drizzle-cube/adapters/hono` for server implementation.
 
@@ -255,6 +256,27 @@ unsubscribe() // stops refetching; a result still in flight is dropped
 The 10-second interval is raised by `features.refresh.minIntervalSeconds` for the hook and by the client
 option `minSubscribeIntervalSeconds` for `cubeApi.subscribe`, when either is larger. `manualRefresh` stops
 hook subscriptions.
+
+## Usage events
+
+When the server registers a usage-event sink, `/meta` lists a `usageEvents` field and dashboards send their events without further wiring. Give each dashboard your ID for it, and say how the viewer arrived:
+
+```tsx
+<CubeProvider
+  apiOptions={{ apiUrl: '/cubejs-api/v1' }}
+  // Optional: context for your sinks, such as your analytics session ID. The server marks it untrusted.
+  usageEvents={{ getClientContext: () => ({ 'session.id': analytics.getSessionId() }) }}
+>
+  <AnalyticsDashboard
+    key={dashboard.id}
+    config={dashboard.config}
+    dashboardId={dashboard.id}                 // without it, the dashboard sends no events
+    entryType={redirected ? 'automatic' : 'navigated'}
+  />
+</CubeProvider>
+```
+
+Each visit sends one `dashboard.view` at the first usable result while the page is visible. View-mode filter changes send `dashboard.filter_change` once the filter settles, and exports send `portlet.export`. A custom chart that loads its own data or runs its own export reports through `ChartProps.onDataStateChange` and `ChartProps.onExported`. See [docs/usage-events.md](../../docs/usage-events.md) for the events, the server setup and the delivery rules.
 
 ## Requirements
 

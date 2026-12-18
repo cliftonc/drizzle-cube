@@ -17,7 +17,7 @@ export type { DateRangeHint }
 
 const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
-const DAY_MS = 24 * HOUR_MS
+export const DAY_MS = 24 * HOUR_MS
 
 /** Upper span bounds (inclusive) for each granularity; anything longer is `month`. */
 const SPAN_STEPS: ReadonlyArray<readonly [number, TimeGranularity]> = [
@@ -68,15 +68,20 @@ export function hintSpanMs(hint: DateRangeHint | undefined): number | null {
   return to - from
 }
 
+/** The range of a simple date filter: its `dateRange`, else its string values, as the query reads them. */
+export function simpleFilterDateRange(filter: SimpleFilter): string | string[] | undefined {
+  if (filter.dateRange) return filter.dateRange
+  const values = (filter.values ?? []).filter((value): value is string => typeof value === 'string')
+  if (values.length === 0) return undefined
+  return values.length === 1 ? values[0] : values
+}
+
 function filterRange(filters: Filter[] | undefined, member: string): string | string[] | undefined {
   const match = filters?.find((filter): filter is SimpleFilter =>
     'member' in filter && filter.member === member && filter.operator === 'inDateRange'
   )
   if (!match) return undefined
-  if (match.dateRange) return match.dateRange
-  const values = (match.values ?? []).filter((value): value is string => typeof value === 'string')
-  if (values.length === 0) return undefined
-  return values.length === 1 ? values[0] : values
+  return simpleFilterDateRange(match)
 }
 
 type TimeDimension = NonNullable<CubeQuery['timeDimensions']>[number]

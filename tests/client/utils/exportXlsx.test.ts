@@ -7,7 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import ExcelJS from 'exceljs'
-import { exportPortletToXlsx, portletXlsxFilename } from '../../../src/client/utils/exportXlsx'
+import { downloadPortletXlsx, exportPortletToXlsx, portletXlsxFilename } from '../../../src/client/utils/exportXlsx'
 import type { PortletDebugDataEntry } from '../../../src/client/stores/dashboardStore'
 
 let downloads: Blob[] = []
@@ -38,7 +38,8 @@ async function downloadedSheetNames(): Promise<string[]> {
   return workbook.worksheets.map(worksheet => worksheet.name)
 }
 
-describe('exportPortletToXlsx', () => {
+/** Records each downloaded file in `downloads` in place of a browser download, for the tests of the enclosing block. */
+function recordDownloads() {
   const originalCreate = URL.createObjectURL
   const originalRevoke = URL.revokeObjectURL
 
@@ -58,6 +59,10 @@ describe('exportPortletToXlsx', () => {
     URL.revokeObjectURL = originalRevoke
     vi.restoreAllMocks()
   })
+}
+
+describe('exportPortletToXlsx', () => {
+  recordDownloads()
 
   const rows = [{ 'Employees.name': 'Alice', 'Employees.count': 3 }]
 
@@ -111,6 +116,84 @@ describe('exportPortletToXlsx', () => {
       exportPortletToXlsx('Flow: signup / checkout', debugData(flowData as unknown as PortletDebugDataEntry['data']))
     ).resolves.toBe(true)
     expect(await downloadedSheetNames()).toEqual(['Nodes', 'Links'])
+  })
+
+  it('reports false and downloads nothing for data it cannot export', async () => {
+    const unknownData = { value: 1 } as unknown as PortletDebugDataEntry['data']
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await expect(exportPortletToXlsx('Unknown', debugData(unknownData))).resolves.toBe(false)
+    expect(downloads).toEqual([])
+  })
+})
+
+describe('downloadPortletXlsx', () => {
+  recordDownloads()
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  async function downloadedRowCounts(): Promise<number[]> {
+    expect(downloads).toHaveLength(1)
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(await readBlob(downloads[0]))
+    // Each worksheet has one header row above its data rows
+    return workbook.worksheets.map(worksheet => worksheet.rowCount - 1)
+  }
+
+  it('returns the number of rows it wrote', async () => {
+    const rows = Array.from({ length: 120 }, (_, index) => ({ 'Employees.id': index }))
+
+    await expect(downloadPortletXlsx('Employees', debugData(rows))).resolves.toBe(120)
+    expect(await downloadedRowCounts()).toEqual([120])
+  })
+
+  it('returns 0 for a portlet without rows, and still downloads the file', async () => {
+    await expect(downloadPortletXlsx('Employees', debugData([]))).resolves.toBe(0)
+    expect(downloads).toHaveLength(1)
+  })
+
+  it('counts the rows of retention data', async () => {
+    const retentionData = {
+      rows: [
+        { cohort: '2026-01', period: 0, size: 10, retained: 10, retentionRate: 1 },
+        { cohort: '2026-01', period: 1, size: 10, retained: 4, retentionRate: 0.4 }
+      ],
+      periods: [0, 1]
+    }
+
+    await expect(
+      downloadPortletXlsx('Retention', debugData(retentionData as unknown as PortletDebugDataEntry['data']))
+    ).resolves.toBe(2)
+    expect(await downloadedRowCounts()).toEqual([2])
+  })
+
+  it('counts the rows of both worksheets of flow data', async () => {
+    const flowData = {
+      nodes: [{ id: 'a', name: 'Start' }, { id: 'b', name: 'End' }],
+      links: [{ source: 'a', target: 'b', value: 1 }]
+    }
+
+    await expect(
+      downloadPortletXlsx('Flow', debugData(flowData as unknown as PortletDebugDataEntry['data']))
+    ).resolves.toBe(3)
+    expect(await downloadedRowCounts()).toEqual([2, 1])
+  })
+
+  it('returns null and downloads nothing for data it cannot export', async () => {
+    const unknownData = { value: 1 } as unknown as PortletDebugDataEntry['data']
+
+    await expect(downloadPortletXlsx('Unknown', debugData(unknownData))).resolves.toBeNull()
+    expect(downloads).toEqual([])
+  })
+
+  it('returns null when the download fails', async () => {
+    URL.createObjectURL = vi.fn(() => {
+      throw new Error('Blob URLs are blocked')
+    })
+
+    await expect(downloadPortletXlsx('Employees', debugData([{ 'Employees.id': 1 }]))).resolves.toBeNull()
   })
 })
 
