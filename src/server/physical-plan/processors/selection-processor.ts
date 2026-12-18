@@ -10,6 +10,7 @@ import {
 
 import type {
   Cube,
+  Dimension,
   JoinKeyInfo,
   PhysicalQueryPlan,
   PreAggregationCTEInfo,
@@ -167,39 +168,86 @@ function rewriteCteDimensions(
 
     const isDimension = cube && cube.dimensions?.[fieldName]
     const isTimeDimension = selectionName.startsWith(cubeName + '.')
-    if (!isDimension && !isTimeDimension) {
-      continue
-    }
-
-    // Check if this is one of the join keys already in the CTE (exact name match first)
-    let matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-
-    // If no exact match, check if the dimension SQL matches any join key target column
-    if (!matchingJoinKey && cube?.dimensions?.[fieldName]) {
-      const dimensionSql = cube.dimensions[fieldName].sql
-      matchingJoinKey = cteInfo.joinKeys.find((jk: any) => jk.targetColumnObj === dimensionSql)
-    }
-
-    if (matchingJoinKey || (isTimeDimension && cube?.dimensions?.[fieldName])) {
-      const cteColumn = cteInfo.timeBucketAliases?.get(fieldName) ?? fieldName
-      let value = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(cteColumn)}`
-      // A missing subtotal has NULL in every field, but a dimension such as
-      // coalesce(category, 'none') still has a value on the unmatched row.
-      const key = cteInfo.joinKeys.find(key => !key.compare)
-      const join = queryPlan.joinCubes.find(join => join.cube.name === cubeName)
-      if (key && (join?.joinType === 'left' || join?.joinType === 'full') &&
-          query.dimensions?.includes(selectionName) && isDimension && !is(isDimension.sql, Column)) {
-        const original = modifiedSelections[selectionName]
-        const expression = is(original, SQL.Aliased) ? original.sql : original
-        const missing = missingRow(resolveCubeBase(cteInfo.cube, context))
-        value = sql`case when ${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(key.targetColumn)} is null
-          then (select ${expression} from ${missing}) else ${value} end`
-      }
+    if (readsCteColumn(cteInfo, fieldName, isDimension, isTimeDimension)) {
+      const unmatchedKey = unmatchedRowKey(cteInfo, selectionName, isDimension, query, queryPlan)
+      const value = cteColumnValue(cteInfo, fieldName, unmatchedKey, modifiedSelections[selectionName], context)
       modifiedSelections[selectionName] = value.as(selectionName)
     }
     // For non-join-key dimensions from CTE cubes that aren't handled above,
     // the original selection is kept (which may cause SQL errors if not properly handled)
   }
+}
+
+/**
+ * True when a dimension or time dimension of the CTE's cube has a column in the
+ * CTE: one of its join keys, or a time dimension of the cube.
+ */
+function readsCteColumn(
+  cteInfo: PreAggregationCTEInfo,
+  fieldName: string,
+  dimension: Dimension | undefined,
+  isTimeDimension: boolean
+): boolean {
+  if (!dimension && !isTimeDimension) {
+    return false
+  }
+
+  // Check if this is one of the join keys already in the CTE (exact name match first)
+  let matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
+
+  // If no exact match, check if the dimension SQL matches any join key target column
+  if (!matchingJoinKey && dimension) {
+    const dimensionSql = dimension.sql
+    matchingJoinKey = cteInfo.joinKeys.find((jk: any) => jk.targetColumnObj === dimensionSql)
+  }
+
+  return Boolean(matchingJoinKey || (isTimeDimension && dimension))
+}
+
+/**
+ * A missing subtotal has NULL in every field, but a dimension such as
+ * coalesce(category, 'none') still has a value on the unmatched row. The CTE's
+ * key that is NULL on that row, when a left or full join can leave the CTE
+ * unmatched and the query groups by such a dimension.
+ */
+function unmatchedRowKey(
+  cteInfo: PreAggregationCTEInfo,
+  selectionName: string,
+  dimension: Dimension | undefined,
+  query: SemanticQuery,
+  queryPlan: PhysicalQueryPlan
+): JoinKeyInfo | undefined {
+  const key = cteInfo.joinKeys.find(key => !key.compare)
+  return key && leavesCteUnmatched(cteInfo, queryPlan) &&
+    query.dimensions?.includes(selectionName) && dimension && !is(dimension.sql, Column) ? key : undefined
+}
+
+/** True when the cube's join is left or full, so a row can have no subtotal from the CTE. */
+function leavesCteUnmatched(cteInfo: PreAggregationCTEInfo, queryPlan: PhysicalQueryPlan): boolean {
+  const join = queryPlan.joinCubes.find(join => join.cube.name === cteInfo.cube.name)
+  return join?.joinType === 'left' || join?.joinType === 'full'
+}
+
+/**
+ * The CTE column of a dimension or time dimension. With `unmatchedKey`, the
+ * row that the key is NULL on takes the selection's value for a missing record.
+ */
+function cteColumnValue(
+  cteInfo: PreAggregationCTEInfo,
+  fieldName: string,
+  unmatchedKey: JoinKeyInfo | undefined,
+  original: SelectionMap[string],
+  context: QueryContext
+): SQL {
+  const cteColumn = cteInfo.timeBucketAliases?.get(fieldName) ?? fieldName
+  const value = sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(cteColumn)}`
+  if (!unmatchedKey) {
+    return value
+  }
+  const expression = is(original, SQL.Aliased) ? original.sql : original
+  const missing = missingRow(resolveCubeBase(cteInfo.cube, context))
+  return sql`case when ${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(unmatchedKey.targetColumn)} is null
+          then (select ${expression} from ${missing}) else ${value} end`
 }
 
 /**
