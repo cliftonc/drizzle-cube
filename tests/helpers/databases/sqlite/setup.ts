@@ -6,7 +6,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import Database from 'better-sqlite3'
 import { sqliteTestSchema, employees, departments, productivity, timeEntries, analyticsPages, teams, employeeTeams, products, sales, inventory } from './schema'
-import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData, enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
+import { enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
+import { insertEmployeesAndTeams } from '../returning-seed'
 import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -93,56 +94,7 @@ export async function setupSQLiteTestData(db: ReturnType<typeof drizzle>) {
   await db.delete(inventory)
   await db.delete(products)
  
-  // Insert departments first (dependencies)
-  const insertedDepartments = await db.insert(departments)
-    .values(enhancedDepartments)
-    .returning({ id: departments.id, name: departments.name, organisationId: departments.organisationId })
-
-    // Update employee department IDs to match actual inserted department IDs
-  const updatedEmployees = enhancedEmployees.map(emp => ({
-    ...emp,
-    departmentId: emp.departmentId ? insertedDepartments[emp.departmentId - 1]?.id || null : null
-  }))
-  
-  // Insert employees
-  const insertedEmployees = await db.insert(employees)
-    .values(updatedEmployees)
-    .returning({ id: employees.id, name: employees.name, organisationId: employees.organisationId, active: employees.active, departmentId: employees.departmentId })
-
-  // Insert comprehensive productivity data
-  const productivityData = generateComprehensiveProductivityData(insertedEmployees)
-  
-  // Insert in batches to avoid overwhelming the database
-  const batchSize = 100
-  for (let i = 0; i < productivityData.length; i += batchSize) {
-    const batch = productivityData.slice(i, i + batchSize)
-    await db.insert(productivity).values(batch)
-  }
-  
-  // Insert comprehensive time entries data for fan-out testing
-  const timeEntriesData = generateComprehensiveTimeEntriesData(insertedEmployees, insertedDepartments)
-  
-  // Insert time entries in smaller batches (large dataset)
-  const timeEntriesBatchSize = 200
-  for (let i = 0; i < timeEntriesData.length; i += timeEntriesBatchSize) {
-    const batch = timeEntriesData.slice(i, i + timeEntriesBatchSize)
-    await db.insert(timeEntries).values(batch)
-  }
-
-  // Insert teams data
-  const insertedTeams = await db.insert(teams)
-    .values(enhancedTeams)
-    .returning({ id: teams.id, name: teams.name, organisationId: teams.organisationId })
-
-  // Update employeeTeams to use actual inserted IDs
-  const updatedEmployeeTeams = enhancedEmployeeTeams.map(et => ({
-    ...et,
-    employeeId: insertedEmployees[et.employeeId - 1]?.id || et.employeeId,
-    teamId: insertedTeams[et.teamId - 1]?.id || et.teamId
-  }))
-
-  // Insert employee-team relationships
-  await db.insert(employeeTeams).values(updatedEmployeeTeams)
+  await insertEmployeesAndTeams(db, { departments, employees, productivity, timeEntries, teams, employeeTeams })
 
   // Insert analytics pages data
   const analyticsData = [
