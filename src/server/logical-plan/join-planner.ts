@@ -47,13 +47,7 @@ export class JoinPlanner {
     const processedCubes = new Set([primaryCube.name])
 
     // Cubes with measures are still needed for CTE pre-detection.
-    const cubesWithMeasures = new Set<string>()
-    if (query.measures) {
-      for (const measure of query.measures) {
-        const [cubeName] = measure.split('.')
-        cubesWithMeasures.add(cubeName)
-      }
-    }
+    const cubesWithMeasures = new Set((query.measures ?? []).map(measure => measure.split('.')[0]))
 
     const selected = analyzeCubeUsage({ ...query, filters: undefined })
 
