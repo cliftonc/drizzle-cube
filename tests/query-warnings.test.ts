@@ -6,7 +6,7 @@
  *
  * Key scenarios:
  * - FAN_OUT_NO_DIMENSIONS: Multi-cube query with hasMany but no dimensions
- * - CUBE_WITHOUT_PRIMARY_KEY: Totals that can repeat records of a cube without a key
+ * - Reject totals that would repeat records of a cube without a key
  * - No warning when dimensions are present
  * - No warning for single-cube queries
  * - No warning when time dimensions with granularity are present
@@ -231,8 +231,8 @@ describe('Query Warnings System', () => {
   })
 })
 
-describe('CUBE_WITHOUT_PRIMARY_KEY warning', () => {
-  it.each(['table', 'joined tables'])('counts each record once for a cube without a primary key on %s, and says when it may not', async base => {
+describe('Record keys for joined totals', () => {
+  it.each(['table', 'joined tables'])('counts each record once for a cube without a primary key on %s, or rejects an unsafe total', async base => {
     const { executor: dbExecutor, close } = await createTestDatabaseExecutor()
     try {
       const { departments, employees } = await getTestSchema()
@@ -282,30 +282,37 @@ describe('CUBE_WITHOUT_PRIMARY_KEY warning', () => {
 
       // From the units, each staff record repeats its unit, and nothing tells the repeats apart
       const manyStaff: Cube = { ...units, joins: { Staff: { targetCube: () => staff, relationship: 'hasMany', on: [{ source: departments.id, target: employees.departmentId }] } } }
-      const { warnings } = await new QueryExecutor(dbExecutor)
-        .execute(new Map([['Units', manyStaff], ['Staff', { ...staff, joins: {} }]]), { measures: ['Units.budget'], dimensions: ['Staff.active'] }, testSecurityContexts.org1)
+      const semanticLayer = new SemanticLayerCompiler({ databaseExecutor: dbExecutor })
+      semanticLayer.registerCube(manyStaff)
+      semanticLayer.registerCube({ ...staff, joins: {} })
+      const byActivity = { measures: ['Units.budget'], dimensions: ['Staff.active'] }
+      const context = testSecurityContexts.org1
       if (base === 'table') {
-        expect(warnings).toBeUndefined()
+        // The table's key suffices even without a primary key dimension.
+        expect((await semanticLayer.execute(byActivity, context)).warnings).toBeUndefined()
       } else {
-        expect(warnings).toMatchObject([{ code: 'CUBE_WITHOUT_PRIMARY_KEY', severity: 'warning', cubes: ['Units'] }])
+        await expect(semanticLayer.execute(byActivity, context)).rejects.toMatchObject({
+          reasons: [{ code: 'server.errors.join.missingRecordKey', members: ['Units.budget'] }]
+        })
+      }
 
-        // Both MCP tools should report the ignored segment and the repeated units once across both periods.
-        const semanticLayer = new SemanticLayerCompiler({ databaseExecutor: dbExecutor })
-        semanticLayer.registerCube(manyStaff)
-        semanticLayer.registerCube({ ...staff, joins: {} })
-        const tools = getCubeTools({ semanticLayer, getSecurityContext: () => testSecurityContexts.org1 })
-        for (const name of ['load', 'chart']) {
-          const response = await tools.handle(name, { query: {
-            measures: ['Units.budget'], dimensions: ['Staff.active'], segments: ['Staff.active'],
-            timeDimensions: [{
-              dimension: 'Staff.createdAt', granularity: 'day',
-              compareDateRange: [['2024-03-01', '2024-03-07'], ['2024-02-01', '2024-02-07']]
-            }]
-          } })
+      const tools = getCubeTools({ semanticLayer, getSecurityContext: () => context })
+      for (const name of ['load', 'chart']) {
+        const response = await tools.handle(name, { query: {
+          ...byActivity, segments: ['Staff.active'],
+          timeDimensions: [{
+            dimension: 'Staff.createdAt', granularity: 'day',
+            compareDateRange: [['2024-03-01', '2024-03-07'], ['2024-02-01', '2024-02-07']]
+          }]
+        } })
+        if (base === 'joined tables') {
+          expect(response.isError).toBe(true)
+          expect(response.content[0].text).toContain('Units')
+        } else {
           expect(response.isError, response.content[0].text).toBe(false)
           const result = JSON.parse(response.content[0].text)
           expect(result.annotation.periods.ranges).toHaveLength(2)
-          expect(result.warnings).toEqual([expect.objectContaining({ code: 'UNSUPPORTED_SEGMENTS' }), warnings?.[0]])
+          expect(result.warnings).toEqual([expect.objectContaining({ code: 'UNSUPPORTED_SEGMENTS' })])
         }
       }
     } finally {

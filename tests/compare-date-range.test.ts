@@ -151,7 +151,7 @@ describe('ComparisonQueryBuilder', () => {
     const [current, prior] = builder.normalizePeriods([['2024-01-01', '2024-01-07'], ['2023-01-01', '2023-01-07']])
     const annotation = { measures: {}, dimensions: {}, segments: {}, timeDimensions: {} }
     const first: QueryWarning = {
-      code: 'CUBE_WITHOUT_PRIMARY_KEY', severity: 'warning', message: 'Missing key', cubes: ['Units']
+      code: 'FAN_OUT_NO_DIMENSIONS', severity: 'warning', message: 'Fan-out', cubes: ['Units']
     }
     const second = { ...first, cubes: ['Staff'] }
     const result = builder.mergeComparisonResults([

@@ -53,7 +53,10 @@ function cubesWith(staffLink: keyof typeof staffLinks, entryLink: keyof typeof e
     defineCube('Departments', {
       sql: ctx => ({ from: departments, where: eq(departments.organisationId, org(ctx)) }),
       joins: one ? { Staff: staff('Staff') } : {},
-      dimensions: { id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true } },
+      dimensions: {
+        id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true },
+        org: { name: 'org', type: 'number', sql: departments.organisationId }
+      },
       measures: { count: { name: 'count', type: 'countDistinct', sql: departments.id } }
     }),
     defineCube('Staff', {
@@ -67,6 +70,7 @@ function cubesWith(staffLink: keyof typeof staffLinks, entryLink: keyof typeof e
       },
       measures: {
         pay: { name: 'pay', type: 'sum', sql: employees.salary },
+        distinctPeople: { name: 'distinctPeople', type: 'countDistinct', sql: employees.id },
         people: { name: 'people', type: 'count', sql: employees.id }
       }
     }),
@@ -141,6 +145,20 @@ describe('Totals over a join with its own comparison', () => {
         .map(person => person.salary)]))
       expect(totals(rows.filter(row => row['Entries.type'] === type), 'Departments.id', 'Staff.pay'), type).toEqual(expected)
     }
+  })
+
+  it('counts pay once per organisation when a staff comparison matches several departments', async () => {
+    const matches = (person: Person) => ids.filter(id => staffLinks['up to'].matches(id, person))
+    const linked = people.filter(person => matches(person).length > 0)
+    expect(linked.some(person => matches(person).length > 1)).toBe(true)
+    const rows = await run(cubesWith('up to', 'equal', 'many'), {
+      dimensions: ['Departments.org'], measures: ['Staff.pay', 'Staff.distinctPeople']
+    })
+    expect(rows.filter(row => row['Departments.org'] != null)).toEqual([{
+      'Departments.org': testSecurityContexts.org1.organisationId,
+      'Staff.pay': sum(linked.map(person => person.salary)),
+      'Staff.distinctPeople': linked.length
+    }])
   })
 
   it('exposes the multiplied cube, its key and the other measures in the physical plan', () => {

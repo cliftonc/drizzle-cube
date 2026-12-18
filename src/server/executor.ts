@@ -574,7 +574,7 @@ export class QueryExecutor {
     // Generate annotations for UI
     const annotation = buildAnnotations(physicalPlan, query)
 
-    const warnings = [...optimisedPlan.warnings, ...this.drizzlePlanBuilder.findWarnings(physicalPlan, planQuery, context)]
+    const { warnings } = optimisedPlan
     const result: QueryResult = {
       data: filledData,
       annotation,

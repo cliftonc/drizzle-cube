@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SemanticLayerCompiler } from '../src/server/compiler'
 import { defineCube } from '../src/server/cube-utils'
 import type { CubeJoin, Filter, QueryContext, SecurityContext, SemanticQuery } from '../src/server/types'
+import { onRowLevelJoin } from './helpers/row-level-filter'
 import { getTestDatabaseType } from './helpers/test-database'
 
 const branches = sqliteTable('branches', { id: text().primaryKey(), org: integer(), budget: integer() })
@@ -591,6 +592,45 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     layer.registerCube(Clubs)
     expect(await run({ measures: ['Cards.credit', 'Members.dues', 'Clubs.fees'] })).toEqual([
       { 'Cards.credit': 7, 'Members.dues': dues, 'Clubs.fees': 6 }
+    ])
+  })
+
+  it('keeps equal dues for different borrowers and refuses to count one borrower twice without a key', async () => {
+    // Member a has two books, b has one. They each owe 10.
+    const borrowers = sqliteTable('members', { id: text(), org: integer(), dues: integer() })
+    const loansCube = layer.getAllCubes({ org: 1 }).find(cube => cube.name === 'Loans')!
+    layer = newLayer()
+    layer.registerCube({ ...loansCube, joins: {}, measures: { avgDays: loansCube.measures.avgDays } })
+    layer.registerCube(defineCube('Borrowers', {
+      sql: ctx => ({ from: borrowers, where: eq(borrowers.org, Number(ctx.securityContext.org)) }),
+      dimensions: { id: { name: 'id', type: 'string', sql: borrowers.id } },
+      measures: {
+        dues: { name: 'dues', type: 'sum', sql: borrowers.dues },
+        people: { name: 'people', type: 'countDistinct', sql: borrowers.id },
+        position: { name: 'position', type: 'rowNumber', sql: borrowers.id }
+      },
+      joins: { Loans: { targetCube: 'Loans', relationship: 'hasMany', on: [{ source: borrowers.id, target: loans.member }] } }
+    }))
+    const measures = ['Borrowers.dues', 'Borrowers.people']
+    const books: Filter = { member: 'Loans.kind', operator: 'equals', values: ['book'] }
+    expect(await run({ measures, filters: [books] })).toEqual([{ 'Borrowers.dues': 20, 'Borrowers.people': 2 }])
+
+    const filters = [onRowLevelJoin(books), { member: 'Borrowers.id', operator: 'equals', values: ['a'] }] satisfies Filter[]
+    expect(await run({ measures: ['Borrowers.people'], filters })).toEqual([{ 'Borrowers.people': 1 }])
+    expect(await run({ measures: ['Borrowers.people', 'Loans.avgDays'] })).toEqual([
+      { 'Borrowers.people': 4, 'Loans.avgDays': 4 }
+    ])
+    const query = { measures, filters }
+    const reasons = [{ code: 'server.errors.join.missingRecordKey', members: measures }]
+    await expect(run(query)).rejects.toMatchObject({ name: 'QueryValidationError', reasons })
+    await expect(layer.dryRun(query, { org: 1 })).rejects.toMatchObject({ reasons })
+    expect(layer.validateQuery(query, { org: 1 })).toMatchObject({ isValid: false, reasons })
+    const withPosition = [...measures, 'Borrowers.position']
+    await expect(run({ measures: withPosition, filters })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.join.unsafeWindowTotals', members: measures }]
+    })
+    expect(await run({ measures: withPosition, filters: [books] })).toEqual([
+      { 'Borrowers.dues': 20, 'Borrowers.people': 2, 'Borrowers.position': 1 }
     ])
   })
 
@@ -1371,6 +1411,44 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
       { 'Loans.kind': 'book', 'Members.avgDues': 10, 'Members.count': 1 },
       { 'Loans.kind': 'film', 'Members.avgDues': 25, 'Members.count': 2 }
     ])
+  })
+
+  it('counts a loan matched by two members once per branch and once for each member', async () => {
+    layer = newLayer()
+    registerLibrary(layer, { loanJoin: lt })
+    // Both north members match c's 10-day loan. Only a also matches b's one-day loan.
+    const measures = ['Members.dues', 'Loans.days']
+    const filters: Filter[] = [{ member: 'Members.branch', operator: 'equals', values: ['north'] }]
+    expect(await run({ measures, filters, dimensions: ['Members.branch'] })).toEqual([
+      { 'Members.branch': 'north', 'Members.dues': 20, 'Loans.days': 11 }
+    ])
+    expect(await run({ measures, filters, dimensions: ['Members.id'], order: { 'Members.id': 'asc' } })).toEqual([
+      { 'Members.id': 'a', 'Members.dues': 10, 'Loans.days': 11 },
+      { 'Members.id': 'b', 'Members.dues': 10, 'Loans.days': 10 }
+    ])
+  })
+
+  it('allows a keyless sum by the full key of a comparison target but rejects overlapping groups', async () => {
+    const borrowers = sqliteTable('members', { id: text(), org: integer(), dues: integer() })
+    const loansCube = layer.getAllCubes({ org: 1 }).find(cube => cube.name === 'Loans')!
+    layer = newLayer()
+    layer.registerCube({ ...loansCube, joins: {}, measures: {} })
+    layer.registerCube(defineCube('Borrowers', {
+      sql: ctx => ({ from: borrowers, where: eq(borrowers.org, Number(ctx.securityContext.org)) }),
+      dimensions: { id: { name: 'id', type: 'string', sql: borrowers.id } },
+      measures: { dues: { name: 'dues', type: 'sum', sql: borrowers.dues } },
+      joins: { Loans: { targetCube: 'Loans', relationship: 'belongsTo', on: [{ source: borrowers.id, target: loans.member, as: lt }] } }
+    }))
+    db.exec("INSERT INTO loans VALUES ('7', 1, 'c', 'film', 6, 'x')")
+    const measures = ['Borrowers.dues']
+    expect(await run({ measures, dimensions: ['Loans.id'], order: { 'Loans.id': 'asc' } })).toEqual([
+      { 'Loans.id': '4', 'Borrowers.dues': 10 },
+      { 'Loans.id': '5', 'Borrowers.dues': 20 },
+      { 'Loans.id': '7', 'Borrowers.dues': 20 }
+    ])
+    await expect(run({ measures, dimensions: ['Loans.kind'] })).rejects.toMatchObject({
+      reasons: [{ code: 'server.errors.join.missingRecordKey', members: measures }]
+    })
   })
 
   it('uses the comparison a join declares to find the members of the filtered loans', async () => {

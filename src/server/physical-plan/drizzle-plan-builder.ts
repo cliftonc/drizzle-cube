@@ -8,7 +8,6 @@ import type {
   JoinCubePlanEntry,
   PhysicalQueryPlan,
   QueryContext,
-  QueryWarning,
   SemanticQuery
 } from '../types/index.js'
 import type {
@@ -24,7 +23,6 @@ import { refusal } from '../validation-diagnostic.js'
 import { cubeJoinRelation } from './join-relation.js'
 import { visibleRows } from './visible-rows.js'
 import { measureOf, neededTotals } from './processors/merged-totals.js'
-import { t } from '../../i18n/runtime.js'
 import { measureDependencies } from '../measure-classification.js'
 import { collectDimensionCubeNames } from '../logical-plan/cte-planner-helpers.js'
 import { withOwnTableCubes } from './own-table-cubes.js'
@@ -38,7 +36,7 @@ import {
   buildMultiFactMergeQuery,
   getCubesFromPlan
 } from './processors/index.js'
-import { buildRegroupedTotalsQuery, findCubesWithoutRecordKey, withTestsToAddUp } from './processors/regrouped-totals-processor.js'
+import { buildRegroupedTotalsQuery, withTestsToAddUp } from './processors/regrouped-totals-processor.js'
 import type { PhysicalBuildDependencies, PreparedRows, SelectionMap } from './processors/shared.js'
 
 /**
@@ -335,20 +333,6 @@ export class DrizzlePlanBuilder {
     const { allCubes, selections, selectRows } = this.prepareRows(queryPlan, query, context, deps)
 
     return applyGroupingAndPagination(selectRows(selections), queryPlan, query, context, allCubes, deps)
-  }
-
-  /** Warns about totals that can count a record several times, because nothing tells a cube's records apart. */
-  findWarnings(queryPlan: PhysicalQueryPlan, query: SemanticQuery, context: QueryContext): QueryWarning[] {
-    const plans = queryPlan.multiFactMerge?.groups ?? [{ queryPlan, query }]
-    const cubes = [...new Set(plans.flatMap(plan => findCubesWithoutRecordKey(plan.queryPlan, plan.query, context, this.cteBuilder)).map(cube => cube.name))]
-    if (cubes.length === 0) return []
-    return [{
-      code: 'CUBE_WITHOUT_PRIMARY_KEY',
-      message: t('server.warnings.cubeWithoutPrimaryKey', { cubes: cubes.join(', ') }),
-      severity: 'warning',
-      cubes,
-      suggestion: t('server.warnings.cubeWithoutPrimaryKey.suggestion')
-    }]
   }
 
   /**
