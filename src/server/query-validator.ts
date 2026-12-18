@@ -10,6 +10,7 @@
 import { normalizeTimeDimensions, queryForComparisonPeriod } from './execution/query-normalizer.js'
 import type { SemanticQuery, Cube, Filter, FilterCondition, MeasureType, TimeDimension, TimeGranularity } from './types/index.js'
 import { comparisonTimeDimension, getActiveQueryModes } from './query-modes.js'
+import { QUERY_KEYS } from './query-keys.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
 import {
   validateInDateRange,
@@ -129,11 +130,10 @@ export function validateQueryAgainstCubes(
       errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode },
         flattenFilters(query.filters).map(filter => filter.member))
     }
-    const dated = query.timeDimensions?.filter(isDated) ?? []
+    const dated = query.timeDimensions?.filter(td => td.dateRange || td.compareDateRange) ?? []
     if (dated.length > 0) {
       errors.push('server.validation.query.topLevelDateRangeInAnalysisMode', { mode }, dated.map(td => td.dimension))
     }
-    refuseKeysAnalysesIgnore(query, mode, errors)
     const stepFilters = stepFiltersOf(query, mode).map(withServerGroups)
     validateFilters(stepFilters, cubes, engineType, errors, new Set())
     if (errors.isEmpty) {
@@ -628,95 +628,17 @@ function validateAnalysisConfigs(query: SemanticQuery, activeModes: string[], er
   }
 }
 
-/** Typed by `SemanticQuery`, so a key added to it must be added here. */
-const SEMANTIC_QUERY_KEYS: Record<keyof SemanticQuery, true> = {
-  measures: true, dimensions: true, filters: true, timeDimensions: true, order: true, limit: true, offset: true,
-  total: true, ungrouped: true, fillMissingDatesValue: true, funnel: true, flow: true, retention: true
-}
-
 /**
- * The keys a query may carry: its own, and two of Cube.js's. The planner warns
- * that `segments` is unsupported, and a `timezone` must be UTC.
+ * Refuse a key that neither Drizzle Cube nor Cube.js defines, so a misspelt one
+ * cannot leave the result wrong. A key either defines runs, with a warning when
+ * it is not applied (see `unappliedKeyWarnings`).
  */
-const QUERY_KEYS = new Set([...Object.keys(SEMANTIC_QUERY_KEYS), 'segments', 'timezone'])
-
-/** The zone every date is bucketed and compared in. */
-const UTC_TIME_ZONES = new Set(['UTC', 'Etc/UTC'])
-
-/** Refuse a key nothing reads, so a misspelt or unsupported one cannot leave the result wrong. */
 function validateQueryKeys(query: SemanticQuery, errors: ValidationErrors): void {
   for (const [key, value] of Object.entries(query)) {
-    if (value === undefined) continue
-    if (!QUERY_KEYS.has(key)) {
+    if (value !== undefined && !QUERY_KEYS.has(key)) {
       errors.push('server.validation.query.unknownQueryKey', { key, keys: [...QUERY_KEYS].join(', ') })
-    } else if (key === 'timezone') {
-      validateTimeZone(value, errors)
-    } else if ((key === 'limit' || key === 'offset') && value !== null && !isRowCount(value)) {
-      errors.push('server.validation.query.invalidRowCount', { key, value: JSON.stringify(value) })
     }
   }
-}
-
-/** UTC is applied; any other real zone is not supported yet; a name that is no zone is refused as such, as Cube.js does. */
-function validateTimeZone(value: unknown, errors: ValidationErrors): void {
-  if (typeof value === 'string' && UTC_TIME_ZONES.has(value)) return
-  const key = isTimeZone(value) ? 'server.validation.query.timeZoneNotSupported' : 'server.validation.query.invalidTimeZone'
-  errors.push(key, { timezone: JSON.stringify(value) })
-}
-
-/** Whether the runtime's IANA time zone database knows the name. */
-function isTimeZone(value: unknown): boolean {
-  if (typeof value !== 'string') return false
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value })
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * A limit or offset is a whole number of rows, 0 or more, as Cube.js requires.
- * Cube.js also converts a string of digits, so one stays accepted.
- */
-function isRowCount(value: unknown): boolean {
-  if (typeof value === 'string') return /^\d+$/.test(value)
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
-}
-
-/** A time dimension with a date range filters; beside an analysis it has its own error. */
-function isDated(timeDimension: TimeDimension): boolean {
-  return Boolean(timeDimension.dateRange || timeDimension.compareDateRange)
-}
-
-/** Top-level keys a funnel, flow or retention query does not read. `ungrouped` has its own error. */
-const KEYS_ANALYSES_IGNORE = new Set([
-  'measures', 'dimensions', 'segments', 'timeDimensions', 'order', 'limit', 'offset', 'total', 'fillMissingDatesValue'
-])
-
-/** An empty list or order, `total: false` and null ask for nothing, so they can stay. */
-function asksForSomething(value: unknown): boolean {
-  if (value === undefined || value === null || value === false) return false
-  if (Array.isArray(value)) return value.length > 0
-  return typeof value !== 'object' || Object.keys(value).length > 0
-}
-
-function refuseKeysAnalysesIgnore(query: SemanticQuery, mode: AnalysisMode, errors: ValidationErrors): void {
-  for (const [key, given] of Object.entries(query)) {
-    // A dated time dimension has its own error; one without a granularity or date range asks for nothing
-    const value = key === 'timeDimensions' ? query.timeDimensions?.filter(td => !isDated(td) && td.granularity) : given
-    if (!KEYS_ANALYSES_IGNORE.has(key) || !asksForSomething(value)) continue
-    errors.push('server.validation.query.keyIgnoredInAnalysisMode', { key, mode }, membersNamedBy(value))
-  }
-}
-
-/** The members a key's value names: list entries, a time dimension's dimension, or an order's keys. */
-function membersNamedBy(value: unknown): string[] {
-  const named: unknown[] = Array.isArray(value) ? value : typeof value === 'object' && value !== null ? Object.keys(value) : []
-  return named.flatMap(each => {
-    const member = typeof each === 'object' && each !== null ? Reflect.get(each, 'dimension') : each
-    return typeof member === 'string' ? [member] : []
-  })
 }
 
 /** Measure types that cannot be expressed as raw columns in an ungrouped query. */

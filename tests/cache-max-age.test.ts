@@ -120,6 +120,34 @@ describe('Cache max-age', () => {
     expect(notANumber.cache?.hit).toBe(true)
   })
 
+  // Cube.js query keys: renewQuery, and the cache modes that revalidate, ask for a fresh result
+  it.each([
+    { renewQuery: true }, { cache: 'must-revalidate' }, { cache: 'no-cache' }, { cacheMode: 'must-revalidate' }, { cacheMode: 'no-cache' }
+  ])('%j skips the read and renews the query\'s own entry', async (extra) => {
+    const renewing = { ...query, ...extra }
+    const result = await semanticLayer.execute(renewing, securityContext)
+
+    expect(result.cache).toBeUndefined()
+    expect(eventTypes()).toEqual(['miss', 'set'])
+    expect(cacheEvents[0].durationMs).toBe(0)
+
+    // The fresh result is what the query without the key now gets
+    const renewedKey = cacheEvents[1].key
+    cacheEvents.length = 0
+    expect((await semanticLayer.execute(query, securityContext)).cache?.hit).toBe(true)
+    expect(cacheEvents).toEqual([expect.objectContaining({ type: 'hit', key: renewedKey })])
+  })
+
+  it.each([
+    { renewQuery: false }, { cache: 'stale-if-slow' }, { cache: 'stale-while-revalidate' }, { cacheMode: 'stale-if-slow' }
+  ])('%j serves the cached result', async (extra) => {
+    const stale = { ...query, ...extra }
+    const result = await semanticLayer.execute(stale, securityContext)
+
+    expect(result.cache?.hit).toBe(true)
+    expect(eventTypes()).toEqual(['hit'])
+  })
+
   describe('interval refresh ticks with a slow query', () => {
     // A 10 s interval and a 6 s query: a tick's result is stored 6 s after the
     // tick, so at the next tick the rows shown are 4 s old

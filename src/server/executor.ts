@@ -38,6 +38,7 @@ import { buildAnnotations, withDimensionCategoryAnnotations } from './execution/
 import { postProcessResultRows } from './execution/result-post-processor.js'
 import { FilterCachePreloader } from './execution/filter-cache-preloader.js'
 import { ModeRouter } from './execution/mode-router.js'
+import { cacheReadOptions, withUnappliedKeyWarnings } from './query-keys.js'
 import type { QueryExecutionMode } from './execution/mode-router.js'
 import { QueryResultCache } from './execution/query-result-cache.js'
 import { normalizeTimeDimensions } from './execution/query-normalizer.js'
@@ -176,9 +177,10 @@ export class QueryExecutor {
 
       // Check cache BEFORE expensive operations (after validation, includes security context)
       // Entries older than max-age are a miss; max-age 0 (or skipCache) skips the
-      // lookup. The fresh result is still cached later either way.
+      // lookup. The fresh result is still cached later either way. Cube.js's
+      // renewQuery and the cache modes that revalidate skip the lookup too.
       const cacheKey = this.resultCache.generateKey(query, securityContext, options?.cubeSetKey)
-      const cached = await this.resultCache.lookup(cacheKey, options)
+      const cached = await this.resultCache.lookup(cacheKey, cacheReadOptions(query, options))
       // Execute inside RLS transaction context if configured.
       // Cache writes happen inside the transaction for simplicity; they are
       // fire-and-forget with swallowed errors so won't block the transaction
@@ -186,7 +188,7 @@ export class QueryExecutor {
       const result = cached ?? await this.withRLSContext(securityContext, () =>
         this.executeQueryByModeWithCache(mode, cubes, query, securityContext, cacheKey)
       )
-      return withDimensionCategoryAnnotations(result, cubes)
+      return withUnappliedKeyWarnings(withDimensionCategoryAnnotations(result, cubes), query, mode)
     } catch (error) {
       // Extract the actual database error from the cause chain
       // Drizzle ORM wraps database errors, but the real error is in the cause

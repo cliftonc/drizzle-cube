@@ -35,6 +35,7 @@ src/server/
 ├── compiler-metadata.ts     Pure cube-metadata builders extracted from SemanticLayerCompiler.generateCubeMetadata
 ├── executor.ts              QueryExecutor — unified query orchestrator
 ├── query-validator.ts       validateQueryAgainstCubes (standalone; breaks compiler↔executor cycle)
+├── query-keys.ts            The keys a query may carry (its own and Cube.js's); warnings for accepted keys it does not apply
 ├── execution/               Execution-phase helpers extracted from QueryExecutor
 │   ├── mode-router.ts          ModeRouter — resolve + validate query mode
 │   ├── query-result-cache.ts   QueryResultCache — key/lookup (max-age)/store

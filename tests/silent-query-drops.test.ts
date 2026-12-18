@@ -996,46 +996,77 @@ describe('Silent query drops', () => {
       const result = validate(query)
       expect(result.isValid, JSON.stringify(query)).toBe(false)
       expect(result.errors.join(' '), JSON.stringify(query)).toContain(named)
+      expect(result.reasons, JSON.stringify(query)).toEqual([{ code: 'server.validation.query.unknownQueryKey', members: [] }])
       await expect(run(query), JSON.stringify(query)).rejects.toThrow(named)
     }
+    const count: SemanticQuery = { measures: ['Employees.count'] }
+    const daily: SemanticQuery = { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }] }
+    const warning = (code: string, message: string) => ({ code, severity: 'warning', message })
+    /** Accepted, and where the engine runs the query, the same rows as without the extra keys, and these warnings. */
+    const ranAsWithout = async (query: SemanticQuery, extra: object, warnings: unknown[] | undefined, runsHere = true) => {
+      const label = JSON.stringify(extra)
+      expect(validate(loose({ ...query, ...extra })).errors, label).toEqual([])
+      if (!runsHere) return
+      const result = await run(loose({ ...query, ...extra }))
+      expect(result.data, label).toEqual((await run(query)).data)
+      expect(result.warnings, label).toEqual(warnings)
+    }
 
-    it('refuses a key a query does not define instead of ignoring it', async () => {
+    it('refuses a key that neither Drizzle Cube nor Cube.js defines instead of ignoring it', async () => {
       // A misspelt `filter` ran unfiltered and counted every employee.
-      await refusedFor(loose({ measures: ['Employees.count'], filter: [nobody] }), "'filter'")
-      await refusedFor(loose({ measures: ['Employees.count'], foo: 1 }), "'foo'")
-      await refusedFor(loose({ measures: ['Employees.count'], renewQuery: true }), "'renewQuery'")
+      await refusedFor(loose({ ...count, filter: [nobody] }), "'filter'")
+      await refusedFor(loose({ ...count, foo: 1 }), "'foo'")
+      // Cube.js refuses subquery joins in a query it is sent
+      await refusedFor(loose({ ...count, subqueryJoins: [] }), "'subqueryJoins'")
     })
 
     it('still applies the filters under their own key', async () => {
       expect(await countOf(employeeCount([nobody]), 'Employees.count')).toBe(0)
     })
 
-    it('refuses a time zone other than UTC, which it would not apply', async () => {
-      const daily = { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }] }
-      await refusedFor(loose({ ...daily, timezone: 'America/New_York' }), 'America/New_York')
-      await refusedFor(loose({ ...daily, timezone: 'Not/AZone' }), 'Not/AZone')
-    })
-
-    it('accepts UTC, the time zone every result is in', async () => {
-      const daily: SemanticQuery = { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }] }
-      for (const timezone of ['UTC', 'Etc/UTC']) {
-        expect(validate(loose({ ...daily, timezone })).errors).toEqual([])
-        expect((await run(loose({ ...daily, timezone }))).data).toEqual((await run(daily)).data)
+    it('accepts every key of a Cube.js query it applies, with no warning', async () => {
+      for (const extra of [
+        { timezone: 'UTC' }, { timezone: 'Etc/UTC' }, { timezone: 'GMT' }, { timezone: '' }, { timezone: null },
+        { renewQuery: true }, { renewQuery: false }, { cache: 'stale-if-slow' }, { cacheMode: 'stale-while-revalidate' },
+        { cache: 'must-revalidate' }, { cacheMode: 'no-cache' }, { responseFormat: 'default' },
+        { joinHints: [] }, { maskedMembers: [] }, { subQueryFilters: [] }, { segments: [] }, { ungrouped: false }, { total: false }
+      ]) {
+        await ranAsWithout(daily, extra, undefined)
       }
     })
 
-    it('refuses a time zone that does not exist, apart from one it does not support', () => {
-      const unknown = validate(loose({ measures: ['Employees.count'], timezone: 'Not/AZone' })).errors.join(' ')
-      const valid = validate(loose({ measures: ['Employees.count'], timezone: 'America/New_York' })).errors.join(' ')
-      expect(unknown).toContain('not a valid')
-      expect(valid).not.toContain('not a valid')
+    it('warns that a time zone other than UTC is not applied, and groups the dates in UTC', async () => {
+      await ranAsWithout(daily, { timezone: 'America/New_York' }, [warning('UNSUPPORTED_TIME_ZONE',
+        'Time zone "America/New_York" is not supported, so dates are grouped and compared in UTC.')])
+      await ranAsWithout(daily, { timezone: 'Not/AZone' }, [warning('INVALID_TIME_ZONE',
+        'Time zone "Not/AZone" is not a valid IANA time zone name, such as \'UTC\' or \'Europe/London\', so dates are grouped and compared in UTC.')])
     })
 
-    it('refuses a limit or offset that is not a whole number of rows', async () => {
-      // SQLite read LIMIT -1 as no limit and returned every row; Postgres refused it with its own error.
-      for (const [key, value] of [['limit', -1], ['limit', 1.5], ['limit', 'ten'], ['offset', -1], ['offset', 2.5]] as const) {
-        await refusedFor(loose({ measures: ['Employees.count'], dimensions: ['Employees.name'], [key]: value }), `'${key}'`)
+    it('warns that a response format other than the default is not applied, and returns one object per row', async () => {
+      for (const format of ['compact', 'columnar']) {
+        await ranAsWithout(count, { responseFormat: format }, [warning('UNSUPPORTED_RESPONSE_FORMAT',
+          `Response format "${format}" is not supported, so rows are returned in the default format, one object per row.`)])
       }
+    })
+
+    it('warns that a cache mode Cube.js does not define is not applied', async () => {
+      await ranAsWithout(count, { cache: 'sometimes' }, [warning('UNSUPPORTED_CACHE_MODE',
+        'Cache mode "sometimes" is not one of stale-if-slow, stale-while-revalidate, must-revalidate or no-cache, so a cached result can be returned.')])
+    })
+
+    it('warns that join hints, masked members and subquery filters are not applied', async () => {
+      await ranAsWithout(count, {
+        joinHints: [['Employees', 'Departments']],
+        maskedMembers: [{ member: 'Employees.name' }],
+        subQueryFilters: [{ dimension: 'Employees.name', filter: {} }]
+      }, ['joinHints', 'maskedMembers', 'subQueryFilters'].map(key =>
+        warning('UNSUPPORTED_QUERY_KEY', `Query key '${key}' is not supported, so it does not change the result.`)))
+    })
+
+    it('leaves a limit to the SQL builder, which refuses a negative one, as before', async () => {
+      const names = { measures: ['Employees.count'], dimensions: ['Employees.name'] }
+      expect(validate({ ...names, limit: -1 }).errors).toEqual([])
+      await expect(run({ ...names, limit: -1 })).rejects.toThrow('Limit must be non-negative')
     })
 
     it('still applies a whole-number limit and offset', async () => {
@@ -1048,12 +1079,14 @@ describe('Silent query drops', () => {
     const events = { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' }
     const busy: Filter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [100] }
     const funnel: SemanticQuery = { funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter: busy }] } }
-    const analyses: Array<[string, SemanticQuery]> = [
-      ['funnel', funnel],
+    const engine = getTestDatabaseType()
+    // Flow does not run on SQLite, and retention not on SQLite or MySQL
+    const analyses: Array<[string, SemanticQuery, boolean]> = [
+      ['funnel', funnel, true],
       ['flow', { flow: { ...events, eventDimension: 'Productivity.happinessLevel',
-        startingStep: { name: 'Start', filter: busy }, stepsBefore: 0, stepsAfter: 1 } }],
+        startingStep: { name: 'Start', filter: busy }, stepsBefore: 0, stepsAfter: 1 } }, engine !== 'sqlite'],
       ['retention', { retention: { ...events, dateRange: { start: '2023-01-01', end: '2025-12-31' },
-        granularity: 'month', periods: 1, retentionType: 'classic' } }]
+        granularity: 'month', periods: 1, retentionType: 'classic' } }, engine !== 'sqlite' && engine !== 'mysql']
     ]
     const ignored: Array<[string, Record<string, unknown>]> = [
       ['measures', { measures: ['Productivity.recordCount'] }],
@@ -1067,18 +1100,16 @@ describe('Silent query drops', () => {
       ['fillMissingDatesValue', { fillMissingDatesValue: 0 }]
     ]
 
-    it('refuses a top-level key that a funnel, flow or retention does not read', async () => {
-      for (const [mode, analysis] of analyses) {
-        for (const [key, extra] of ignored) {
-          const result = validate(loose({ ...analysis, ...extra }))
-          const label = `${mode} ${key}`
-          expect(result.isValid, label).toBe(false)
-          expect(result.errors.join(' '), label).toContain(`'${key}'`)
-        }
+    it('warns that a funnel, flow or retention does not apply a top-level key, and runs the analysis alone', async () => {
+      const allIgnored = Object.assign({}, ...ignored.map(([, extra]) => extra))
+      for (const [mode, analysis, runsHere] of analyses) {
+        await ranAsWithout(analysis, allIgnored, ignored.map(([key]) => warning('IGNORED_IN_ANALYSIS',
+          `A ${mode} query does not apply top-level '${key}', so it does not change the result.`)), runsHere)
       }
-      // A limit of 1 returned both steps of the funnel.
-      await refusedFor(loose({ ...funnel, limit: 1 }), "'limit'")
-      await refusedFor(loose({ ...funnel, measures: ['Productivity.recordCount'] }), "'measures'")
+      // A limit of 1 still returns both steps of the funnel, and says that it does.
+      const limited = await run(loose({ ...funnel, limit: 1 }))
+      expect(limited.data.map(row => row.step)).toEqual(['Any', 'Busy'])
+      expect(limited.warnings?.map(each => each.message)).toEqual(["A funnel query does not apply top-level 'limit', so it does not change the result."])
     })
 
     it('gives a dated time dimension beside an analysis one error, not two', () => {
@@ -1090,12 +1121,10 @@ describe('Silent query drops', () => {
     it('still runs an analysis beside empty keys that ask for nothing', async () => {
       const empty = { measures: [], dimensions: [], segments: [], order: {}, total: false,
         timeDimensions: [{ dimension: 'Productivity.date' }], ungrouped: false, fillMissingDatesValue: null }
-      for (const [mode, analysis] of analyses) {
-        expect(validate(loose({ ...analysis, ...empty })).errors, mode).toEqual([])
+      for (const [, analysis, runsHere] of analyses) {
+        await ranAsWithout(analysis, empty, undefined, runsHere)
       }
-      const alone = await run(funnel)
-      expect(alone.data.map(row => row.step)).toEqual(['Any', 'Busy'])
-      expect((await run(loose({ ...funnel, ...empty }))).data).toEqual(alone.data)
+      expect((await run(funnel)).data.map(row => row.step)).toEqual(['Any', 'Busy'])
     })
   })
 
