@@ -19,7 +19,7 @@ import {
 import { t } from '../../i18n/runtime.js'
 import { refusal } from '../validation-diagnostic.js'
 import { type InternalJoinPathStep, type JoinPathResolver, revisitsJunction } from '../resolvers/join-path-resolver.js'
-import { ResolverCache, analyzeCubeUsage, routeTo } from './planner-utils.js'
+import { ResolverCache, analyzeCubeUsage, measuredCubes, routeTo } from './planner-utils.js'
 import { collectDimensionCubeNames } from './cte-planner-helpers.js'
 import type { PlannedJoin } from './types.js'
 
@@ -47,7 +47,7 @@ export class JoinPlanner {
     const processedCubes = new Set([primaryCube.name])
 
     // Cubes with measures are still needed for CTE pre-detection.
-    const cubesWithMeasures = new Set((query.measures ?? []).map(measure => measure.split('.')[0]))
+    const cubesWithMeasures = measuredCubes(query)
 
     const selected = analyzeCubeUsage({ ...query, filters: undefined })
 
