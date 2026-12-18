@@ -168,6 +168,14 @@ function measuresByCube(measures: string[]): Map<string, string[]> {
   return measured
 }
 
+/**
+ * True when a cube keeps the joins in its own sql (see withOwnTableCubes), which can match a record several
+ * times. Its list of visible rows, which withOwnTableCubes joins instead, cannot.
+ */
+function joinsOthers(cube: Cube, context: QueryContext): boolean {
+  return keepsOwnJoins(resolveCubeBase(cube, context))
+}
+
 function changesWhenRepeated({ type }: Measure, preAggregated: boolean): boolean {
   const distinct = type === 'countDistinct' || type === 'countDistinctApprox'
   return type !== 'min' && type !== 'max' && !(distinct && !preAggregated)
@@ -213,17 +221,14 @@ function needsRegrouping(
   const overlaps = (cte: PreAggregationCTEInfo) => cte.intermediateJoins?.some(({ joinDef, joinedOutside }) =>
     hasOwnComparison(joinDef.on) && (!joinedOutside || !groupsByKey(cte)))
   const preAggregated = (cubeName: string) => ctes.some(cte => cte.cube.name === cubeName)
-  // A joined cube that keeps the joins in its own sql (see withOwnTableCubes) can match a record several times.
-  // Its list of visible rows, which withOwnTableCubes joins instead, cannot.
-  const joinsOthers = (cube: Cube) => keepsOwnJoins(resolveCubeBase(cube, context))
   const repeats = (cubeName: string) =>
     (cubeName !== queryPlan.primaryCube.name && !preAggregated(cubeName)) ||
     queryPlan.joinCubes.some(join => !preAggregated(join.cube.name) &&
-      (linksMany(join) || comparisonCanRepeat(join, query, cubes, context) || joinsOthers(join.cube))) ||
+      (linksMany(join) || comparisonCanRepeat(join, query, cubes, context) || joinsOthers(join.cube, context))) ||
     ctes.some(cte => cte.cube.name === cubeName ? overlaps(cte) : severalPerKey(cte))
   // A pre-aggregation's row can meet several of the first cube's records in a group. The plan then
   // reads it once, which is right only when the group has no other row of it.
-  const repeatedParent = ctes.length > 0 && Boolean(resolveCubeBase(queryPlan.primaryCube, context).joins?.length)
+  const repeatedParent = ctes.length > 0 && joinsOthers(queryPlan.primaryCube, context)
   const meetsSeveral = (cte: PreAggregationCTEInfo) => repeatedParent || cte.cteReason === 'fanOutPrevention' || cte.directLink?.shared || cte.joinKeys.some(key => key.compare)
   // It can also meet several records of a cube that the pre-aggregation joins inside
   const repeatsInside = (cte: PreAggregationCTEInfo) => Boolean(cte.directLink?.shared) && (cte.intermediateJoins ?? []).some(({ joinedOutside }) => !joinedOutside)
@@ -655,13 +660,14 @@ function findCubeReadOnce(
   cteBuilder: PhysicalBuildDependencies['cteBuilder']
 ): Cube | undefined {
   const { primaryCube, joinCubes, preAggregationCTEs: ctes = [] } = queryPlan
-  const joinsOthers = (cube: Cube) => Boolean(resolveCubeBase(cube, context).joins?.length)
   const joined = joinCubes.filter(({ cube }) => !ctes.some(cte => cte.cube.name === cube.name))
   const many = joined.filter(({ relationship }) => relationship === 'hasMany')
   const once = many.length === 0 ? primaryCube : many[0].cube
+  // A cube's list of visible rows matches each record once (keepsOwnJoins)
+  const repeats = (cube: Cube) => joinsOthers(cube, context)
   if (many.length > 1 || !measured.has(once.name) ||
-      joinsRepeatRecords(queryPlan, joined, once, query, cubes, context, joinsOthers)) return undefined
-  if (many.length === 1 && !readsManyOnce(primaryCube, many[0], measured.get(once.name)!, cubes, joinsOthers)) return undefined
+      joinsRepeatRecords(queryPlan, joined, once, query, cubes, context, repeats)) return undefined
+  if (many.length === 1 && !readsManyOnce(primaryCube, many[0], measured.get(once.name)!, cubes, repeats)) return undefined
   const isKey = (cte: PreAggregationCTEInfo, { sql: value }: SQL.Aliased) =>
     cte.joinKeys.some(key => !key.compare && key.targetColumnObj === onlyColumn(value))
   const oneRowEach = ctes.every(cte => cte.joinKeys.every(key => key.compare || !key.sourceColumnObj || !key.targetColumnObj || matchesOneValue(key.sourceColumnObj, key.targetColumnObj)) &&

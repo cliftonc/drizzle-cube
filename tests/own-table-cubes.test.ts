@@ -13,10 +13,10 @@ import { aliasedTable, and, eq, sql } from 'drizzle-orm'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
 import type { BaseQueryDefinition, Cube, CubeJoin, Dimension, Measure, QueryContext, SemanticQuery } from '../src/server/types'
-import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
+import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
-const { departments, employees, employeeTeams, productivity, teams } = await getTestSchema()
+const { departments, employees, employeeTeams, productivity, teams, timeEntries } = await getTestSchema()
 const org = (ctx: QueryContext) => ctx.securityContext.organisationId
 const number = (name: string, column: any, primaryKey = false): Dimension => ({ name, type: 'number', sql: column, primaryKey })
 
@@ -347,6 +347,85 @@ describe('A query that needs the tables a cube joins in its own sql', () => {
       const sqlOf = async (eventKey: boolean) => (await executor.dryRunSQL(new Map(scoped(eventKey).map(cube => [cube.name, cube])), query, testSecurityContexts.org1)).sql
 
       expect(await sqlOf(true)).toBe(await sqlOf(false))
+    })
+
+    describe('and the people list their visible rows', () => {
+      // A query that reads only the people's own columns joins their list of visible rows instead
+      // of their department (see withOwnTableCubes). The list matches each person once, so it
+      // must not make the plan refuse a cube without a key, here the people or the events.
+      /** Read with plain SQL: the person, lines and day off of each visible event, and the person and hours of each time entry */
+      let days: Array<{ employee: number; lines: number; daysOff: number }>
+      let entries: Array<{ employee: number; hours: number }>
+
+      beforeAll(async () => {
+        const organisation = testSecurityContexts.org1.organisationId
+        days = (await db.select({ employee: productivity.employeeId, lines: productivity.linesOfCode, daysOff: productivity.daysOff }).from(productivity)
+          .innerJoin(employees, eq(employees.id, productivity.employeeId))
+          .where(and(eq(productivity.organisationId, organisation), eq(employees.organisationId, organisation))))
+          .map((row: { employee: unknown; lines: unknown; daysOff: unknown }) => ({ employee: Number(row.employee), lines: Number(row.lines), daysOff: Number(row.daysOff) }))
+        entries = (await db.select({ employee: timeEntries.employeeId, hours: timeEntries.hours }).from(timeEntries).where(eq(timeEntries.organisationId, organisation)))
+          .map((row: { employee: unknown; hours: unknown }) => ({ employee: Number(row.employee), hours: Number(row.hours) }))
+      })
+
+      const sumOf = (values: number[]) => values.length ? values.reduce((total, value) => total + value, 0) : null
+      /** The scoped cubes with People's joins and key replaced, and more dimensions for the events */
+      const scopedWith = (eventKey: boolean, joins: Record<string, CubeJoin>, peopleKey = true): Cube[] => scoped(eventKey).map(cube => {
+        if (cube.name === 'People') return { ...cube, joins, dimensions: { ...cube.dimensions, id: number('id', employees.id, peopleKey) } }
+        if (cube.name !== 'Events') return cube
+        // Grouping by a dimension that correlates on the event groups by the event too
+        const offDay: Dimension = { name: 'offDay', type: 'boolean', sql: productivity.daysOff, correlatesOn: productivity.id }
+        return { ...cube, dimensions: { ...cube.dimensions, employee: number('employee', productivity.employeeId), offDay } }
+      })
+      const toEvents = (sqlJoinType?: CubeJoin['sqlJoinType']): Record<string, CubeJoin> =>
+        ({ Events: { targetCube: 'Events', relationship: 'hasMany', sqlJoinType, on: [{ source: employees.id, target: productivity.employeeId }] } })
+
+      // MySQL has no FULL JOIN
+      it.each(getTestDatabaseType() === 'mysql' ? ['right'] as const : ['right', 'full'] as const)('counts the people and adds up their events through a %s join, with and without a key for the people', async sqlJoinType => {
+        // The join keeps the events of people who are not visible, in no group. A full join also keeps the people without events.
+        const withEvents = [...new Set(events.map(event => event.employee))]
+        const counted = [...withEvents, ...(sqlJoinType === 'full' ? [...active.keys()].filter(id => !withEvents.includes(id)) : [])]
+        const groupOf = (employee: number) => active.get(employee) ?? null
+        const expected = sorted([...new Set(counted.map(groupOf))].map(group => {
+          const some = counted.filter(employee => groupOf(employee) === group)
+          return [group, some.filter(employee => active.has(employee)).length, sumOf(events.filter(event => some.includes(event.employee)).map(event => event.lines))]
+        }))
+        expect(expected.some(([group]) => group === null)).toBe(true)
+        const query: SemanticQuery = { dimensions: ['People.active'], measures: ['People.people', 'Events.lines'] }
+
+        expect(await run(query, scopedWith(true, toEvents(sqlJoinType), false))).toEqual(expected)
+        expect(await run(query, scopedWith(true, toEvents(sqlJoinType)))).toEqual(expected)
+      })
+
+      it.each([['without', false], ['with', true]])('adds up the events of each person beside the average hours of their time entries, %s a key for the events', async (_name, eventKey) => {
+        const toEntries: Record<string, CubeJoin> = { Entries: { targetCube: 'Entries', relationship: 'hasMany', on: [{ source: employees.id, target: timeEntries.employeeId }] } }
+        const cubes = [...scopedWith(eventKey, toEntries), defineCube('Entries', {
+          sql: ctx => ({ from: timeEntries, where: eq(timeEntries.organisationId, org(ctx)) }),
+          dimensions: { id: number('id', timeEntries.id, true) },
+          measures: { averageHours: { name: 'averageHours', type: 'avg', sql: timeEntries.hours } }
+        })]
+        const average = (values: number[]) => values.length ? sumOf(values)! / values.length : null
+        // Events of people who are not visible are left out with them
+        const expected = sorted([...new Set(events.map(event => event.employee))].filter(employee => active.has(employee)).map(employee => [
+          employee,
+          active.get(employee)!,
+          sumOf(events.filter(event => event.employee === employee).map(event => event.lines)),
+          average(entries.filter(entry => entry.employee === employee).map(entry => entry.hours))
+        ]))
+
+        expect(await run({ dimensions: ['Events.employee', 'People.active'], measures: ['Events.lines', 'Entries.averageHours'] }, cubes))
+          .toEqual(expected.map(([employee, flag, lines, hours]) => [employee, flag, lines, hours === null ? null : expect.closeTo(Number(hours), 2)]))
+      })
+
+      it.each([['without', false], ['with', true]])('adds up the events of each person by a dimension that correlates on the event, %s a key for the events', async (_name, eventKey) => {
+        // Each event is a group of its own, and a person without events has one group
+        const expected = [...active].flatMap(([employee, flag]) => {
+          const own = days.filter(event => event.employee === employee)
+          return own.length ? own.map(event => [employee, flag, event.daysOff, event.lines]) : [[employee, flag, null, null]]
+        })
+
+        expect(await run({ dimensions: ['People.id', 'People.active', 'Events.offDay'], measures: ['Events.lines'] }, scopedWith(eventKey, toEvents())))
+          .toEqual(sorted(expected))
+      })
     })
   })
 
