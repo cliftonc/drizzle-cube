@@ -2,7 +2,8 @@
  * The progress band picker of the column formats editor.
  *
  * A chart whose renderer reads `progressBands` opts in to the picker. The
- * picker edits value thresholds, each with a palette colour.
+ * picker edits value thresholds, each with a palette colour or, when the chart
+ * lists `progressBandColors`, one of those fixed colours.
  */
 import { useState } from 'react'
 import { describe, it, expect, vi } from 'vitest'
@@ -10,7 +11,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import DisplayOptionControl from '../../../../src/client/components/AnalysisBuilder/DisplayOptionControl'
 import { CubeMetaContext, type CubeMetaContextValue } from '../../../../src/client/providers/CubeMetaContext'
 import type { DisplayOptionConfig } from '../../../../src/client/charts/chartConfigs'
-import type { ChartAxisConfig, ChartDisplayConfig, ColorPalette } from '../../../../src/client/types'
+import type { ChartAxisConfig, ChartDisplayConfig, ColorPalette, ColumnFormatConfig } from '../../../../src/client/types'
 
 const meta: CubeMetaContextValue = {
   meta: null,
@@ -188,6 +189,78 @@ describe('ColumnFormatsOption — progress bands', () => {
     fireEvent.click(screen.getByLabelText('Remove band'))
 
     expect(bandsOf(onDisplayConfigChange)).toBeUndefined()
+  })
+})
+
+describe('ColumnFormatsOption — fixed progress band colours', () => {
+  const fixedColors: DisplayOptionConfig['progressBandColors'] = [
+    { color: 'green', label: 'Green', swatch: '#16a34a' },
+    { color: 'red', label: 'Red', swatch: '#dc2626' }
+  ]
+  const fixedOption: DisplayOptionConfig = { ...option, progressBands: true, progressBandColors: fixedColors }
+
+  function renderBands(
+    progressBands: NonNullable<ColumnFormatConfig['progressBands']>,
+    columnFormatsOption = fixedOption
+  ) {
+    const view = renderOption({
+      columnFormatsOption,
+      chartConfig: { columns: ['Employees.completion'] },
+      displayConfig: { columnFormats: { 'Employees.completion': { kind: 'progress', progressBands } } }
+    })
+    fireEvent.click(screen.getByText('Completion'))
+    return view
+  }
+
+  const bandsOf = (spy: ReturnType<typeof vi.fn>) => committed(spy)['Employees.completion'].progressBands
+
+  it('shows only the palette swatches when the option lists no fixed colours', () => {
+    renderBands([{ value: 0, colorIndex: 0 }], { ...option, progressBands: true })
+    expect(screen.getAllByRole('button', { name: /^Colour / }).map(button => button.getAttribute('aria-label')))
+      .toEqual(['Colour 1', 'Colour 2', 'Colour 3'])
+  })
+
+  it('keeps the palette swatch of a band selected when the option lists no fixed colours', () => {
+    renderBands([{ value: 0, colorIndex: 2, color: 'red' }], { ...option, progressBands: true })
+    expect(screen.getByLabelText('Colour 3')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keeps the palette swatch of a band selected when its colour is not one the option lists', () => {
+    renderBands([{ value: 0, colorIndex: 2, color: 'purple' }])
+    expect(screen.getByLabelText('Colour 3')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Colour Red')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('saves a fixed colour without the palette index', () => {
+    const { onDisplayConfigChange } = renderBands([{ value: 0, colorIndex: 2 }])
+
+    fireEvent.click(screen.getByLabelText('Colour Red'))
+
+    expect(bandsOf(onDisplayConfigChange)).toEqual([{ value: 0, color: 'red' }])
+  })
+
+  it('saves a palette index without the fixed colour', () => {
+    const { onDisplayConfigChange } = renderBands([{ value: 50, color: 'red' }])
+
+    fireEvent.click(screen.getByLabelText('Colour 2'))
+
+    expect(bandsOf(onDisplayConfigChange)).toEqual([{ value: 50, colorIndex: 1 }])
+  })
+
+  it('marks the saved fixed colour as pressed and no palette swatch as selected', () => {
+    renderBands([{ value: 50, colorIndex: 1, color: 'green' }])
+
+    expect(screen.getByLabelText('Colour Green')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Colour Red')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByLabelText('Colour 2')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('keeps the fixed colour of a band when its value is typed', () => {
+    const { onDisplayConfigChange } = renderBands([{ value: 0, color: 'red' }])
+
+    fireEvent.change(screen.getByLabelText('From value'), { target: { value: '40' } })
+
+    expect(bandsOf(onDisplayConfigChange)).toEqual([{ value: 40, color: 'red' }])
   })
 })
 
