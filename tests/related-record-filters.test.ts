@@ -393,57 +393,6 @@ describe('Filters on cubes used only for filtering', () => {
     expect(await measure('Employees.count', [notInTeam])).toBe(await measure('Employees.count', [onRowLevelJoin(notInTeam)]))
   })
 
-  // Cube.js builds a negative filter as `<condition> OR <member> IS NULL`, so a record without a related record passes
-  it('should keep an employee without memberships for a negative filter on the membership role', async () => {
-    const memberships = (await testExecutor.executeQuery({ dimensions: ['EmployeeTeams.employeeId', 'EmployeeTeams.role'] })).data
-    const rolesOf = (employeeId: number) => memberships
-      .filter(row => Number(row['EmployeeTeams.employeeId']) === employeeId)
-      .map(row => row['EmployeeTeams.role'] as string | null)
-    const employeeIds = (await distinctValues('Employees.id')).map(Number)
-    const expected = employeeIds.filter(id => rolesOf(id).length === 0 || rolesOf(id).some(role => role !== 'member')).sort((a, b) => a - b)
-    const notMember: Filter = { member: 'EmployeeTeams.role', operator: 'notEquals', values: ['member'] }
-
-    expect(employeeIds.some(id => rolesOf(id).length === 0)).toBe(true)
-    expect(expected.length).toBeLessThan(employeeIds.length)
-    expect((await distinctValues('Employees.id', [notMember])).map(Number).sort((a, b) => a - b)).toEqual(expected)
-    expect(await measure('Employees.count', [notMember])).toBe(expected.length)
-  })
-
-  it('should keep a department without employees for a negative filter on the employee name', async () => {
-    const { testDepartmentsCube: departmentsCube, testEmployeesCube: employeesCube } = await createTestCubesForCurrentDatabase()
-    const { departments, employees } = await getTestSchema()
-    departmentsCube.joins = {
-      Employees: {
-        targetCube: () => employeesCube,
-        relationship: 'hasMany',
-        on: [{ source: departments.id, target: employees.departmentId }]
-      }
-    }
-    const cubes = new Map([departmentsCube, employeesCube].map(cube => [cube.name, cube]))
-    const run = async (query: SemanticQuery) => (await new QueryExecutor(dbExecutor).execute(cubes, query, testSecurityContexts.org1)).data
-    const departmentNames = new Map((await run({ dimensions: ['Departments.id', 'Departments.name'] }))
-      .map(row => [Number(row['Departments.id']), String(row['Departments.name'])]))
-    const staff = await run({ dimensions: ['Employees.name', 'Employees.departmentId'] })
-    const namesIn = (departmentId: number) => staff
-      .filter(row => row['Employees.departmentId'] !== null && Number(row['Employees.departmentId']) === departmentId)
-      .map(row => String(row['Employees.name']))
-    const [excluded] = [...departmentNames.keys()].map(namesIn).find(names => names.length === 1) ?? []
-    const expected = [...departmentNames]
-      .filter(([id]) => namesIn(id).length === 0 || namesIn(id).some(name => name !== excluded))
-      .map(([, name]) => name)
-      .sort()
-
-    expect(excluded).toBeDefined()
-    expect([...departmentNames.keys()].some(id => namesIn(id).length === 0)).toBe(true)
-    expect(expected.length).toBe(departmentNames.size - 1)
-    const result = await run({
-      dimensions: ['Departments.name'],
-      measures: ['Departments.count'],
-      filters: [{ member: 'Employees.name', operator: 'notEquals', values: [excluded] }]
-    })
-    expect(result.map(row => String(row['Departments.name'])).sort()).toEqual(expected)
-  })
-
   it('should count employees with no membership for an unset role as when the query joins the membership cube', async () => {
     const noRole: Filter = { member: 'EmployeeTeams.role', operator: 'notSet', values: [] }
     const allEmployees = await distinctValues('Employees.id')
@@ -1350,38 +1299,32 @@ describe('Filters on cubes used only for filtering', () => {
       .toBe(await measureForIds('Employees.totalSalary', 'Employees.id', employeeIds))
   })
 
-  // The negative condition keeps an employee without memberships too: its role is empty on the joined row, as in Cube.js
-  it.each<[string, Filter, boolean]>([
+  it.each<[string, Filter]>([
     ['a negative condition', {
       or: [
         { member: 'EmployeeTeams.role', operator: 'notEquals', values: ['member'] },
         { member: 'EmployeeTeams.teamId', operator: 'equals', values: [2] }
       ]
-    }, true],
+    }],
     ['an and group', {
       or: [
         { and: [{ member: 'EmployeeTeams.role', operator: 'equals', values: ['lead'] }, { member: 'EmployeeTeams.teamId', operator: 'equals', values: [1] }] },
         { and: [{ member: 'EmployeeTeams.role', operator: 'equals', values: ['member'] }, { member: 'EmployeeTeams.teamId', operator: 'equals', values: [2] }] }
       ]
-    }, false],
+    }],
     ['another or group', {
       or: [
         { or: [{ member: 'EmployeeTeams.role', operator: 'equals', values: ['lead'] }] },
         { member: 'EmployeeTeams.teamId', operator: 'equals', values: [2] }
       ]
-    }, false],
-    ['one condition', { or: [{ member: 'EmployeeTeams.teamId', operator: 'in', values: [1, 2] }] }, false]
-  ])('should count each employee once for an or group on a filter-only cube that holds %s', async (_content, group, keepsEmployeesWithoutMemberships) => {
-    const memberIds = await distinctValues('EmployeeTeams.employeeId')
-    const withoutMemberships = (await distinctValues('Employees.id')).filter(id => !memberIds.includes(id))
+    }],
+    ['one condition', { or: [{ member: 'EmployeeTeams.teamId', operator: 'in', values: [1, 2] }] }]
+  ])('should count each employee once for an or group on a filter-only cube that holds %s', async (_content, group) => {
     const employeeIds = await distinctValues('EmployeeTeams.employeeId', [group])
 
     expect(employeeIds.length).toBeGreaterThan(0)
-    expect(withoutMemberships.length).toBeGreaterThan(0)
     expect(await measure('EmployeeTeams.count', [group])).toBeGreaterThan(employeeIds.length)
-    expect(await measure('Employees.totalSalary', [group])).toBe(await measureForIds(
-      'Employees.totalSalary', 'Employees.id', keepsEmployeesWithoutMemberships ? [...employeeIds, ...withoutMemberships] : employeeIds
-    ))
+    expect(await measure('Employees.totalSalary', [group])).toBe(await measureForIds('Employees.totalSalary', 'Employees.id', employeeIds))
   })
 
   it('should count each employee once for an or group on a filter-only cube that holds a date range', async () => {

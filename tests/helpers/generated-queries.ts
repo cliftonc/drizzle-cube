@@ -683,9 +683,8 @@ function matches(filter: Filter, valueOf: (member: string) => Value): boolean | 
 
 function conditionMatches({ operator, values }: FilterCondition, value: Value): boolean {
   if (operator === 'notSet') return value === null
-  // A negative filter keeps an empty value, as in Cube.js: null differs from every number
-  if (operator === 'notEquals') return value !== Number(values?.[0])
   if (value === null) return false
+  if (operator === 'notEquals') return value !== Number(values?.[0])
   const limit = Number(values?.[0])
   return operator === 'gt' ? value > limit : operator === 'lt' ? value < limit : operator === 'equals' ? value === limit : true
 }

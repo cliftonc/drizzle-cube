@@ -12,7 +12,7 @@ import type {
   SemanticQuery
 } from '../types/index.js'
 import { measureDependencies, measureForFilter } from '../measure-classification.js'
-import { evaluateFilter, isDiscardedFilterValue, NEGATIVE_OPERATORS_KEEPING_EMPTY, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
+import { evaluateFilter, isDiscardedFilterValue, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
 import { relationName, resolveCubeBase } from '../cube-utils.js'
 import { analyzeCubeUsage } from './planner-utils.js'
@@ -223,7 +223,7 @@ export function detachExistenceJoins(
 }
 
 /** Operators whose filter matches the NULL values that a missing related row gives a row-level join. */
-const MISSING_ROW_OPERATORS = new Set<FilterOperator>(['notSet', 'isEmpty', ...NEGATIVE_OPERATORS_KEEPING_EMPTY])
+const MISSING_ROW_OPERATORS = new Set<FilterOperator>(['notSet', 'isEmpty'])
 
 /**
  * What a condition gives for a joined row without a record of the cube, or undefined when

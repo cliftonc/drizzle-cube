@@ -929,7 +929,6 @@ const RESOURCES = [
       'Set: in, notIn, set, notSet, isEmpty, isNotEmpty',
       'Date: inDateRange, beforeDate, afterDate',
       'No values: set, notSet, isEmpty, isNotEmpty (omit values)',
-      'Empty values: notEquals, notIn, notContains, notStartsWith and notEndsWith also keep rows whose value is empty (null). Add a `set` filter on the same member to leave those out.',
       'Unknown operators are rejected by validation.',
       '',
       '### Time handling',

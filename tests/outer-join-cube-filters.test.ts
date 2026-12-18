@@ -25,7 +25,6 @@ import type {
   Cube,
   CubeJoin,
   DatabaseExecutor,
-  Filter,
   QueryableRelation,
   QueryContext,
   SemanticQuery
@@ -1402,13 +1401,10 @@ describe('Cube filters across cube joins', () => {
               date: { name: 'date', type: 'time', sql: productivity.date }
             }
           })
-          // An employee row of another organisation. notEquals alone also keeps an
-          // event without a visible employee, whose organisation is empty, as in Cube.js.
-          const otherOrganisations: Filter = {
-            and: [
-              { member: 'Employees.organisationId', operator: 'notEquals', values: [caller.organisationId] },
-              { member: 'Employees.organisationId', operator: 'set', values: [] }
-            ]
+          const otherOrganisations = {
+            member: 'Employees.organisationId',
+            operator: 'notEquals' as const,
+            values: [caller.organisationId]
           }
           const result = await executor.execute(
             new Map([
