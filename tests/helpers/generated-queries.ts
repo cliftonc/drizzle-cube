@@ -496,11 +496,12 @@ export interface Problem {
   detail: string
 }
 
-const rounded = (value: unknown) => value === null || value === undefined || Number(value) === 0 ? null : Number(Number(value).toPrecision(9))
+const roundNumber = (value: number) => Number(value.toPrecision(9))
+const rounded = (value: unknown) => value === null || value === undefined || Number(value) === 0 ? null : roundNumber(Number(value))
 
 /**
- * Run a case. Groups without any total are left out on both sides, because plans differ in
- * whether they return them.
+ * The reference calculation allows plans to differ on groups without totals.
+ * Reordering members must preserve every returned group and value.
  *
  * @returns What went wrong, or undefined. `refused` problems are queries that the layer says it cannot answer.
  */
@@ -578,10 +579,19 @@ export async function findProblem(generated: GeneratedCase): Promise<Problem | u
     const reversed = (await layer.execute(reordered, context)).data
     const reversedProblem = checkRows(reversed)
     if (reversedProblem) return reversedProblem
-    const again = withTotals(reversed.map(row => [keyOf(row), measures.map(member => rounded(rounded(row[sumBehind(member) ?? member]) === null ? null : row[member]))]))
-    if (JSON.stringify(again) !== JSON.stringify(got)) {
+    // checkRows has rejected absent fields. Keep every row, including all-null and
+    // all-zero groups, and compare window values even when their underlying sum is empty.
+    const rowsInFieldOrder = (rows: Record<string, unknown>[]) => rows.map(row => JSON.stringify(fields.map(member => {
+      const value = row[member]
+      if (typeof value !== 'number') return value
+      if (!Number.isFinite(value)) return String(value)
+      return measures.includes(member) ? roundNumber(value) : value
+    }))).sort()
+    const originalRows = rowsInFieldOrder(data)
+    const reversedRows = rowsInFieldOrder(reversed)
+    if (originalRows.length !== reversedRows.length || originalRows.some((row, index) => row !== reversedRows[index])) {
       const routeOf = ({ primaryCube, joinPaths }: typeof analysis) => `${primaryCube.selectedCube}: ${(joinPaths ?? []).map(({ path }) => (path ?? []).map(step => `${step.fromCube}>${step.toCube}`).join(' ')).sort().join(', ')}`
-      return { kind: 'order of members', detail: `by ${routeOf(analysis)}\n  got  ${JSON.stringify(got)}\n  reversed, by ${routeOf(layer.analyzeQuery(reordered, context))}\n  got  ${JSON.stringify(again)}` }
+      return { kind: 'order of members', detail: `fields ${JSON.stringify(fields)}\n  by ${routeOf(analysis)}\n  got  [${originalRows.join(', ')}]\n  reversed, by ${routeOf(layer.analyzeQuery(reordered, context))}\n  got  [${reversedRows.join(', ')}]` }
     }
 
     if (limit !== undefined) {

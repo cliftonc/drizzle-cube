@@ -1,5 +1,7 @@
 import { and, sql, type SQL } from 'drizzle-orm'
 
+import { relationName, resolveCubeBase } from '../../cube-utils.js'
+import { aliasedRelationNames } from '../join-relation.js'
 import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
 import { isPostAggregationWindow, measureDependencies } from '../../measure-classification.js'
@@ -7,6 +9,30 @@ import { CalculatedMeasureResolver } from '../../resolvers/calculated-measure-re
 import type { Cube, Filter, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
 import { applyPostAggregationWindows } from './window-processor.js'
+
+/** SQLite CTEs also shadow tables accessed under an alias. Reserve both names. */
+export function totalsNames(plans: PhysicalQueryPlan[], cubes: Map<string, Cube>, context: QueryContext) {
+  const tables = [...cubes.values()].flatMap(cube => {
+    const { from, joins } = resolveCubeBase(cube, context)
+    return [from, ...(joins ?? []).map(join => join.table)]
+  })
+  const taken = new Set<string>()
+  for (const plan of plans) {
+    for (const { junctionTable } of plan.joinCubes) if (junctionTable) tables.push(junctionTable.table)
+    for (const cte of plan.preAggregationCTEs ?? []) taken.add(cte.cteAlias.toLowerCase())
+  }
+  for (const table of tables) {
+    const name = relationName(table)
+    const original = aliasedRelationNames(table, true)?.originalName
+    if (name) taken.add(name.toLowerCase())
+    if (original) taken.add(original.toLowerCase())
+  }
+  return (name: string) => {
+    while (taken.has(name.toLowerCase())) name += '_'
+    taken.add(name.toLowerCase())
+    return name
+  }
+}
 
 /** A CTE with one row per group: the group's keys and the totals of some measures. */
 export interface TotalsGroup {
@@ -67,7 +93,8 @@ function isMeasureFilter(filter: Extract<Filter, { member: string }>, cubes: Map
  * @param zeroSums - Whether a group without any record of a cube shows its sums as 0
  */
 export function selectMergedTotals(
-  { ctes, groups, keyColumns, keysAlias, zeroSums }: {
+  { ctes, groups, keyColumns, keysAlias, zeroSums, reserve }: {
+    reserve: ReturnType<typeof totalsNames>
     ctes: any[]
     groups: TotalsGroup[]
     keyColumns: Map<string, string>
@@ -80,8 +107,8 @@ export function selectMergedTotals(
   deps: PhysicalBuildDependencies,
   cubes: Map<string, Cube>
 ): any {
-  const alias = 'merged'
-  const { rows, totals, columns } = mergeGroups(context, deps, alias, groups, keyColumns, keysAlias)
+  const alias = reserve('merged')
+  const { rows, totals, columns } = mergeGroups(context, deps, alias, reserve('merged_rows'), groups, keyColumns, keysAlias)
   const merged = (member: string) => column(alias, columns.get(member)!)
   const filled = (member: string, measure: Measure) => (zeroSums && measure.type === 'sum') || measure.type === 'avg'
     ? sql`coalesce(${merged(member)}, 0)`
@@ -141,11 +168,11 @@ function mergeGroups(
   context: QueryContext,
   { databaseAdapter }: Pick<PhysicalBuildDependencies, 'databaseAdapter'>,
   alias: string,
+  rowsAlias: string,
   groups: TotalsGroup[],
   keyColumns: Map<string, string>,
   keysAlias?: string
 ) {
-  const rowsAlias = `${alias}_rows`
   const members = groups.flatMap(group => [...group.totals].map(([member, name]) => ({ member, alias: group.alias, total: column(group.alias, name) })))
   const columns = new Map([
     ...[...keyColumns.keys()].map((key, i) => [key, `key_${i + 1}`] as const),

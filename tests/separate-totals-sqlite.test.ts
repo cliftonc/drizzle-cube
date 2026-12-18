@@ -1139,7 +1139,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
   })
 
   it('counts the same dues once in a group with several members', async () => {
-    const query = { measures: ['Members.dueRates'], order: { 'Branches.id': 'asc' as const } }
+    const query = { measures: ['Members.dueRates'], order: { 'Branches.id': 'asc', 'Loans.kind': 'asc' } as const }
     expect(await run({ ...query, dimensions: ['Branches.id', 'Loans.kind'], filters: [{ member: 'Loans.kind', operator: 'set', values: [] }] })).toEqual([
       { 'Branches.id': 'north', 'Loans.kind': 'book', 'Members.dueRates': 1 },
       { 'Branches.id': 'north', 'Loans.kind': 'film', 'Members.dueRates': 1 },
@@ -1158,7 +1158,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
       { 'Shelves.id': 'y', 'Members.dueRates': 1, 'Loans.count': 1, 'Members.dues': 10 },
       { 'Shelves.id': 'z', 'Members.dueRates': 1, 'Loans.count': 1, 'Members.dues': 40 }
     ])
-    expect(await run({ ...query, measures: ['Loans.avgDays', 'Shelves.count'], dimensions: ['Shelves.id', 'Cards.id'] })).toEqual([
+    expect(await run({ measures: ['Loans.avgDays', 'Shelves.count'], dimensions: ['Shelves.id', 'Cards.id'], order: { 'Shelves.id': 'asc', 'Cards.id': 'asc' } })).toEqual([
       { 'Shelves.id': 'x', 'Cards.id': '1', 'Loans.avgDays': 2.5, 'Shelves.count': 1 },
       { 'Shelves.id': 'x', 'Cards.id': '2', 'Loans.avgDays': 1, 'Shelves.count': 1 },
       { 'Shelves.id': 'y', 'Cards.id': '1', 'Loans.avgDays': 4, 'Shelves.count': 1 },
@@ -1576,10 +1576,11 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     expect(await run(query)).toHaveLength(rows)
   })
 
-  it.each(['mf_group_1', 'mf_rows'])('still answers when a membership table is called %s', async membershipsTable => {
+  it.each(['m', 'mf_group_1', 'mf_rows'])('still answers when a membership table is called %s', async membershipsTable => {
     db.exec(`ALTER TABLE memberships RENAME TO ${membershipsTable}`)
     layer = newLayer()
     registerLibrary(layer, { membershipsTable })
+    expect(await run({ measures: ['Members.dues', 'Clubs.fees'] })).toEqual([{ 'Members.dues': 65, 'Clubs.fees': 6 }])
     expect(await run({
       measures: ['Branches.budget', 'Members.dueRates'], dimensions: ['Branches.id'],
       filters: [only('Clubs.id', 'chess')], order: { 'Branches.id': 'asc' }
@@ -1590,7 +1591,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
   })
 
   it.each<[string, string?]>([
-    ['mf_group_1'], ['mf_rows'], ['members_keys'], ['MEMBERS_PK_AGG'], ['members_keys', 'borrowers']
+    ['merged'], ['merged_rows'], ['members_totals'], ['mf_group_1'], ['mf_rows'], ['members_keys'], ['MEMBERS_PK_AGG'], ['members_keys', 'borrowers']
   ])('still answers when a table has the generated name %s', async (membersTable, membersAlias) => {
     db.exec(`ALTER TABLE members RENAME TO ${membersTable}`)
     layer = newLayer()

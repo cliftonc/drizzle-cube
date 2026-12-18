@@ -78,8 +78,8 @@ export class CTEPlanner {
   ): PhysicalQueryPlan['preAggregationCTEs'] {
     const preAggCTEs: PhysicalQueryPlan['preAggregationCTEs'] = []
 
-    if (!query.measures || query.measures.length === 0) {
-      return preAggCTEs // No measures, no fan-out risk
+    if (query.ungrouped || !query.measures?.length) {
+      return preAggCTEs // Raw rows must retain every matching record
     }
 
     // Step 1: Compute CTE reasons from the actual join plan (not all registered cubes)
@@ -377,14 +377,13 @@ export class CTEPlanner {
       return reasons
     }
 
-    // A junction comparator can also read columns outside its declared key.
-    // Keep that side of the link in scope. Replacing it with a subtotal would
-    // leave the comparator pointing at a table that no longer exists.
-    const comparedAtJunction = new Set<string>()
-    for (const { joinDef: { through }, sourceCubeName, target } of joinCubes) {
-      if (!through) continue
-      if (hasOwnComparison(through.sourceKey)) comparedAtJunction.add(sourceCubeName)
-      if (hasOwnComparison(through.targetKey)) comparedAtJunction.add(target.name)
+    // A custom comparison takes real columns and can read other fields of
+    // the same row. Keep its source in scope, and the target too when the
+    // comparison runs on the outer join from a junction table.
+    const needsOwnRows = new Set<string>()
+    for (const { joinDef: { on, through }, sourceCubeName, target } of joinCubes) {
+      if (hasOwnComparison(through?.sourceKey ?? on)) needsOwnRows.add(sourceCubeName)
+      if (through && hasOwnComparison(through.targetKey)) needsOwnRows.add(target.name)
     }
 
     // Step 3: Assign CTE reasons
@@ -395,7 +394,7 @@ export class CTEPlanner {
         const [name, field] = member.split('.')
         return name === jc.target.name && jc.target.cube.dimensions[field]?.correlatesOn
       })) continue
-      if (!cubesWithMeasures.has(jc.target.name) || comparedAtJunction.has(jc.target.name) || this.isJunction(jc.target.cube, joinCubes, context)) continue
+      if (!cubesWithMeasures.has(jc.target.name) || needsOwnRows.has(jc.target.name) || this.isJunction(jc.target.cube, joinCubes, context)) continue
 
       if (hasManyTargets.has(jc.target.name)) {
         // Direct hasMany/belongsToMany target → 'hasMany' (SUM in outer query)
@@ -518,6 +517,7 @@ export class CTEPlanner {
   private keysOfJoinsFrom(cube: Cube, joins: PlannedJoin[]): DownstreamJoinKeyInfo[] {
     return joins.map(({ target, joinDef, reversed }) => ({
       targetCubeName: target.name,
+      throughJunction: joinDef.relationship === 'belongsToMany' && !!joinDef.through,
       joinKeys: deriveDownstreamJoinKeys(joinDef, reversed).map(key => ({ ...key, sourceColumn: ownKeyName(cube, key.sourceColumnObj) }))
     }))
   }

@@ -47,6 +47,9 @@ export interface GapFillQuery {
  * runaway memory use and silent truncation of real rows.
  */
 export const MAX_GAP_FILL_BUCKETS = 10000
+// A sparse OR filter can span thousands of hours for every dimension group.
+// Bound newly allocated rows across all groups, including when the time axis fits.
+const MAX_GAP_FILL_ROWS = 100_000
 
 export interface GapFillerConfig {
   /** The time dimension key (e.g., 'Sales.date') */
@@ -252,6 +255,8 @@ export function fillTimeSeriesGaps(
   // fill values (issue #849).
   const dimensionGroups = groupRowsForGapFill(data, timeDimensionKey, granularity, dimensions)
 
+  if (dimensionGroups.size * timeBuckets.length > MAX_GAP_FILL_ROWS) return data
+
   // Build filled result
   const result: Record<string, unknown>[] = []
 
@@ -378,6 +383,16 @@ export function parseDateRange(dateRange: string | readonly unknown[] | undefine
   return null
 }
 
+/** Match the SQL range builders before combining ranges. An explicit timestamp, even midnight, is exact. */
+function parseGapFillRange(input: string | readonly unknown[] | undefined): [Date, Date] | null {
+  const range = parseDateRange(input)
+  const end = typeof input === 'string' ? undefined : input?.[1]
+  if (range && typeof end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(end.trim())) {
+    range[1].setUTCHours(23, 59, 59, 999)
+  }
+  return range
+}
+
 /**
  * Apply gap filling to query result data based on query configuration
  *
@@ -427,7 +442,7 @@ export function applyGapFilling(
 
   for (const timeDim of timeDimensionsToFill) {
     // Try dateRange from timeDimension first, then fall back to matching filter
-    const dateRange = parseDateRange(timeDim.dateRange)
+    const dateRange = parseGapFillRange(timeDim.dateRange)
       || dateRangeFromFilters(timeDim.dimension, query.filters)
 
     if (!dateRange) {
@@ -485,7 +500,7 @@ function dateRangeFromFilter(dimensionKey: string, filter: GapFillFilter): [Date
 function parseFilterDateRange(filter: GapFillFilter): [Date, Date] | null {
   // Check filter.dateRange first (e.g., { dateRange: "this year" })
   if (filter.dateRange) {
-    const fromDateRange = parseDateRange(filter.dateRange)
+    const fromDateRange = parseGapFillRange(filter.dateRange)
     if (fromDateRange) return fromDateRange
   }
 
@@ -503,7 +518,7 @@ function parseFilterDateRange(filter: GapFillFilter): [Date, Date] | null {
 
   // Two absolute dates (e.g., ["2024-01-01", "2024-03-31"])
   if (values.length >= 2) {
-    return parseDateRange(values)
+    return parseGapFillRange(values)
   }
 
   return null

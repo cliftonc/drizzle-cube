@@ -144,6 +144,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
         link: linkedEvents(undefined, [...byVisitId, { source: visits.tenant, target: links.tenant }])
       },
       CodeLinks: { link: linkedEvents(undefined, [{ source: visits.code, target: links.visitId }]) },
+      BothLinks: { where: sql`${links.tenant} is null`, joins: [feeLines, { table: links, type: 'inner', on: eq(visits.id, links.visitId) }] },
       JoiningLinks: { joins: [feeLines, { table: links, type: 'inner', on: eq(visits.id, links.visitId) }] },
       FeeFilter: { link: linkedEvents(() => eq(fees.amount, 5)) },
       LinkFilter: { where: sql`${links.tenant} is null` },
@@ -374,7 +375,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     expect(result.data).toEqual([{ 'VisitsWithFees.fees': 12, 'Events.count': 2, 'WallSchedule.amount': 30 }])
   })
 
-  it.each(['VisitsWithFees', 'JoiningLinks'])('adds every fee line once despite repeated links in %s', async cube => {
+  it.each(['VisitsWithFees', 'JoiningLinks', 'BothLinks'])('adds every fee line once despite repeated links in %s', async cube => {
     const measures = [`${cube}.count`, `${cube}.fees`, 'Events.count', 'WallSchedule.amount']
     // The two lines of 4 are genuine fees. The two copies of (3, 12) describe the same link.
     const totals = { [`${cube}.count`]: 4, [`${cube}.fees`]: 20, 'Events.count': 2, 'WallSchedule.amount': 20 }
@@ -388,7 +389,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     expect(scalar.data).toEqual([totals])
   })
 
-  it.each(['AllLinks', 'JoiningLinks', 'LinkFilter'])('uses the event in one measure without repeating plain fees in %s', async cube => {
+  it.each(['AllLinks', 'JoiningLinks', 'LinkFilter', 'BothLinks'])('uses the event in one measure without repeating plain fees in %s', async cube => {
     const measures = [`${cube}.fees`, `${cube}.weighted`, 'Events.count', 'WallSchedule.amount']
     const result = await compiler.execute({ measures }, { organisationId: 3 })
     expect(result.data).toEqual([{

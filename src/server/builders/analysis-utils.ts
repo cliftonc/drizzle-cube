@@ -6,10 +6,10 @@
  * the duplication while keeping the generated SQL byte-identical.
  */
 
-import { and, SQL } from 'drizzle-orm'
+import { and, SQL, type AnyColumn } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
-import type { Cube, Filter, QueryContext } from '../types/index.js'
-import { resolveSqlExpression } from '../cube-utils.js'
+import type { Cube, Dimension, Filter, QueryContext } from '../types/index.js'
+import { isolateSqlExpression, resolveSqlExpression } from '../cube-utils.js'
 
 /**
  * Type for CTE objects created by db.$with()
@@ -203,15 +203,22 @@ export function resolveTimeDimensionExpr(
   timeDimension: string | FieldMapping[],
   cube: Cube,
   context: QueryContext,
-  errorPrefix: AnalysisErrorPrefix
+  errorPrefix: AnalysisErrorPrefix,
+  normalize?: (time: AnyColumn | SQL) => AnyColumn | SQL
 ): SQL {
+  // Normalize before isolation wraps the column and hides its storage mode.
+  const resolve = (expression: Dimension['sql']): SQL => {
+    const time = typeof expression === 'function' ? expression(context) : expression
+    return isolateSqlExpression(normalize ? normalize(time) : time)
+  }
+
   if (typeof timeDimension === 'string') {
     const [, dimName] = timeDimension.split('.')
     const dimension = cube.dimensions?.[dimName]
     if (!dimension) {
       throw new Error(t(`${errorPrefix}.timeDimNotFound`, { timeDimension }))
     }
-    return resolveSqlExpression(dimension.sql, context) as SQL
+    return resolve(dimension.sql)
   }
 
   // Multi-cube time dimension - find the mapping for this cube
@@ -224,5 +231,5 @@ export function resolveTimeDimensionExpr(
   if (!dimension) {
     throw new Error(t(`${errorPrefix}.timeDimMappingNotFound`, { dimension: mapping.dimension }))
   }
-  return resolveSqlExpression(dimension.sql, context) as SQL
+  return resolve(dimension.sql)
 }

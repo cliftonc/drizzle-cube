@@ -7,11 +7,10 @@
  * linked here.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, expectTypeOf, beforeAll, afterAll } from 'vitest'
 import { and, eq, gte, type AnyColumn, type SQL } from 'drizzle-orm'
-import { defineCube } from '../src/server/cube-utils'
-import { QueryExecutor } from '../src/server/executor'
-import type { Cube, CubeJoin, QueryContext, SemanticQuery } from '../src/server/types'
+import { CTEBuilder, defineCube, DrizzlePlanBuilder, DrizzleSqlBuilder, QueryExecutor } from '../src/server'
+import type { Cube, CubeJoin, JoinCubePlanEntry, QueryContext, SemanticQuery } from '../src/server'
 import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
@@ -89,6 +88,7 @@ const sum = (values: number[]) => Math.round(values.reduce((a, b) => a + b, 0) *
 
 describe('Totals over a join with its own comparison', () => {
   let executor: QueryExecutor
+  let builder: DrizzlePlanBuilder
   let close: () => void
   let ids: number[]
   let people: Person[]
@@ -99,6 +99,9 @@ describe('Totals over a join with its own comparison', () => {
   beforeAll(async () => {
     const database = await createTestDatabaseExecutor()
     executor = new QueryExecutor(database.executor)
+    const adapter = database.executor.databaseAdapter
+    const sqlBuilder = new DrizzleSqlBuilder(adapter)
+    builder = new DrizzlePlanBuilder(sqlBuilder, new CTEBuilder(sqlBuilder), adapter)
     close = database.close
     const cubes = cubesWith('equal', 'equal', 'one')
     const rows = (...dimensions: string[]) => run(cubes, { dimensions })
@@ -121,6 +124,34 @@ describe('Totals over a join with its own comparison', () => {
     .filter(([group, total]) => group !== 'null' && total !== 0))
   const expectedTotals = (groups: [string | number, number[]][]) => Object.fromEntries(groups
     .map(([group, values]) => [String(group), sum(values)] as const).filter(([, total]) => total !== 0))
+
+  it('passes the staff column to a downstream comparison that also reads the staff row', async () => {
+    const cubes = cubesWith('equal', 'equal', 'one')
+    const key = cubes.get('Staff')!.joins!.Entries.on[0]
+    key.as = (person, employeeId) => {
+      expect(person.getSQLType()).toBe(employees.id.getSQLType())
+      expect(employeeId.getSQLType()).toBe(timeEntries.employeeId.getSQLType())
+      return and(eq(person, employeeId), eq(employees.active, true))!
+    }
+    const rows = await run(cubes, { dimensions: ['Departments.id', 'Entries.type'], measures: ['Staff.pay'] })
+    for (const type of new Set(entries.map(entry => entry.type))) {
+      const staff = new Set(entries.filter(entry => entry.type === type).map(entry => entry.person))
+      const expected = expectedTotals(ids.map(id => [id, people
+        .filter(person => person.department === id && person.active && staff.has(person.id))
+        .map(person => person.salary)]))
+      expect(totals(rows.filter(row => row['Entries.type'] === type), 'Departments.id', 'Staff.pay'), type).toEqual(expected)
+    }
+  })
+
+  it('exposes the multiplied cube, its key and the other measures in the physical plan', () => {
+    const plan = executor.buildLogicalPlan(cubesWith('equal', 'equal', 'many'), {
+      dimensions: ['Entries.type'], measures: ['Staff.pay', 'Entries.total']
+    }, testSecurityContexts.org1)
+    const { keysDeduplication } = builder.derivePhysicalPlanContext(plan)
+    expect(keysDeduplication?.multipliedCubeName).toBe('Staff')
+    expect(keysDeduplication?.primaryKeyDimensions).toEqual(['id'])
+    expect(keysDeduplication?.regularMeasures).toEqual(['Entries.total'])
+  })
 
   describe.each(['one', 'many'] as const)('declared on the %s side', declaredOn => {
     describe.each(Object.keys(staffLinks) as (keyof typeof staffLinks)[])('staff: %s', staffLink => {
@@ -165,13 +196,13 @@ describe('Totals over a join with its own comparison', () => {
           const expected = expectedTotals(ids.map(id => [id, hours(inDepartment(id))]))
           expect(Object.keys(expected).length).toBeGreaterThan(1)
 
-          // Measures of all three cubes are another defect when the joins are declared on the many side
-          const all = declaredOn === 'one' ? [['Departments.count', 'Staff.pay', 'Entries.total']] : []
-          for (const measures of [['Departments.count', 'Entries.total'], ...all]) {
+          for (const measures of [['Departments.count', 'Entries.total'], ['Departments.count', 'Staff.pay', 'Entries.total']]) {
             const rows = await run(linked, { dimensions: ['Departments.id'], measures })
             expect(totals(rows, 'Departments.id', 'Entries.total'), measures.join()).toEqual(expected)
             if (measures.includes('Staff.pay')) {
-              expect(totals(rows, 'Departments.id', 'Staff.pay')).toEqual(expectedTotals(ids.map(id => [id, inDepartment(id).map(person => person.salary)])))
+              // Starting at Entries reaches only staff with a matching entry.
+              const paid = (id: number) => inDepartment(id).filter(person => declaredOn === 'one' || hours([person]).length > 0)
+              expect(totals(rows, 'Departments.id', 'Staff.pay')).toEqual(expectedTotals(ids.map(id => [id, paid(id).map(person => person.salary)])))
             }
           }
         })
@@ -220,6 +251,19 @@ describe('Totals over a join with its own comparison', () => {
         },
         measures: {}
       }))
+    }
+
+    if (declaredOn === 'Staff') {
+      it('marks downstream keys that point to the membership table in the physical plan', () => {
+        const plan = executor.buildLogicalPlan(linkedCubes('Teams'), {
+          dimensions: ['Departments.id', 'Teams.id'], measures: ['Staff.pay']
+        }, testSecurityContexts.org1)
+        const physical = builder.derivePhysicalPlanContext(plan)
+        const staff = physical.preAggregationCTEs?.find(cte => cte.cube.name === 'Staff')
+        expect(staff?.downstreamJoinKeys?.find(link => link.targetCubeName === 'Teams')?.throughJunction).toBe(true)
+        type Junction = NonNullable<JoinCubePlanEntry['junctionTable']>
+        expectTypeOf<Omit<Junction, 'keys'>>().toMatchTypeOf<Junction>()
+      })
     }
 
     it.each(['Staff', 'Teams'] as const)('totals the staff of each team along memberships limited on the %s key', async limitedKey => {

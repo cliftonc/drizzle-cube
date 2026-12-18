@@ -7,8 +7,7 @@
  * instead of raw SQL templates. This enables proper .toSQL() support for dry-run.
  */
 
-import { sql, SQL, and, is } from 'drizzle-orm'
-import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
+import { sql, SQL, and } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
 import { parseIsoDuration } from '../../shared/iso-duration.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
@@ -46,6 +45,8 @@ interface JoinedCubeInfo {
   cube: Cube
   /** The join that links it to the step's cube or to a cube joined before it */
   joinDef: CubeJoin
+  /** The joined cube declares the relationship back to the preceding cube. */
+  reversed?: boolean
 }
 
 /**
@@ -409,10 +410,10 @@ export class FunnelQueryBuilder {
           const filterCube = cubes.get(filterCubeName)
           if (filterCube) {
             // Filters on two cubes can share the first joins of their paths
-            for (const { toCube, joinDef } of resolver.findPath(cube.name, filterCubeName) ?? []) {
+            for (const { toCube, joinDef, reversed } of resolver.findPath(cube.name, filterCubeName) ?? []) {
               const joinedCube = cubes.get(toCube)
               if (joinedCube && !joinedCubes.some(joined => joined.cube === joinedCube)) {
-                joinedCubes.push({ cube: joinedCube, joinDef })
+                joinedCubes.push({ cube: joinedCube, joinDef, reversed })
               }
             }
           }
@@ -481,14 +482,8 @@ export class FunnelQueryBuilder {
     cube: Cube,
     context: QueryContext
   ): SQL {
-    const time = resolveTimeDimensionExpr(config.timeDimension, cube, context, 'server.errors.funnel')
-    const member = typeof config.timeDimension === 'string'
-      ? config.timeDimension
-      : config.timeDimension.find(mapping => mapping.cube === cube.name)?.dimension
-    const declared = cube.dimensions[member?.split('.')[1] ?? '']?.sql
-    const column = typeof declared === 'function' ? declared(context) : declared
-    // The SQLite adapter does time arithmetic in seconds
-    return is(column, SQLiteTimestamp) && column.mode === 'timestamp_ms' ? sql`(${time} / 1000.0)` : time
+    return resolveTimeDimensionExpr(config.timeDimension, cube, context, 'server.errors.funnel',
+      time => this.databaseAdapter.normalizeFunnelTimestamp?.(time) ?? time)
   }
 
   /**
@@ -795,14 +790,16 @@ export class FunnelQueryBuilder {
     context: QueryContext
   ): any {
     let query = stepQuery
-    for (const { cube, joinDef } of step.joinedCubes) {
+    for (const { cube, joinDef, reversed } of step.joinedCubes) {
       const cubeBase = resolveCubeBase(cube, context)
       let joinCondition: SQL
       if (joinDef.relationship === 'belongsToMany' && joinDef.through) {
-        const [toJunction, toCube] = expandBelongsToManyJoin(joinDef).junctionJoins
+        const [source, target] = expandBelongsToManyJoin(joinDef).junctionJoins
+        // Join the junction to the cube already in scope, preserving each comparison's declared operands.
+        const junctionCondition = reversed ? target.condition : source.condition
         const junctionSecurity = joinDef.through.securitySql ? resolveJunctionSecurity(joinDef.through.securitySql, context) : []
-        query = query.leftJoin(joinRelation(toJunction.table), and(toJunction.condition, ...junctionSecurity.map(condition => conditionInJoin(condition, context))))
-        joinCondition = toCube.condition
+        query = query.leftJoin(joinRelation(joinDef.through.table), and(junctionCondition, ...junctionSecurity.map(condition => conditionInJoin(condition, context))))
+        joinCondition = reversed ? source.condition : target.condition
       } else {
         joinCondition = buildRegularJoinCondition(joinDef)
       }

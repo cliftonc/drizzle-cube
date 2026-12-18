@@ -103,6 +103,11 @@ describe('generateCacheKey', () => {
       { filters: [{ member: 'Sales.date', operator, values: ['2026-02-01', '2026-01-01'] }] }
     ]),
     [
+      'default window dates',
+      { timeDimensions: [{ dimension: 'Sales.created', granularity: 'day' }, { dimension: 'Sales.shipped', granularity: 'day' }] },
+      { timeDimensions: [{ dimension: 'Sales.shipped', granularity: 'day' }, { dimension: 'Sales.created', granularity: 'day' }] }
+    ],
+    [
       'comparison periods',
       { timeDimensions: [{ dimension: 'Sales.date', compareDateRange: ['this month', 'last month'] }] },
       { timeDimensions: [{ dimension: 'Sales.date', compareDateRange: ['last month', 'this month'] }] }
@@ -111,6 +116,13 @@ describe('generateCacheKey', () => {
   it.each(inBothOrders)('separates queries that differ in the order of their %s', (_name, first, second) => {
     const dimensions = ['Sales.id', 'Sales.region']
     expect(generateCacheKey({ dimensions, ...first }, { org: 1 })).not.toBe(generateCacheKey({ dimensions, ...second }, { org: 1 }))
+  })
+
+  it('keeps warnings for ignored segments with the request that named them', () => {
+    const key = (segments?: string[]) => generateCacheKey({ ...query, ...{ segments } }, { org: 1 })
+    expect(key()).toBe(key([]))
+    expect(key()).not.toBe(key(['Sales.active']))
+    expect(key(['Sales.active'])).not.toBe(key(['Sales.closed']))
   })
 
   it('separates grouped from ungrouped runs of the same query', () => {

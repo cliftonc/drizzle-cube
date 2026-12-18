@@ -81,6 +81,9 @@ export interface DatabaseAdapter {
   // Funnel Analysis Methods
   // ============================================
 
+  /** Convert a stored timestamp to the units used by this engine's funnel arithmetic. */
+  normalizeFunnelTimestamp?(time: AnyColumn | SQL): AnyColumn | SQL
+
   /**
    * Build SQL INTERVAL from ISO 8601 duration string
    * Used for time window constraints in funnel analysis

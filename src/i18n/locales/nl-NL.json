@@ -806,6 +806,7 @@
   "server.errors.calculatedMeasureValidation": "Berekend meting validatie mislukt voor cube '{cubeName}':\n{details}",
   "server.errors.queryValidationFailed": "Query validatie mislukt: {errors}",
   "server.errors.queryContainsMultipleModes": "Query bevat meerdere query modes: {modes}",
+  "server.planner.optionalAssignment": "Neem ook records zonder toewijzing op in het totaal",
   "server.errors.primaryCubeNotFound": "Primary cube '{cubeName}' niet gevonden",
   "server.errors.noJoinPath": "Geen join pad gevonden van '{fromCube}' naar '{toCube}'",
   "server.errors.cubeNotFoundForMeasure": "Cube '{cubeName}' niet gevonden voor meting '{measure}'",

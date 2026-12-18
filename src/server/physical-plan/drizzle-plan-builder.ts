@@ -84,7 +84,7 @@ export class DrizzlePlanBuilder {
         cteType: cte.cteType,
         cteReason: cte.cteReason
       })),
-      keysDeduplication: source.type === 'keysDeduplication',
+      keysDeduplication: this.resolveKeysDeduplicationMeta(source),
       existenceJoins: plan.existenceJoins,
       warnings: plan.warnings.length > 0 ? plan.warnings : undefined
     }
@@ -118,7 +118,7 @@ export class DrizzlePlanBuilder {
           joinCondition: expanded.junctionJoins[0].condition,
           securitySql: join.joinDef.through?.securitySql,
           sourceCubeName: join.junctionTable.sourceCubeName,
-          keys: join.joinDef.through!
+          keys: join.joinDef.through
         }
       }
     }
@@ -275,6 +275,23 @@ export class DrizzlePlanBuilder {
     throw new Error(
       'keysDeduplication requires at least one simpleSource child for SQL physical conversion'
     )
+  }
+
+  private resolveKeysDeduplicationMeta(source: LogicalNode): PhysicalQueryPlan['keysDeduplication'] {
+    if (source.type !== 'keysDeduplication') return undefined
+
+    let multipliedCubeName: string | undefined
+    const primaryKeyDimensions: string[] = []
+    for (const { alias } of source.joinOn) {
+      const [cube, dimension] = alias?.split('.') ?? []
+      if (!cube || !dimension) continue
+      if (multipliedCubeName && multipliedCubeName !== cube) return undefined
+      multipliedCubeName = cube
+      primaryKeyDimensions.push(dimension)
+    }
+    return multipliedCubeName
+      ? { multipliedCubeName, primaryKeyDimensions, regularMeasures: source.regularMeasures }
+      : undefined
   }
 
   /**

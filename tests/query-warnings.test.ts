@@ -14,6 +14,8 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { aliasedTable, eq } from 'drizzle-orm'
+import { getCubeTools } from '../src/adapters/mcp-tools'
+import { SemanticLayerCompiler } from '../src/server/compiler'
 import { defineCube } from '../src/server/cube-utils'
 import type { Cube, QueryContext, BaseQueryDefinition, QueryWarning, SemanticQuery } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
@@ -248,7 +250,11 @@ describe('CUBE_WITHOUT_PRIMARY_KEY warning', () => {
       const staff: Cube = defineCube('Staff', {
         sql: (ctx: QueryContext): BaseQueryDefinition => ({ from: employees, where: eq(employees.organisationId, ctx.securityContext.organisationId as number) }),
         joins: { Units: { targetCube: () => units, relationship: 'belongsTo', sqlJoinType: 'left', on: [{ source: employees.departmentId, target: departments.id }] } },
-        dimensions: { id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true }, active: { name: 'active', type: 'boolean', sql: employees.active } },
+        dimensions: {
+          id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true },
+          active: { name: 'active', type: 'boolean', sql: employees.active },
+          createdAt: { name: 'createdAt', type: 'time', sql: employees.createdAt }
+        },
         measures: { count: { name: 'count', type: 'count', sql: employees.id } }
       })
       const query: SemanticQuery = { measures: ['Staff.count', 'Units.budget'], dimensions: ['Staff.active'] }
@@ -278,8 +284,30 @@ describe('CUBE_WITHOUT_PRIMARY_KEY warning', () => {
       const manyStaff: Cube = { ...units, joins: { Staff: { targetCube: () => staff, relationship: 'hasMany', on: [{ source: departments.id, target: employees.departmentId }] } } }
       const { warnings } = await new QueryExecutor(dbExecutor)
         .execute(new Map([['Units', manyStaff], ['Staff', { ...staff, joins: {} }]]), { measures: ['Units.budget'], dimensions: ['Staff.active'] }, testSecurityContexts.org1)
-      if (base === 'table') expect(warnings).toBeUndefined()
-      else expect(warnings).toMatchObject([{ code: 'CUBE_WITHOUT_PRIMARY_KEY', severity: 'warning', cubes: ['Units'] }])
+      if (base === 'table') {
+        expect(warnings).toBeUndefined()
+      } else {
+        expect(warnings).toMatchObject([{ code: 'CUBE_WITHOUT_PRIMARY_KEY', severity: 'warning', cubes: ['Units'] }])
+
+        // Both MCP tools should report the ignored segment and the repeated units once across both periods.
+        const semanticLayer = new SemanticLayerCompiler({ databaseExecutor: dbExecutor })
+        semanticLayer.registerCube(manyStaff)
+        semanticLayer.registerCube({ ...staff, joins: {} })
+        const tools = getCubeTools({ semanticLayer, getSecurityContext: () => testSecurityContexts.org1 })
+        for (const name of ['load', 'chart']) {
+          const response = await tools.handle(name, { query: {
+            measures: ['Units.budget'], dimensions: ['Staff.active'], segments: ['Staff.active'],
+            timeDimensions: [{
+              dimension: 'Staff.createdAt', granularity: 'day',
+              compareDateRange: [['2024-03-01', '2024-03-07'], ['2024-02-01', '2024-02-07']]
+            }]
+          } })
+          expect(response.isError, response.content[0].text).toBe(false)
+          const result = JSON.parse(response.content[0].text)
+          expect(result.annotation.periods.ranges).toHaveLength(2)
+          expect(result.warnings).toEqual([expect.objectContaining({ code: 'UNSUPPORTED_SEGMENTS' }), warnings?.[0]])
+        }
+      }
     } finally {
       close()
     }

@@ -1,5 +1,5 @@
 import type { Cube, Filter, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
-import { groupKeys, measuresInFilters, neededTotals, selectMergedTotals } from './merged-totals.js'
+import { groupKeys, measuresInFilters, neededTotals, selectMergedTotals, totalsNames } from './merged-totals.js'
 import { getCubesFromPlan, type PhysicalBuildDependencies } from './shared.js'
 
 /**
@@ -59,7 +59,9 @@ export function buildMultiFactMergeQuery(
   const factOf = (group: typeof multiFact.groups[number]) => new Set(group.measures.map(member => member.split('.')[0]))
   const facts = new Set(multiFact.groups.flatMap(group => [...factOf(group)]))
 
+  const reserve = totalsNames(multiFact.groups.map(group => group.queryPlan), cubes, context)
   const groups = multiFact.groups.map(group => {
+    const alias = reserve(group.alias)
     const fact = factOf(group)
     const totals = needed.filter(member => fact.has(member.split('.')[0]))
     const groupQuery = {
@@ -81,15 +83,15 @@ export function buildMultiFactMergeQuery(
       }))
     }
     return {
-      alias: group.alias,
+      alias,
       onlyFilters: !neededTotals({ measures: query.measures }, cubes).some(member => fact.has(member.split('.')[0])),
       totals: new Map(totals.map(member => [member, member])),
-      cte: context.db.$with(group.alias).as(buildGroup(groupPlan, groupQuery, context))
+      cte: context.db.$with(alias).as(buildGroup(groupPlan, groupQuery, context))
     }
   })
 
   return selectMergedTotals(
-    { ctes: groups.map(group => group.cte), groups, keyColumns, zeroSums: true },
+    { ctes: groups.map(group => group.cte), groups, keyColumns, reserve, zeroSums: true },
     multiFact.groups[0].queryPlan, query, context, deps, cubes
   )
 }

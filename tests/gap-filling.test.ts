@@ -284,6 +284,19 @@ describe('Gap Filling', () => {
       expect(revenues).not.toContain(0)
     })
 
+    it('keeps both endpoints when filling many sparse groups would exceed the row limit', () => {
+      const start = '2025-01-01T00:00:00.000Z'
+      const end = '2026-01-01T00:00:00.000Z'
+      const data = Array.from({ length: 12 }, (_, region) => [start, end].map(date => ({
+        'Sales.region': region, 'Sales.date': date, 'Sales.revenue': 7
+      }))).flat()
+      const result = fillTimeSeriesGaps(data, {
+        timeDimensionKey: 'Sales.date', granularity: 'hour', dateRange: [new Date(start), new Date(end)],
+        fillValue: 0, measures: ['Sales.revenue'], dimensions: ['Sales.region']
+      })
+      expect(result).toBe(data)
+    })
+
     it('should return data unmodified (not truncate) when the range exceeds the bucket cap', () => {
       // 30 days at minute granularity = 43,200 buckets, well over the 10,000 cap.
       // Real rows spread across the whole range must all survive.
@@ -477,6 +490,35 @@ describe('Gap Filling', () => {
         ['in a group', [{ and: [between(1, 3), between(2, 5)] }]]
       ])('fills only the days that every range allows, %s', (_name, filters) => {
         expect(filledDays([2], filters)).toEqual([2, 3])
+      })
+
+      it.each([
+        { end: '2024-01-03', hours: 48 },
+        { end: '2024-01-03T00:00:00Z', hours: 25 },
+        { end: '2024-01-03T12:30:00Z', hours: 37 }
+      ])('preserves the observed hours through $end in either filter order', ({ end, hours }) => {
+        // Reconstruct a known series from sparse observations at midnight, noon and 23:00 on Jan 3.
+        const observations = new Map([[24, 100], [36, 200], [47, 300]])
+        const expected = Array.from({ length: hours }, (_, hour) => ({
+          'Sales.date': new Date(Date.UTC(2024, 0, 2, hour)).toISOString(),
+          'Sales.revenue': observations.get(hour) ?? 0
+        }))
+        const data = expected.filter(row => row['Sales.revenue'] > 0).map(row => ({ ...row }))
+        const time = { dimension: 'Sales.date', granularity: 'hour' }
+        const range = ['2024-01-02', end]
+        const condition = { member: 'Sales.date', operator: 'inDateRange' }
+        for (const [wide, narrow] of [
+          [between(1, 5), { ...condition, values: range }],
+          // Include all of Jan 3 before intersecting its date-only bound with a timestamp.
+          [between(1, 3), { ...condition, dateRange: range }]
+        ]) {
+          for (const filters of [[wide, narrow], [narrow, wide]]) {
+            expect(applyGapFilling(data, { timeDimensions: [time], filters }, ['Sales.revenue'], fillAll))
+              .toEqual(expected)
+          }
+        }
+        expect(applyGapFilling(data, { timeDimensions: [{ ...time, dateRange: range }] }, ['Sales.revenue'], fillAll))
+          .toEqual(expected)
       })
 
       it('keeps the records of every range in an "or"', () => {

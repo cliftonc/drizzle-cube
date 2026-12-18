@@ -26,6 +26,7 @@ import {
 import { t } from '../../i18n/runtime.js'
 import { compareJoinKey, relationName, resolveCubeBase, resolveJunctionSecurity } from '../cube-utils.js'
 import type { BaseQueryDefinition, Cube, JoinCubePlanEntry, PhysicalQueryPlan, QueryContext } from '../types/index.js'
+import { sqliteKeyCanMatchSeveralRows } from '../logical-plan/sqlite-join-keys.js'
 import { hasRowPreservingJoin } from './processors/shared.js'
 
 type JunctionTable = NonNullable<JoinCubePlanEntry['junctionTable']>
@@ -94,7 +95,8 @@ export class JoinedTables {
     const planned = joinCube.junctionTable!
     const link = this.parts(junction.joinCondition)
     const targetLink = this.parts(joinCube.joinCondition)
-    const rule = this.parts(...(junction.securitySql ? resolveJunctionSecurity(junction.securitySql, this.context) : []))
+    const conditions = junction.securitySql ? resolveJunctionSecurity(junction.securitySql, this.context) : []
+    const rule = this.parts(...conditions)
     const present = presence(junction.joinType ?? 'left')
     const preserveUnmatched = Boolean(junction.preserveUnmatched)
     const uses = this.junctions.filter(other => other.table === table)
@@ -104,7 +106,7 @@ export class JoinedTables {
     const takenOwn = this.ownJoins.find(other => other.table === table)
     const taken = takenCube ?? takenOwn
     const hasUnaliasedJunction = uses.some(other => other.alias === table)
-    const canShareTaken = !preserveUnmatched || (takenCube ? takenCube.rule === rule : rule === '')
+    const canShareTaken = !preserveUnmatched || (takenCube ? takenCube.rule === rule : conditions.length === 0)
     const sharesTaken = !same && !hasUnaliasedJunction && canShareTaken && Boolean(takenCube || takenOwn?.link === link)
     const isFree = !hasUnaliasedJunction && (sharesTaken || this.cubesOn(table).length === 0)
     const alias = same?.alias ?? (isFree ? table : `__${table}_${uses.length + 1}`)
@@ -123,7 +125,7 @@ export class JoinedTables {
       }
       const filtered = takenCube
         ? (hasRowPreservingJoin(this.plan) || preserveUnmatched) && takenCube.rule === rule
-        : rule === ''
+        : conditions.length === 0
       const where = present && !taken!.present ? this.presentCondition(junction.joinCondition) : undefined
       return { joinCube, junction, sharedRow: this.share(joinCube.cube, taken!.cube, table, { filtered, where }) }
     }
@@ -138,6 +140,7 @@ export class JoinedTables {
     const onAlias = (condition: SQL) => this.onAlias(condition, table, alias, joinCube.cube.name)
     // Only the junction's side of a key moves: the cubes can be on the same table
     const named = (column: AnyColumn) => aliasedTableColumn(column, alias)
+    if (!planned.keys) throw new Error(t('server.errors.join.junctionUsedTwice', { cubeName: joinCube.cube.name, table }))
     const { sourceKey, targetKey } = planned.keys
     const fromSource = junction.joinCondition === planned.joinCondition
       ? and(...sourceKey.map(key => compareJoinKey(key.as, key.source, named(key.target))))!
@@ -295,7 +298,9 @@ export class JoinedTables {
   private parts(...conditions: Array<SQL | undefined>): string {
     const parts = conditions.flatMap(condition => condition ? conjuncts(condition) : []).map(part => {
       const sides = comparedColumns(part)
-      return sides ? sides.map(side => this.render(sql`${side}`)).sort().join('=') : this.render(part)
+      // SQLite uses the left column's collation. Swapping text columns can change which rows pass.
+      if (!sides || sqliteKeyCanMatchSeveralRows(sides[0], sides[1], true)) return this.render(part)
+      return sides.map(side => this.render(sql`${side}`)).sort().join('=')
     })
     return JSON.stringify([...new Set(parts)].sort())
   }

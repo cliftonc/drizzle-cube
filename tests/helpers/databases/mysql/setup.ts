@@ -62,6 +62,7 @@ export async function setupMySQLTestData(db: ReturnType<typeof drizzle>) {
   // Clear existing data to ensure clean test state
   // MySQL requires different order due to foreign key constraints
   await db.delete(productivity)
+  await db.delete(timeEntries)
   await db.delete(sales)
   await db.delete(inventory)
   await db.delete(employeeTeams)

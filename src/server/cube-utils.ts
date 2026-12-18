@@ -332,21 +332,14 @@ export function hasOwnComparison(keys: Array<{ as?: CubeJoin['on'][number]['as']
 
 /**
  * Build the Drizzle join condition for a regular (belongsTo/hasOne/hasMany)
- * join from its symbolic CubeJoin definition. Columns are isolated to prevent
- * Drizzle's mutable queryChunks from corrupting reused expressions. The
- * condition is symmetric, so it is correct for reversed joins as-is.
- *
- * This is the materialization counterpart used by DrizzlePlanBuilder; it
- * mirrors JoinPathResolver.buildJoinCondition(joinDef, null, null).
+ * join from its symbolic CubeJoin definition. A custom comparison needs the
+ * declared columns, including their methods. Isolate its resulting SQL to
+ * protect reused expressions from Drizzle's mutable queryChunks.
  */
 export function buildRegularJoinCondition(joinDef: CubeJoin): SQL {
-  const conditions: SQL[] = []
-  for (const joinOn of joinDef.on) {
-    const sourceCol = isolateSqlExpression(joinOn.source)
-    const targetCol = isolateSqlExpression(joinOn.target)
-    conditions.push(compareJoinKey(joinOn.as, sourceCol, targetCol))
-  }
-  return and(...conditions)!
+  return and(...joinDef.on.map(({ as, source, target }) =>
+    isolateSqlExpression(compareJoinKey(as, source, target))
+  ))!
 }
 
 /**

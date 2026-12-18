@@ -87,10 +87,12 @@ function buildWindow(
   const order = config.orderBy?.length
     ? config.orderBy.map(({ field, direction }) => ({ name: windowOrderMember(field, measure, cube), direction }))
     : firstTime && [{ name: firstTime.dimension, direction: 'asc' as const }]
-  if (!order && !oneRow && measure.type !== 'movingSum' && measure.type !== 'movingAvg') {
+  const { offset, defaultValue, nTile, frame } = config
+  const wholePartition = !frame || (frame.start === 'unbounded' && frame.end === 'unbounded')
+  const unorderedAggregate = (measure.type === 'movingSum' || measure.type === 'movingAvg') && wholePartition
+  if (!order && !oneRow && !unorderedAggregate) {
     throw refusal({ key: 'server.validation.query.windowOrderMissing', params: { measure: measureName }, members: [measureName] })
   }
-  const { offset, defaultValue, nTile, frame } = config
   const window = deps.databaseAdapter.buildWindowFunction(
     measure.type as Parameters<typeof deps.databaseAdapter.buildWindowFunction>[0],
     base,

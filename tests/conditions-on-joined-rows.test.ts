@@ -128,7 +128,7 @@ describe('Conditions on the rows that a cube joins', () => {
   })
 
   it('adds up only the rows that the cube\'s filter on the link keeps', async () => {
-    const lead = rows.find(row => row.role)!.role!
+    const lead = rows.flatMap(row => row.role ? [row.role] : []).sort()[0]
     const data = await run(cubesWith({ where: eq(employeeTeams.role, lead) }), { measures, dimensions: ['Crews.id'], filters: [linkedOnly] })
     const kept = rows.filter(row => row.role === lead)
     expect(Object.fromEntries(data.map(row => [row['Crews.id'], numbers(row, measures)])))

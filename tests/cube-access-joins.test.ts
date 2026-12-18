@@ -19,7 +19,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { aliasedTable, and, eq, inArray, lte, sql, type SQL } from 'drizzle-orm'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
-import type { BaseQueryDefinition, Cube, Filter, FilterCondition, QueryContext, SemanticQuery } from '../src/server/types'
+import type { BaseQueryDefinition, Cube, CubeJoin, Filter, FilterCondition, QueryContext, SemanticQuery } from '../src/server/types'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
 import { enhancedEmployeeTeams, enhancedTeams, testSecurityContexts } from './helpers/enhanced-test-data'
 
@@ -381,6 +381,45 @@ describe('A cube that limits its rows in its own sql', () => {
     expect(leadingMembers.length).toBeGreaterThan(0)
     expect(leadingMembers.length).toBeLessThan(members.length)
     expect(Number(data[0].count)).toBe(leadingMembers.length)
+  })
+
+  it('keeps funnel counts and tenant filters when the membership join is declared in reverse', async () => {
+    const cubes = await createCubes('none', {})
+    const employees = cubes.get('Employees')
+    const teams = cubes.get('Teams')
+    if (!employees?.joins?.Teams?.through || !teams) throw new Error('Missing membership fixture')
+    const { Teams: membership, ...otherJoins } = employees.joins
+    const through = employees.joins.Teams.through
+    const { employeeTeams, employees: people, teams: groups } = await getTestSchema()
+    const forward: CubeJoin = { ...membership, sqlJoinType: 'inner', preferredFor: ['Teams'] }
+    const reverse: CubeJoin = {
+      ...forward, targetCube: 'Employees', preferredFor: ['Employees'],
+      through: {
+        ...through,
+        sourceKey: [{ source: groups.id, target: employeeTeams.teamId }],
+        targetKey: [{ source: employeeTeams.employeeId, target: people.id }]
+      }
+    }
+    // Keep the outer joins even when the optimizer can otherwise turn them into inner joins.
+    const filter: Filter = {
+      or: [{ member: 'Teams.name', operator: 'equals', values: ['Frontend Team'] }, { member: 'Events.linesOfCode', operator: 'lt', values: [0] }]
+    }
+    for (const reversed of [false, true]) {
+      cubes.set('Employees', { ...employees, joins: reversed ? otherJoins : { ...otherJoins, Teams: forward } })
+      cubes.set('Teams', { ...teams, joins: reversed ? { Employees: reverse } : {} })
+      const counts = async (organisationId: number) => {
+        const { data } = await executor.execute(cubes, {
+          funnel: {
+            bindingKey: 'Events.userId', timeDimension: 'Events.at',
+            steps: [{ name: 'First', filter }, { name: 'Next', filter }]
+          }
+        }, { organisationId })
+        return data.map(row => Number(row.count))
+      }
+      // Only one of the three Frontend members leads a team. All three belong to org 1.
+      expect(await counts(1)).toEqual([1, 1])
+      expect(await counts(2)).toEqual([0, 0])
+    }
   })
 })
 

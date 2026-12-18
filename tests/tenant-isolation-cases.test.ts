@@ -309,14 +309,24 @@ const activeGrant = (from: AssignmentSource, type: JoinType) => (organisationId:
 })
 
 const PROJECT_HOURS: SemanticQuery = { measures: ['Departments.count', 'Projects.hours'], dimensions: ['Departments.id'] }
-const SEVENTY_HOURS = [JSON.stringify([['Departments.count', 1], ['Departments.id', 1], ['Projects.hours', 70]])]
-/** Person 1 also has an assignment without a grant, and one in organisation 2. */
+const departmentHours = (id: number, hours: number) =>
+  JSON.stringify([['Departments.count', 1], ['Departments.id', id], ['Projects.hours', hours]])
+const SEVENTY_HOURS = [departmentHours(1, 70)]
 /** Hides the assignments after the third. Nothing that the Drizzle table declares tells them apart. */
 const firstThree = (organisationId: number) => ({
   joins: [{ table: grants, type: 'inner' as const, on: and(eq(grants.personId, assignments.personId), eq(grants.organisationId, organisationId), eq(grants.active, 1))! }],
   where: sql`assignments.rowid <= 3`
 })
+/** Person 1 also has an assignment without a grant, and one in organisation 2. */
 const HIDDEN_ASSIGNMENT = [`INSERT INTO assignments VALUES (1, NULL, 1, 1, 30), (1, NULL, 2, 1, 30);`, `INSERT INTO grants VALUES (1, 30, 2, 1);`]
+// Person 2 has project 20 in department 1 via task 7. Only task 9 would add it to department 2.
+const SECOND_DEPARTMENT = [
+  `INSERT INTO departments VALUES (2, 1, 'org1: D2');`,
+  `INSERT INTO assignments VALUES (4, NULL, 1, 2, 10);`,
+  `INSERT INTO grants VALUES (4, 10, 1, 1);`
+]
+const WITH_TASK_9 = [...HIDDEN_ASSIGNMENT, `INSERT INTO assignments VALUES (2, 9, 1, 2, 20);`]
+const HOURS_WITHOUT_TASK_9 = [departmentHours(1, 70), departmentHours(2, 30)]
 const keyedAssignments = sqliteTable('assignments', {
   personId: integer('person_id').notNull(),
   taskId: integer('task_id'),
@@ -408,10 +418,10 @@ const viewedOr = (other: FilterCondition): SemanticQuery => ({
   }
 })
 
-async function run(cubes: Cube[], query: SemanticQuery, hidden: string[]): Promise<string[]> {
+async function run(cubes: Cube[], query: SemanticQuery, extraRows: string[]): Promise<string[]> {
   const client = new Database(':memory:')
   try {
-    client.exec(VISIBLE + hidden.join('\n'))
+    client.exec(VISIBLE + extraRows.join('\n'))
     const executor = new QueryExecutor(createSQLiteExecutor(drizzle(client, { casing: 'snake_case' })))
     const result = await executor.execute(new Map(cubes.map(cube => [cube.name, cube])), query, ORG1)
     return result.data
@@ -426,6 +436,8 @@ interface Case {
   name: string
   cubes: () => Cube[]
   query: SemanticQuery
+  /** Extra visible rows included in both runs. */
+  visible?: string[]
   /** Organisation 2's rows, or rows a cube's own rule hides; organisation 1's result must not change when they are added. */
   hidden?: string[]
   /** Organisation 1's result. */
@@ -546,8 +558,9 @@ const cases: Case[] = [
       where: sql`coalesce(assignments.organisation_id, 0) = ${organisationId} and coalesce(task_id, 0) <> 9`
     }), [assignments.personId]),
     query: PROJECT_HOURS,
-    expected: SEVENTY_HOURS,
-    hidden: [...HIDDEN_ASSIGNMENT, `INSERT INTO assignments VALUES (2, 9, 1, 1, 20);`]
+    visible: SECOND_DEPARTMENT,
+    expected: HOURS_WITHOUT_TASK_9,
+    hidden: WITH_TASK_9
   },
   ...[
     { name: 'text that looks like a table name before a column', from: assignments, hidesTask9: sql`('task.' || task_id) is not 'task.9'` },
@@ -562,8 +575,9 @@ const cases: Case[] = [
       return { joins, where: and(where, hidesTask9) }
     }, [from.personId]),
     query: PROJECT_HOURS,
-    expected: SEVENTY_HOURS,
-    hidden: [...HIDDEN_ASSIGNMENT, `INSERT INTO assignments VALUES (2, 9, 1, 1, 20);`]
+    visible: SECOND_DEPARTMENT,
+    expected: HOURS_WITHOUT_TASK_9,
+    hidden: WITH_TASK_9
   })),
   {
     name: 'a total through a cube whose table declares a composite primary key',
@@ -652,7 +666,8 @@ const cases: Case[] = [
 describe.skipIf(getTestDatabaseType() !== 'sqlite')('Tenant isolation cases', () => {
   for (const c of cases) {
     it(c.name, async () => {
-      const visibleOnly = await run(c.cubes(), c.query, [])
+      const visible = c.visible ?? []
+      const visibleOnly = await run(c.cubes(), c.query, visible)
       if (c.expected) {
         expect(visibleOnly).toEqual(c.expected)
       } else {
@@ -662,10 +677,15 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('Tenant isolation cases', ()
         expect(visibleOnly.map(row => Number(/"count",(\d+)/.exec(row)?.[1]))).toEqual(c.expectedCounts)
       }
       if (c.hidden) {
-        expect(await run(c.cubes(), c.query, c.hidden)).toEqual(visibleOnly)
+        expect(await run(c.cubes(), c.query, [...visible, ...c.hidden])).toEqual(visibleOnly)
       }
     })
   }
+  it('includes project 20 in both departments when task 9 is allowed', async () => {
+    const cubes = departmentProjects(assignments, activeGrant(assignments, 'inner'), [assignments.personId])
+    expect(await run(cubes, PROJECT_HOURS, [...SECOND_DEPARTMENT, ...WITH_TASK_9]))
+      .toEqual([departmentHours(1, 70), departmentHours(2, 70)])
+  })
   it('a total through a cube limited by its own join is refused when no key tells hidden rows apart', async () => {
     await expect(run(departmentProjects(assignments, firstThree, []), PROJECT_HOURS, [])).rejects.toThrow(/'Assignments' has its own joins and no primary key/)
   })

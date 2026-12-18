@@ -1,8 +1,7 @@
 import { and, type AnyColumn, Column, eq, exists, getTableColumns, getTableName, is, isNull, max, min, Name, or, sql, SQL, StringChunk, sum, Table } from 'drizzle-orm'
 
 import type { TimeJoin } from '../../builders/cte-builder.js'
-import { getCountColumn } from '../../count-measure.js'
-import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, relationName, resolveCubeBase } from '../../cube-utils.js'
+import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, resolveCubeBase } from '../../cube-utils.js'
 import { isPostAggregationWindow, isWindowFunction, totalsOfOtherCubes } from '../../measure-classification.js'
 import { getMemberReferences } from '../../template-substitution.js'
 import { flattenFilters, getFilterKey } from '../../filter-cache.js'
@@ -10,10 +9,10 @@ import type { BaseQueryDefinition, Cube, Filter, FilterCondition, Measure, Physi
 import { canPassWithoutRecord, MISSING_ROW_OPERATORS, resultWithoutRecord } from '../../logical-plan/existence-joins.js'
 import { sqliteKeyCanMatchSeveralRows } from '../../logical-plan/sqlite-join-keys.js'
 import { refusal } from '../../validation-diagnostic.js'
-import { aliasedRelationNames, missingRow } from '../join-relation.js'
+import { missingRow } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
 import { filterReadsOnly } from './joins-processor.js'
-import { groupKeys, measureOf, measuresInFilters, neededTotals, selectMergedTotals, type TotalsGroup } from './merged-totals.js'
+import { groupKeys, measureOf, measuresInFilters, neededTotals, selectMergedTotals, totalsNames, type TotalsGroup } from './merged-totals.js'
 import { queryGroupsByColumn, shouldUseMaxForHasManyAtJoinKeyGrain } from './selection-processor.js'
 import { getCubesFromPlan, hasRowPreservingJoin, type PhysicalBuildDependencies, type PreparedRows, type SelectionMap } from './shared.js'
 
@@ -44,7 +43,7 @@ export function buildRegroupedTotalsQuery(
   prepareRows: (plan: PhysicalQueryPlan) => PreparedRows
 ): any | null {
   const cubes = getCubesFromPlan(queryPlan)
-  const measured = measuresToRegroup(queryPlan, query, cubes, deps.cteBuilder)
+  const measured = measuresToRegroup(queryPlan, query, cubes, context, deps.cteBuilder)
   if (!measured || queryPlan.preAggregationCTEs?.some(cte => !cte.directLink)) return null
 
   const keyColumns = new Map(groupKeys(query).map((key, i) => [key, `key_${i + 1}`]))
@@ -84,11 +83,12 @@ export function buildRegroupedTotalsQuery(
       : cte)
   }
   const readOnce = findCubeReadOnce(narrowedPlan, measured, cubes, query, context, deps.cteBuilder)
-  const added = buildAddedTotals(measured, cubes, readOnce, keyColumns, narrowedPlan, query, context, deps, prepareRows)
+  const reserve = totalsNames([narrowedPlan], cubes, context)
+  const added = buildAddedTotals(reserve, measured, cubes, readOnce, keyColumns, narrowedPlan, query, context, deps, prepareRows)
   const groups: BuiltTotals[] = [...added]
   for (const [cubeName, measures] of measured) {
     if (added.some(({ totals }) => totals.has(measures[0]))) continue
-    const cubeGroups = buildCubeTotals(cubes.get(cubeName)!, measures, cubeName === readOnce?.name, keyColumns, narrowedPlan, query, context, deps, prepareRows)
+    const cubeGroups = buildCubeTotals(reserve, cubes.get(cubeName)!, measures, cubeName === readOnce?.name, keyColumns, narrowedPlan, query, context, deps, prepareRows)
     if (!cubeGroups) {
       const split = deps.cteBuilder.findTimeJoins(queryPlan).find(join => join.canSplit && !groupsByTimeOrKey(join, query))
       if (!split) return null
@@ -104,7 +104,8 @@ export function buildRegroupedTotalsQuery(
     const groupCTEs = narrowedPlan.preAggregationCTEs?.map(cte => forOptionalGroups(cte, query, context, deps))
     if (narrowed.size !== outside.size || groupCTEs?.some(cte => cte.groupFilter)) {
       const rows = prepareRows({ ...linkedPlan, preAggregationCTEs: groupCTEs })
-      allGroups = { ...groups[0], keysAlias: 'all_groups', ctes: selectGroups('all_groups', rows, keyColumns, {}, context) }
+      const keysAlias = reserve('all_groups')
+      allGroups = { ...groups[0], keysAlias, ctes: selectGroups(keysAlias, rows, keyColumns, {}, context) }
     }
   }
   // Each cube's keys read the other cubes' pre-aggregations, which are the same for all
@@ -112,7 +113,7 @@ export function buildRegroupedTotalsQuery(
   // Regrouping must preserve SUM over missing or all-null values. Turning
   // it into zero here would also change which groups pass a measure filter.
   return selectMergedTotals(
-    { ctes, groups, keyColumns, keysAlias: allGroups.keysAlias, zeroSums: false },
+    { ctes, groups, keyColumns, reserve, keysAlias: allGroups.keysAlias, zeroSums: false },
     queryPlan, query, context, deps, cubes
   )
 }
@@ -154,7 +155,7 @@ export function findCubesWithoutRecordKey(
   cteBuilder: PhysicalBuildDependencies['cteBuilder']
 ): Cube[] {
   const cubes = getCubesFromPlan(queryPlan)
-  const measured = measuresToRegroup(queryPlan, query, cubes, cteBuilder)
+  const measured = measuresToRegroup(queryPlan, query, cubes, context, cteBuilder)
   if (!measured) return []
   const preAggregated = new Set(queryPlan.preAggregationCTEs?.filter(({ directLink }) => !directLink?.intermediateJoins?.length).map(({ cube }) => cube.name))
   const readOnce = filtersAcrossCubes(query).length === 0 && cubesFilteredApart(queryPlan, query).size === 0
@@ -180,13 +181,15 @@ function measuresToRegroup(
   queryPlan: PhysicalQueryPlan,
   query: SemanticQuery,
   cubes: Map<string, Cube>,
+  context: QueryContext,
   cteBuilder: PhysicalBuildDependencies['cteBuilder']
 ): Map<string, string[]> | undefined {
+  if (query.ungrouped) return undefined
   const totalled = neededTotals(query, cubes)
   if (totalled.length === 0 || totalled.some(member => !measureOf(member, cubes) || isWindowFunction(measureOf(member, cubes)!.type)) ||
       measuresInFilters(query.filters, cubes).some(member => isPostAggregationWindow(measureOf(member, cubes)))) return undefined
   // A pre-aggregation that another one joins on a time has a row for every time
-  if (cteBuilder.findTimeJoins(queryPlan).length === 0 && !needsRegrouping(queryPlan, query, cubes, totalled)) return undefined
+  if (cteBuilder.findTimeJoins(queryPlan).length === 0 && !needsRegrouping(queryPlan, query, cubes, totalled, context)) return undefined
 
   const measured = new Map<string, string[]>()
   for (const member of totalled) {
@@ -205,7 +208,8 @@ function needsRegrouping(
   queryPlan: PhysicalQueryPlan,
   query: SemanticQuery,
   cubes: Map<string, Cube>,
-  totalled: string[]
+  totalled: string[],
+  context: QueryContext
 ): boolean {
   const narrowed = [...cubesFilteredApart(queryPlan, query)]
   if (narrowed.some(cubeName => totalled.some(member => member.split('.')[0] !== cubeName))) return true
@@ -235,7 +239,8 @@ function needsRegrouping(
     cte.joinKeys.every(key => !key.compare && [key.sourceColumnObj, key.targetColumnObj].some(column => column && queryGroupsByColumn(column, query, cubes)))
   // A pre-aggregation's row can meet several of the first cube's records in a group. The plan then
   // reads it once, which is right only when the group has no other row of it.
-  const meetsSeveral = (cte: PreAggregationCTEInfo) => cte.cteReason === 'fanOutPrevention' || cte.directLink?.shared || cte.joinKeys.some(key => key.compare)
+  const repeatedParent = ctes.length > 0 && Boolean(resolveCubeBase(queryPlan.primaryCube, context).joins?.length)
+  const meetsSeveral = (cte: PreAggregationCTEInfo) => repeatedParent || cte.cteReason === 'fanOutPrevention' || cte.directLink?.shared || cte.joinKeys.some(key => key.compare)
   // It can also meet several records of a cube that the pre-aggregation joins inside
   const repeatsInside = (cte: PreAggregationCTEInfo) => Boolean(cte.directLink?.shared) && (cte.intermediateJoins ?? []).some(({ joinedOutside }) => !joinedOutside)
   // Formulas and filters on totals add up the rows even then
@@ -260,9 +265,7 @@ function addsUp(member: string, cubes: Map<string, Cube>): boolean {
   const measure = cube?.measures?.[member.split('.')[1]]
   if (!cube || !measure) return false
   if (['count', 'sum', 'min', 'max'].includes(measure.type)) return true
-  const key = getPrimaryKeyDimensions(cube)
-  const counted = getCountColumn(measure)
-  if (counted && key.length === 1 && cube.dimensions[key[0]].sql === counted) return true
+  // Even a primary key can occur in two subtotals when a filter splits its detail rows.
   // A formula is worked out again from its parts, but a formula inside it is not.
   return measure.type === 'calculated' && getMemberReferences(measure.calculatedSql ?? '', cube.name)
     .every(part => cubes.get(part.split('.')[0])?.measures?.[part.split('.')[1]]?.type !== 'calculated' && addsUp(part, cubes))
@@ -282,6 +285,7 @@ function groupsByTimeOrKey({ source, timeColumn, key }: TimeJoin, query: Semanti
  * Grouped by the pre-aggregations' rows as well, those rows give each total once for every group.
  */
 function buildAddedTotals(
+  reserve: ReturnType<typeof totalsNames>,
   measured: Map<string, string[]>,
   cubes: Map<string, Cube>,
   readOnce: Cube | undefined,
@@ -294,7 +298,7 @@ function buildAddedTotals(
 ): BuiltTotals[] {
   const added = queryPlan.preAggregationCTEs?.filter(cte => cte.totals) ?? []
   if (added.length === 0) return []
-  const alias = 'linked_rows'
+  const alias = reserve('linked_rows')
   const keys = [...keyColumns.values()]
   const rows = prepareRows(queryPlan)
   const links: Record<string, SQL> = {}
@@ -331,18 +335,21 @@ function buildAddedTotals(
   // With one pre-aggregated cube, every row has its own links
   if (added.length === 1) {
     const totals = new Map(parts.flatMap(part => [...part.totals]))
-    return [{ alias: 'added_up', totals, keysAlias: 'added_up', ctes: [...ctes, totalsFrom('added_up', alias, totals)] }]
+    const name = reserve('added_up')
+    return [{ alias: name, totals, keysAlias: name, ctes: [...ctes, totalsFrom(name, alias, totals)] }]
   }
   // Each of these has all groups, also those without a record
-  const keysAlias = `${parts[0].cube.name.toLowerCase()}_totals`
-  return parts.map(({ cube, columns, totals }) => {
-    const name = cube.name.toLowerCase()
-    if (columns.length === 0) return { alias: `${name}_totals`, totals, keysAlias, ctes: [...ctes, totalsFrom(`${name}_totals`, alias, totals)] }
+  const aliases = parts.map(({ cube }) => reserve(`${cube.name.toLowerCase()}_totals`))
+  const keysAlias = aliases[0]
+  return parts.map(({ cube, columns, totals }, index) => {
+    const target = aliases[index]
+    if (columns.length === 0) return { alias: target, totals, keysAlias, ctes: [...ctes, totalsFrom(target, alias, totals)] }
     const distinct = { ...keysOf(alias), ...Object.fromEntries(columns.map(column => [column, sql`${at(alias, column)}`.as(column)])) }
-    const linked = context.db.$with(`${name}_links`).as(grouped(
+    const linksAlias = reserve(`${cube.name.toLowerCase()}_links`)
+    const linked = context.db.$with(linksAlias).as(grouped(
       context.db.select({ ...distinct, ...Object.fromEntries([...totals.values()].map(column => [column, sql`${max(at(alias, column))}`.as(column)])) })
         .from(sql`${sql.identifier(alias)}`), [...keys, ...columns].map(column => at(alias, column))))
-    return { alias: `${name}_totals`, totals, keysAlias, ctes: [...ctes, linked, totalsFrom(`${name}_totals`, `${name}_links`, totals)] }
+    return { alias: target, totals, keysAlias, ctes: [...ctes, linked, totalsFrom(target, linksAlias, totals)] }
   })
 }
 
@@ -360,6 +367,7 @@ function linksOf(cte: PreAggregationCTEInfo, selections: Record<string, SQL.Alia
  * tells its records apart where that is needed.
  */
 function buildCubeTotals(
+  reserve: ReturnType<typeof totalsNames>,
   cube: Cube,
   measures: string[],
   readOnce: boolean,
@@ -371,16 +379,9 @@ function buildCubeTotals(
   prepareRows: (plan: PhysicalQueryPlan) => PreparedRows
 ): BuiltTotals[] | null {
   const name = cube.name.toLowerCase()
-  const alias = `${name}_totals`
-  const linksAlias = `${name}_links`
-  // A CTE shadows even a table accessed under another alias on SQLite.
-  const relations = [...getCubesFromPlan(queryPlan).values()].flatMap(owner => {
-    const { from, joins } = resolveCubeBase(owner, context)
-    return [from, ...(joins ?? []).map(join => join.table)]
-  })
-  const taken = new Set(relations.flatMap(table => [relationName(table)?.toLowerCase(), aliasedRelationNames(table)?.originalName.toLowerCase()]))
-  let keysAlias = `${name}_keys`
-  while (taken.has(keysAlias)) keysAlias += '_'
+  const alias = reserve(`${name}_totals`)
+  const linksAlias = reserve(`${name}_links`)
+  const keysAlias = reserve(`${name}_keys`)
   const expressions = deps.queryBuilder.buildResolvedMeasures(measures, new Map([[cube.name, cube]]), context)
   const totals = new Map(measures.map((member, i) => [member, `total_${i + 1}`]))
   const selectedTotals: SelectionMap = Object.fromEntries([...totals].map(([member, total]) => [total, sql`${expressions.get(member)!()}`.as(total)]))
@@ -430,11 +431,15 @@ function buildCubeTotals(
     }
     return [...byLink].map(([link, members], i) => {
       const suffix = i === 0 ? '' : `_${i + 1}`
-      const group = { alias: alias + suffix, keysAlias: keysAlias + suffix, totals: members }
+      const group = {
+        alias: suffix ? reserve(alias + suffix) : alias,
+        keysAlias: suffix ? reserve(keysAlias + suffix) : keysAlias,
+        totals: members
+      }
       const table = link ?? filterLink
       const linkColumns = table ? Object.values(getTableColumns(table)) : []
       const filterOnly = filterLink && !link
-      const joined = filterOnly ? `${group.keysAlias}_with_links` : group.keysAlias
+      const joined = filterOnly ? reserve(`${group.keysAlias}_with_links`) : group.keysAlias
       const ctes = selectGroups(joined, rows, keyColumns, Object.fromEntries([
         ...recordLinks.map(({ column, value }) => [column, sql`${value}`]), ...linkColumns.map(column => [column.name, sql`${column}`])
       ]), context)
@@ -511,8 +516,10 @@ function recordsWithoutRepeatedLinks(
         !plan.joinCubes.some(other => other.junctionTable?.table === join.table)) return true
     const rest = own.filter(other => other !== join)
     const tables = [base.from, ...rest.map(other => other.table)]
+    // The keys query supplies the matching link for a filter, just as it does for a weighted measure.
+    const filterTables = base.where && is(join.table, Table) && reads(base.where, join.table) ? [...tables, join.table] : tables
     if (rest.some(other => !filterReadsOnly(other.on, tables)) ||
-        (base.where && !filterReadsOnly(base.where, tables)) ||
+        (base.where && !filterReadsOnly(base.where, filterTables)) ||
         Object.values(key).some(value => !filterReadsOnly(sql`${value}`, tables))) return true
     if (join.type === 'inner') required.push(exists(context.db.select({ one: sql`1` }).from(join.table).where(join.on)))
     return false
@@ -539,8 +546,13 @@ function reads(value: unknown, table: Table): boolean {
   if (Array.isArray(value)) return value.some(item => reads(item, table))
   if (is(value, Column)) return value.table === table
   if (is(value, SQL)) return reads(value.queryChunks, table)
-  const text = is(value, StringChunk) ? value.value.join('') : is(value, Name) ? value.value : ''
-  return text.toLowerCase().includes(getTableName(table).toLowerCase())
+  const name = getTableName(table).toLowerCase()
+  if (is(value, Name)) return value.value.toLowerCase() === name
+  if (!is(value, StringChunk)) return false
+  // Only a table qualifier names the link. A letter in SUM or a string literal does not.
+  const text = value.value.join('').replace(/'(?:''|[^'])*'/g, ' ')
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp('(?:^|[^\\w$])(?:' + escaped + '|"' + escaped + '"|`' + escaped + '`|\\[' + escaped + '\\])\\s*\\.', 'i').test(text)
 }
 
 /** A CTE with one row for each group and link among the rows, or with totals of the rows, after the CTEs that it reads. */

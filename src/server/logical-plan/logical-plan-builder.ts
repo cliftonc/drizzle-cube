@@ -165,7 +165,7 @@ export class LogicalPlanBuilder {
             link.on.some(key => key.source.table === join.table))) {
         primaryCubeSelection.selectedCube = target
         primaryCubeSelection.reason = 'optional_assignment'
-        primaryCubeSelection.explanation = 'Include records with no assignment in the total'
+        primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
       }
     }
     const primaryCubeName = primaryCubeSelection.selectedCube

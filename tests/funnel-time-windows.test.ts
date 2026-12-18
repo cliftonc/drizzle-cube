@@ -5,16 +5,58 @@
  * them ends the user's funnel.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import Database from 'better-sqlite3'
 import { eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { integer, sqliteTable } from 'drizzle-orm/sqlite-core'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
+import { createSQLiteExecutor } from '../src/server/executors/sqlite-executor'
 import type { Cube, SemanticQuery } from '../src/server/types'
 import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
 const DAY = 24 * 60 * 60 * 1000
 const MINIMUM_LINES = [50, 120, 120]
+
+it('resolves each funnel timestamp once and preserves millisecond windows', async () => {
+  const visits = sqliteTable('visits', {
+    org: integer('org'), visitor: integer('visitor'), at: integer('at', { mode: 'timestamp_ms' })
+  })
+  const timestamp = vi.fn(() => visits.at)
+  const cube = defineCube('Visits', {
+    sql: ctx => ({ from: visits, where: eq(visits.org, Number(ctx.securityContext.organisationId)) }),
+    dimensions: {
+      visitor: { name: 'visitor', type: 'number', sql: visits.visitor },
+      at: { name: 'at', type: 'time', sql: timestamp }
+    },
+    measures: {}
+  })
+  const db = new Database(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE visits (org INTEGER, visitor INTEGER, at INTEGER);
+      INSERT INTO visits VALUES (1, 1, 1000), (1, 1, 1750), (1, 2, 1000), (1, 2, 2000),
+                                (1, 3, 1000), (1, 3, 2001), (2, 4, 1000), (2, 4, 1500);
+    `)
+    const executor = new QueryExecutor(createSQLiteExecutor(drizzle(db)))
+    for (const timeDimension of ['Visits.at', [{ cube: 'Visits', dimension: 'Visits.at' }]]) {
+      timestamp.mockClear()
+      const { data } = await executor.execute(new Map([['Visits', cube]]), {
+        funnel: {
+          bindingKey: 'Visits.visitor', timeDimension, includeTimeMetrics: true,
+          steps: [{ name: 'First' }, { name: 'Next', timeToConvert: 'PT1S' }]
+        }
+      }, testSecurityContexts.org1)
+      expect(data.map(row => Number(row.count))).toEqual([3, 2])
+      expect(data[1].avgSecondsToConvert).toBe(0.875)
+      expect(timestamp).toHaveBeenCalledTimes(2)
+    }
+  } finally {
+    db.close()
+  }
+})
 
 interface Event { user: number; at: number; lines: number }
 interface Limits { total?: number; step?: number }

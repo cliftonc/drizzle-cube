@@ -87,6 +87,7 @@ const cubes = new Map<string, Cube>([
       unknownPartition: { ...partitionedBy('nope'), name: 'unknownPartition' },
       unselectedOrder: { ...orderedBy('name'), name: 'unselectedOrder' },
       byName: { ...orderedBy('name'), name: 'byName' },
+      bounded: { name: 'bounded', type: 'movingSum', windowConfig: { measure: 'total', frame: { type: 'rows', start: 1, end: 'current' } } },
       withoutOrder: { name: 'withoutOrder', type: 'lag', windowConfig: { measure: 'total' } },
       rowsUnknown: { name: 'rowsUnknown', type: 'rank', sql: employees.salary, windowConfig: { orderBy: [{ field: 'nope', direction: 'asc' }] } },
       rowsElsewhere: { name: 'rowsElsewhere', type: 'rank', sql: employees.salary, windowConfig: { partitionBy: ['Departments.id'], orderBy: [{ field: 'id', direction: 'asc' }] } },
@@ -199,6 +200,7 @@ describe('Window measures against a reference', () => {
     ['unknownPartition', 'Staff.nope'],
     ['unselectedOrder', 'Staff.name'],
     ['unselectedPartition', 'Departments.id'],
+    ['bounded', 'has no order'],
     ['withoutOrder', 'has no order'],
     ['rowsUnknown', 'nope'],
     ['rowsElsewhere', 'Departments.id']
@@ -206,8 +208,7 @@ describe('Window measures against a reference', () => {
     await expect(run({ dimensions: ['Staff.department'], measures: [`Staff.${name}`] })).rejects.toThrow(field)
   })
 
-  it('orders by a dimension that each group has one value for', async () => {
-    if (getTestDatabaseType() === 'duckdb' || getTestDatabaseType() === 'databend') return // refuse ungrouped columns
+  it.skipIf(['duckdb', 'databend'].includes(getTestDatabaseType()))('orders by a dimension that each group has one value for', async () => {
     const rows = await run({ dimensions: ['Staff.id'], measures: ['Staff.byName'] })
     const named = await run({ dimensions: ['Staff.id', 'Staff.name'], measures: ['Staff.byName'] })
     const ranks = (list: Row[]) => Object.fromEntries(list.map(row => [String(row['Staff.id']), Number(row['Staff.byName'])]))

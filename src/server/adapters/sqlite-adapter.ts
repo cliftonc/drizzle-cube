@@ -8,7 +8,8 @@
  * It therefore overrides more of BaseDatabaseAdapter's shared defaults than any other engine.
  */
 
-import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
+import { is, sql, type SQL, type AnyColumn } from 'drizzle-orm'
+import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 import type { TimeGranularity } from '../types/index.js'
 import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
 
@@ -20,6 +21,11 @@ export class SQLiteAdapter extends BaseDatabaseAdapter {
   // ============================================
   // Funnel Analysis Methods
   // ============================================
+
+  /** Funnel intervals use Unix seconds. Preserve fractional seconds for millisecond columns. */
+  normalizeFunnelTimestamp(time: AnyColumn | SQL): AnyColumn | SQL {
+    return is(time, SQLiteTimestamp) && time.mode === 'timestamp_ms' ? sql`(${time} / 1000.0)` : time
+  }
 
   /**
    * Build SQLite INTERVAL from ISO 8601 duration

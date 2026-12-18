@@ -21,6 +21,17 @@
     ],
     "query": {"measures": ["Beta.withOther"], "dimensions": []}
   },
+  "A formula adds the parent value once to the count of its two children": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 5}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 1, "org": 1, "alpha_id": 1}, {"id": 2, "org": 1, "alpha_id": 1}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.withOther", "Alpha.sum"], "dimensions": []}
+  },
   "A cube between a total and a filter counts each record once": {
     "seed": 40036016,
     "cubes": [

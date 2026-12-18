@@ -1194,18 +1194,24 @@ describe('Silent query drops', () => {
         .leftJoin(employees, and(eq(employees.departmentId, departments.id), eq(employees.organisationId, departments.organisationId)))
         .where(eq(departments.organisationId, testSecurityContexts.org1.organisationId))
       closeDatabase()
-      const kept = rows.filter(row => Number(row.salary) > 100000 || row.name === 'Engineering')
-      const budgets = [...new Map(kept.map(row => [row.id, Number(row.budget)])).values()]
-      expect(budgets.length).toBeGreaterThan(1)
-      expect(kept.length).toBeGreaterThan(budgets.length)
+      // Only R&D qualifies by salary. Its budget beats Marketing's but loses to Engineering's,
+      // so either missing branch changes the maximum in one of the two queries.
+      const threshold = 130000
+      expect(new Set(rows.filter(row => Number(row.salary) > threshold).map(row => row.name))).toEqual(new Set(['R&D']))
+      for (const department of ['Marketing', 'Engineering']) {
+        const kept = rows.filter(row => Number(row.salary) > threshold || row.name === department)
+        const budgets = [...new Map(kept.map(row => [row.id, Number(row.budget)])).values()]
+        expect(budgets).toHaveLength(2)
+        expect(kept.length).toBeGreaterThan(budgets.length)
 
-      const { data } = await run({ measures: [measure], filters: [{
-        or: [
-          { member: 'Employees.salary', operator: 'gt', values: [100000] },
-          { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
-        ]
-      }] })
-      expect(data.map(row => Number(row[measure]))).toEqual([total(budgets)])
+        const { data } = await run({ measures: [measure], filters: [{
+          or: [
+            { member: 'Employees.salary', operator: 'gt', values: [threshold] },
+            { member: 'Departments.name', operator: 'equals', values: [department] }
+          ]
+        }] })
+        expect(data.map(row => Number(row[measure]))).toEqual([total(budgets)])
+      }
     })
   })
 

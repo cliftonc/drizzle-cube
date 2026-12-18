@@ -619,6 +619,8 @@ export interface DownstreamJoinKeyInfo {
   targetCubeName: string
   /** Join keys from CTE cube to downstream cube, or to the junction table of a belongsToMany join */
   joinKeys: JoinKeyInfo[]
+  /** True when the keys point to the junction table instead of the downstream cube. */
+  throughJunction?: boolean
 }
 
 /**
@@ -648,7 +650,7 @@ export interface JoinCubePlanEntry {
     /** Source cube name for the belongsToMany relationship (needed for CTE rewriting) */
     sourceCubeName?: string
     /** The join's keys, to build its conditions on another name of the junction table */
-    keys: Pick<NonNullable<CubeJoin['through']>, 'sourceKey' | 'targetKey'>
+    keys?: Pick<NonNullable<CubeJoin['through']>, 'sourceKey' | 'targetKey'>
   }
 }
 
@@ -684,7 +686,12 @@ export interface PhysicalQueryPlan {
   /** Pre-aggregation CTEs for hasMany relationships to prevent fan-out */
   preAggregationCTEs?: PreAggregationCTEInfo[]
   /** The joins repeat records of a measured cube, so each cube's totals come from its distinct records */
-  keysDeduplication?: boolean
+  keysDeduplication?: {
+    multipliedCubeName: string
+    primaryKeyDimensions: string[]
+    /** Measures of the other cubes. */
+    regularMeasures?: string[]
+  }
   /**
    * Optional multi-fact merge metadata.
    * When present, SQL builders execute independent grouped subqueries and

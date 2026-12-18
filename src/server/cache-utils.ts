@@ -81,7 +81,7 @@ export function normalizeQuery(query: SemanticQuery): SemanticQuery {
     dimensions: query.dimensions ? [...query.dimensions].sort() : undefined,
     filters: query.filters ? sortFilters(query.filters) : undefined,
     timeDimensions: query.timeDimensions
-      ? sortTimeDimensions(query.timeDimensions)
+      ? normalizeTimeDimensions(query.timeDimensions)
       : undefined,
     limit: query.limit,
     offset: query.offset,
@@ -95,6 +95,10 @@ export function normalizeQuery(query: SemanticQuery): SemanticQuery {
     // The cached QueryResult carries `total` (or not), so the two shapes are
     // distinct entries rather than one served for both.
     total: query.total,
+    // Legacy segment names appear in the warning stored with the result.
+    ...('segments' in query && Array.isArray(query.segments) && query.segments.length
+      ? { segments: query.segments }
+      : {}),
     // Include funnel config in cache key for proper cache invalidation
     funnel: query.funnel ? normalizeFunnelConfig(query.funnel) : undefined,
     // Include flow config in cache key for proper cache invalidation
@@ -225,23 +229,15 @@ function sortFilters(filters: Filter[]): Filter[] {
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
 }
 
-/**
- * Sort time dimensions for consistent hashing
- *
- * @param timeDimensions - Array of time dimensions to sort
- * @returns Sorted array of time dimensions
- */
-function sortTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension[] {
-  return [...timeDimensions]
-    .map((td) => ({
-      dimension: td.dimension,
-      granularity: td.granularity,
-      dateRange: td.dateRange,
-      fillMissingDates: td.fillMissingDates,
-      // Results number the periods in the order given
-      compareDateRange: td.compareDateRange
-    }))
-    .sort((a, b) => a.dimension.localeCompare(b.dimension))
+/** The first grouped time dimension gives windows their default order. */
+function normalizeTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension[] {
+  return timeDimensions.map(td => ({
+    dimension: td.dimension,
+    granularity: td.granularity,
+    dateRange: td.dateRange,
+    fillMissingDates: td.fillMissingDates,
+    compareDateRange: td.compareDateRange
+  }))
 }
 
 /**
