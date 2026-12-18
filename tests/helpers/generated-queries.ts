@@ -530,10 +530,20 @@ const measureTotal = (tuples: Tuple[], member: string, cubes: GeneratedCube[]): 
   return (sumOf(recordsOf(tuples, cubes.find(cube => cube.name === name)!.other!)) ?? 0) + recordsOf(tuples, name).length
 }
 
-function matches(filter: Filter, valueOf: (member: string) => Value): boolean {
-  // An empty group adds no condition, as in Cube.js
-  if ('or' in filter && filter.or) return filter.or.length === 0 || filter.or.some(each => matches(each, valueOf))
-  if ('and' in filter && filter.and) return filter.and.every(each => matches(each, valueOf))
+/**
+ * A group's result from its children's. As in Cube.js's BaseGroupFilter, it leaves out the children
+ * that build no condition (undefined) and builds none when none are left.
+ */
+function groupResult(all: boolean, children: (boolean | undefined)[]): boolean | undefined {
+  const results = children.filter(result => result !== undefined)
+  if (results.length === 0) return undefined
+  return all ? results.every(Boolean) : results.some(Boolean)
+}
+
+/** Whether a record passes, or undefined when the filter builds no condition, which only the top level reads, as no filter. */
+function matches(filter: Filter, valueOf: (member: string) => Value): boolean | undefined {
+  if ('or' in filter && filter.or) return groupResult(false, filter.or.map(each => matches(each, valueOf)))
+  if ('and' in filter && filter.and) return groupResult(true, filter.and.map(each => matches(each, valueOf)))
   const { member, operator, values } = filter as FilterCondition
   const value = valueOf(member)
   if (operator === 'notSet') return value === null
@@ -566,7 +576,7 @@ function expectedTotals(generated: GeneratedCase, analysis: QueryAnalysis): Tota
       const time = valueOf(dimension)
       return time !== null && time >= from && time < to + DAY
     })
-    if (!inRange || !(query.filters ?? []).filter(filter => !filtersTotal(filter)).every(filter => matches(filter, valueOf))) continue
+    if (!inRange || !(query.filters ?? []).filter(filter => !filtersTotal(filter)).every(filter => matches(filter, valueOf) !== false)) continue
     const key = JSON.stringify([
       ...query.dimensions!.map(valueOf),
       ...(query.timeDimensions ?? []).filter(time => time.granularity).map(time => monthOf(valueOf(time.dimension)))
@@ -637,7 +647,7 @@ export async function findProblem(generated: GeneratedCase): Promise<Problem | u
     } else {
       expected = expectedTotals(generated, analysis)
     }
-    const groups = [...expected].filter(([, total]) => totalFilters.every(filter => matches(filter, total)))
+    const groups = [...expected].filter(([, total]) => totalFilters.every(filter => matches(filter, total) !== false))
     const windowTotal = (member: string, summed: string, total: (member: string) => Value) => {
       const own = total(summed)
       // Some plans show a sum over nothing as 0

@@ -7,10 +7,26 @@
  * depending on a SQL builder. `FilterBuilder` applies the same rules.
  */
 
-import type { FilterOperator } from './types/index.js'
+import type { Filter, FilterCondition, FilterOperator } from './types/index.js'
 import { isDiscardedFilterValue } from '../shared/filter-values.js'
 
 export { isDiscardedFilterValue }
+
+/**
+ * What a filter gives when each condition gives `test`, or undefined when it
+ * builds no condition. A group leaves out the children that build none and
+ * builds none when none are left, as `FilterBuilder` and Cube.js's
+ * BaseGroupFilter do, so `{ or: [{ or: [] }, x] }` gives what `x` gives. Only
+ * the top level reads undefined, as no filter.
+ */
+export function evaluateFilter(filter: Filter, test: (condition: FilterCondition) => boolean): boolean | undefined {
+  const group = 'and' in filter && filter.and ? { all: true, children: filter.and }
+    : 'or' in filter && filter.or ? { all: false, children: filter.or } : undefined
+  if (!group) return test(filter as FilterCondition)
+  const results = group.children.map(child => evaluateFilter(child, test)).filter((result): result is boolean => result !== undefined)
+  if (results.length === 0) return undefined
+  return group.all ? results.every(Boolean) : results.some(Boolean)
+}
 
 /**
  * How many values each operator reads: none (`values` may be omitted or

@@ -12,7 +12,7 @@ import type {
   SemanticQuery
 } from '../types/index.js'
 import { measureDependencies, measureForFilter } from '../measure-classification.js'
-import { isDiscardedFilterValue, NEGATIVE_OPERATORS_KEEPING_EMPTY, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
+import { evaluateFilter, isDiscardedFilterValue, NEGATIVE_OPERATORS_KEEPING_EMPTY, NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { flattenFilters, getFilterKey } from '../filter-cache.js'
 import { relationName, resolveCubeBase } from '../cube-utils.js'
 import { analyzeCubeUsage } from './planner-utils.js'
@@ -238,15 +238,11 @@ export function resultWithoutRecord(cube: Cube, filter: FilterCondition, context
 
 /** True when filters can all pass for a joined row without a record of the cube. Conditions on totals or other cubes may. */
 export function canPassWithoutRecord(cube: Cube, filters: Filter[], context: QueryContext): boolean {
-  const canPass = (filter: Filter): boolean => {
-    if ('and' in filter && filter.and) return filter.and.every(canPass)
-    // An empty group builds no condition (FilterBuilder.combineFilters), so it passes
-    if ('or' in filter && filter.or) return filter.or.length === 0 || filter.or.some(canPass)
-    const condition = filter as FilterCondition
+  const canPass = (condition: FilterCondition): boolean => {
     const [cubeName, field] = condition.member.split('.')
     return cubeName !== cube.name || Boolean(measureForFilter(cube, field)) || resultWithoutRecord(cube, condition, context) !== false
   }
-  return filters.every(canPass)
+  return filters.every(filter => evaluateFilter(filter, canPass) !== false)
 }
 
 /**
