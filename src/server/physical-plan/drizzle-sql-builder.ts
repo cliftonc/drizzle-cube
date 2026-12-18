@@ -279,34 +279,51 @@ export class DrizzleSqlBuilder {
     // Check if this filter's cube has pre-built filters we should use instead.
     // IMPORTANT: Only use pre-built filters if the filter's cube is in our
     // current cubeMap (prevents using Employees filters in a Productivity CTE).
-    if (preBuiltFilters && 'member' in filter) {
-      const [cubeName] = (filter.member as string).split('.')
-
-      // Skip filters for cubes in a pre-aggregation CTE — the filter is applied
-      // inside the CTE and the original table isn't in the outer FROM clause.
-      if (this.cubeIsInCTE(cubeName, queryPlan)) {
-        const tested = cubeMap.has(cubeName) ? this.buildTest(filter, queryPlan) : null
-        if (tested) conditions.push(tested)
-        return
-      }
-
-      const cubeIsInContext = cubeMap.has(cubeName)
-      if (cubeIsInContext && preBuiltFilters.has(cubeName) && !cubesWithPreBuiltFiltersAdded.has(cubeName)) {
-        // Use the pre-built filter SQL instead of building fresh. This
-        // deduplicates parameters between CTE subquery and main query.
-        conditions.push(...preBuiltFilters.get(cubeName)!)
-        cubesWithPreBuiltFiltersAdded.add(cubeName)
-        return
-      } else if (cubesWithPreBuiltFiltersAdded.has(cubeName)) {
-        // Skip - already added pre-built filters for this cube
-        return
-      }
+    if (preBuiltFilters && 'member' in filter &&
+        this.appendFilterBuiltElsewhere(filter, cubeMap, queryPlan, preBuiltFilters, cubesWithPreBuiltFiltersAdded, conditions)) {
+      return
     }
 
     const condition = this.processFilter(filter, cubeMap, context, 'where', queryPlan)
     if (condition) {
       conditions.push(condition)
     }
+  }
+
+  /**
+   * Append the condition of a filter whose cube's conditions are built elsewhere:
+   * inside its pre-aggregation CTE, or as pre-built filter SQL.
+   *
+   * @returns Whether the filter needs no condition of its own.
+   */
+  private appendFilterBuiltElsewhere(
+    filter: FilterCondition,
+    cubeMap: Map<string, Cube>,
+    queryPlan: PhysicalQueryPlan | undefined,
+    preBuiltFilters: Map<string, SQL[]>,
+    cubesWithPreBuiltFiltersAdded: Set<string>,
+    conditions: SQL[]
+  ): boolean {
+    const [cubeName] = (filter.member as string).split('.')
+
+    // Skip filters for cubes in a pre-aggregation CTE — the filter is applied
+    // inside the CTE and the original table isn't in the outer FROM clause.
+    if (this.cubeIsInCTE(cubeName, queryPlan)) {
+      const tested = cubeMap.has(cubeName) ? this.buildTest(filter, queryPlan) : null
+      if (tested) conditions.push(tested)
+      return true
+    }
+
+    const cubeIsInContext = cubeMap.has(cubeName)
+    if (cubeIsInContext && preBuiltFilters.has(cubeName) && !cubesWithPreBuiltFiltersAdded.has(cubeName)) {
+      // Use the pre-built filter SQL instead of building fresh. This
+      // deduplicates parameters between CTE subquery and main query.
+      conditions.push(...preBuiltFilters.get(cubeName)!)
+      cubesWithPreBuiltFiltersAdded.add(cubeName)
+      return true
+    }
+    // Skip - already added pre-built filters for this cube
+    return cubesWithPreBuiltFiltersAdded.has(cubeName)
   }
 
   /** Append a time dimension's date-range WHERE condition (cached when possible). */
