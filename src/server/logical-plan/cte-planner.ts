@@ -33,7 +33,7 @@ import {
   deriveCTEJoinKeys,
   deriveDownstreamJoinKeys,
   orientJoinKeys,
-  ownKeyName,
+  nameCTEJoinKeys,
   primaryKeyColumns,
   primaryKeyJoinKeys
 } from './cte-planner-helpers.js'
@@ -110,6 +110,7 @@ export class CTEPlanner {
       }
     }
 
+    nameCTEJoinKeys(preAggCTEs)
     return preAggCTEs
   }
 
@@ -170,7 +171,7 @@ export class CTEPlanner {
 
     // Detect downstream cubes that need join keys in the CTE
     const readElsewhere = collectDimensionCubeNames(query, cube.name)
-    const downstreamJoinKeys = this.keysOfJoinsFrom(cube, joinCubes.filter(({ sourceCubeName, target }) =>
+    const downstreamJoinKeys = this.keysOfJoinsFrom(joinCubes.filter(({ sourceCubeName, target }) =>
       sourceCubeName === cube.name && readElsewhere.has(target.name)))
 
     return {
@@ -245,7 +246,7 @@ export class CTEPlanner {
     return {
       joinKeys,
       intermediateJoins,
-      downstreamJoinKeys: this.keysOfJoinsFrom(cube, reached),
+      downstreamJoinKeys: this.keysOfJoinsFrom(reached),
       shared: path.some(({ relationship }) => relationship === 'belongsTo' || relationship === 'belongsToMany'),
       required: reached.some(({ target }) => !readElsewhere.has(target.name)) ||
         absorbed.some(({ joinedOutside, joinDef, cube: between, cube: { name } }) => joinDef.through || (!joinedOutside && (
@@ -284,7 +285,6 @@ export class CTEPlanner {
     return {
       joinKeys: deriveCTEJoinKeys(joinDef, reversed).map(key => ({
         ...key,
-        targetColumn: ownKeyName(cube, key.targetColumnObj),
         ...(joinDef.through ? { sourceIsJunction: true } : { sourceCubeName: linkedCube.name })
       }))
     }
@@ -306,10 +306,8 @@ export class CTEPlanner {
     return {
       path,
       intermediateJoins: path.slice(0, -1).map(({ target }, index) => ({ cube: target.cube, joinDef: path[index + 1].joinDef })),
-      // These keys are columns of an absorbed cube, so they get names of their own: the CTE
-      // cube can have a column or dimension with the same name.
       correctJoinKeys: orientJoinKeys(path[0].joinDef.on, path[0].reversed)
-        .map(key => ({ ...key, sourceCubeName: path[0].sourceCubeName, targetColumn: `__key_${key.targetColumn}` }))
+        .map(key => ({ ...key, sourceCubeName: path[0].sourceCubeName }))
     }
   }
 
@@ -514,11 +512,11 @@ export class CTEPlanner {
   }
 
   /** The keys that a cube's CTE carries for the planned joins that start from the cube. */
-  private keysOfJoinsFrom(cube: Cube, joins: PlannedJoin[]): DownstreamJoinKeyInfo[] {
+  private keysOfJoinsFrom(joins: PlannedJoin[]): DownstreamJoinKeyInfo[] {
     return joins.map(({ target, joinDef, reversed }) => ({
       targetCubeName: target.name,
       throughJunction: joinDef.relationship === 'belongsToMany' && !!joinDef.through,
-      joinKeys: deriveDownstreamJoinKeys(joinDef, reversed).map(key => ({ ...key, sourceColumn: ownKeyName(cube, key.sourceColumnObj) }))
+      joinKeys: deriveDownstreamJoinKeys(joinDef, reversed)
     }))
   }
 

@@ -14,6 +14,8 @@ import { testSecurityContexts } from './helpers/enhanced-test-data'
 
 const { departments, employees, employeeTeams, productivity, teams } = await getTestSchema()
 const org = (ctx: QueryContext) => ctx.securityContext.organisationId
+const staffKey = `__own_${employees.departmentId.name}`
+const absorbedKey = `__key_${employees.departmentId.name}`
 
 const cubes = new Map<string, Cube>([
   defineCube('Departments', {
@@ -38,7 +40,11 @@ const cubes = new Map<string, Cube>([
       [productivity.employeeId.name]: { name: productivity.employeeId.name, type: 'number', sql: sql`${productivity.employeeId} % 3` },
       third: { name: 'third', type: 'number', sql: sql`${productivity.employeeId} % 3` }
     },
-    measures: { lines: { name: 'lines', type: 'sum', sql: productivity.linesOfCode } }
+    measures: {
+      lines: { name: 'lines', type: 'sum', sql: productivity.linesOfCode },
+      peak: { name: 'peak', type: 'max', sql: productivity.linesOfCode },
+      [absorbedKey]: { name: absorbedKey, type: 'max', sql: productivity.linesOfCode }
+    }
   }),
   defineCube('Teams', {
     sql: ctx => ({ from: teams, where: eq(teams.organisationId, org(ctx)) }),
@@ -69,7 +75,9 @@ const cubes = new Map<string, Cube>([
       // Named like a dimension, the primary key, and the column that joins the cube
       id: { name: 'id', type: 'sum', sql: employees.salary },
       salary: { name: 'salary', type: 'sum', sql: employees.salary },
-      [employees.departmentId.name]: { name: employees.departmentId.name, type: 'sum', sql: employees.salary }
+      [employees.departmentId.name]: { name: employees.departmentId.name, type: 'sum', sql: employees.salary },
+      [staffKey]: { name: staffKey, type: 'sum', sql: employees.salary },
+      __jk_1: { name: '__jk_1', type: 'sum', sql: employees.salary }
     }
   })
 ].map(cube => [cube.name, cube]))
@@ -89,6 +97,22 @@ describe('Measures that share a name', () => {
     const { data } = await executor.execute(cubes, { ...query, measures: [...query.measures ?? [], `Staff.${measure}`] }, testSecurityContexts.org1)
     return data.map(row => JSON.stringify([...(query.dimensions ?? []).map(key => String(row[key])), Math.round(Number(row[`Staff.${measure}`]))])).sort()
   }
+
+  it.each([
+    ['Staff.total', `Staff.${staffKey}`],
+    ['Staff.total', 'Staff.__jk_1'],
+    ['Days.peak', `Days.${absorbedKey}`]
+  ])('keeps the same department totals for %s under the name %s', async (ordinary, conflicting) => {
+    const byDepartment = async (measure: string) => {
+      const { data } = await executor.execute(cubes, {
+        measures: [measure], dimensions: ['Departments.id'], order: { 'Departments.id': 'asc' }
+      }, testSecurityContexts.org1)
+      return data.map(row => [row['Departments.id'], row[measure]])
+    }
+    const expected = await byDepartment(ordinary)
+    expect(expected.some(([, value]) => Number(value) > 0)).toBe(true)
+    expect(await byDepartment(conflicting)).toEqual(expected)
+  })
 
   describe.each([
     ['one cube', { dimensions: ['Staff.active'] }],

@@ -28,7 +28,6 @@ import type {
 import { buildRegularJoinCondition, conditionInJoin, hasOwnComparison, relationName, resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition, existenceKeyPairs } from '../physical-plan/semi-join.js'
-import { ownKeyName } from '../logical-plan/cte-planner-helpers.js'
 import { existenceJoinsForCTE } from '../logical-plan/existence-joins.js'
 import { requiresDateMatch } from '../execution/query-normalizer.js'
 import { cubeJoinRelation } from '../physical-plan/join-relation.js'
@@ -43,6 +42,7 @@ export interface TimeJoin {
   source: CTEInfo
   target: CTEInfo
   timeColumn: string
+  alias: string
   key: CTEInfo['joinKeys'][number]
   canSplit: boolean
 }
@@ -122,7 +122,7 @@ export class CTEBuilder {
     // Keep projection-only keys out of downstream join routing and measure selection.
     const extraKeys = [
       ...timeJoins.filter(join => join.source.cteAlias === cteInfo.cteAlias)
-        .map(({ target, key, timeColumn }) => ({ target, key, name: timeColumn })),
+        .map(({ target, key, alias }) => ({ target, key, name: alias })),
       ...this.findKeysReadByOthers(cteInfo, queryPlan)
     ].map(({ target, key, name }) => ({ targetCubeName: target.cube.name, joinKeys: [{ ...key, sourceColumn: name }] }))
     const projection = { ...cteInfo, downstreamJoinKeys: [...(cteInfo.downstreamJoinKeys ?? []), ...extraKeys] }
@@ -157,9 +157,10 @@ export class CTEBuilder {
         if (!key.sourceColumnObj) continue
         const source = this.findCTEJoinSource(key, target, plan)
         if (source?.type !== 'time') continue
+        // Every time join needs the raw column, even when a hasMany
+        // subtotal also groups it into the requested time bucket.
         const canSplit = !this.joinKeyDeterminesTime(source.cte, key.sourceColumnObj)
-        if (canSplit && source.cte.cteReason !== 'fanOutPrevention') continue
-        joins.push({ source: source.cte, target, key, timeColumn: source.name, canSplit })
+        joins.push({ source: source.cte, target, key, timeColumn: source.dimension, alias: source.name, canSplit })
       }
     }
     return joins
@@ -586,7 +587,7 @@ export class CTEBuilder {
   }
 
   /** The CTE that has a column, with the name and type the column has there. */
-  private findCTEJoinSource({ sourceColumnObj: column, sourceCubeName, sourceIsJunction }: CTEInfo['joinKeys'][number], target: CTEInfo, plan: PhysicalQueryPlan) {
+  private findCTEJoinSource({ sourceColumnObj: column, sourceColumn, sourceCubeName, sourceIsJunction }: CTEInfo['joinKeys'][number], target: CTEInfo, plan: PhysicalQueryPlan) {
     if (sourceIsJunction) return undefined
     for (const cte of plan.preAggregationCTEs ?? []) {
       if (cte.cube.name === target.cube.name) continue
@@ -597,11 +598,11 @@ export class CTEBuilder {
       const ownKey = cte.intermediateJoins?.length ? undefined : cte.joinKeys.find(each => each.targetColumnObj === column)
       const key = ownKey?.targetColumn ??
         cte.downstreamJoinKeys?.flatMap(each => each.joinKeys).find(each => each.sourceColumnObj === column)?.sourceColumn
+      const alias = key ?? (sourceCubeName ? sourceColumn : undefined)
       for (const [name, dimension] of Object.entries(cte.cube.dimensions ?? {})) {
-        if (dimension.sql === column) return { cte, name: dimension.type === 'time' ? name : key ?? name, type: dimension.type }
+        if (dimension.sql === column) return { cte, name: alias ?? name, dimension: name, type: dimension.type }
       }
-      if (key) return { cte, name: key, type: undefined }
-      if (column && cte.cube.name === sourceCubeName) return { cte, name: ownKeyName(cte.cube, column), type: undefined }
+      if (alias) return { cte, name: alias, type: undefined }
     }
   }
 

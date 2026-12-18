@@ -9,7 +9,7 @@
 
 import { type AnyColumn, Column, is } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
-import type { Cube, CubeJoin, JoinKeyInfo, SemanticQuery } from '../types/index.js'
+import type { Cube, CubeJoin, JoinKeyInfo, PreAggregationCTEInfo, SemanticQuery } from '../types/index.js'
 import { compareJoinKey, hasOwnComparison } from '../cube-utils.js'
 import { extractCubeNamesFromFilter } from './planner-utils.js'
 
@@ -19,14 +19,48 @@ export interface CTEJoinKey extends JoinKeyInfo {
   targetColumnObj: AnyColumn
 }
 
-/**
- * The CTE's name for one of its cube's own key columns. The CTE names measures and
- * dimensions by their field, so a key whose column shares such a name gets another.
- */
-export function ownKeyName(cube: Cube, column: { name: string }): string {
-  const { name } = column
-  const dimension = cube.dimensions?.[name]
-  return cube.measures?.[name] || (dimension && dimension.sql !== column) ? `__own_${name}` : name
+/** Each CTE has one namespace for its members and all the keys it projects.
+ * Two tables can both have an organisation_id. Only reuse an alias for
+ * the same column, including when another CTE reads it. */
+function keyNames(cube: Cube) {
+  const used = new Set([...Object.keys(cube.dimensions ?? {}), ...Object.keys(cube.measures ?? {})].map(name => name.toLowerCase()))
+  const names = new Map<AnyColumn, string>()
+  let next = 1
+  return (column: AnyColumn): string => {
+    const known = names.get(column)
+    if (known) return known
+    let name = column.name
+    // Keep internal projections (tests, totals and time buckets) separate.
+    if (name.startsWith('__') || used.has(name.toLowerCase())) {
+      do { name = `__jk_${next++}` } while (used.has(name))
+    }
+    used.add(name.toLowerCase())
+    names.set(column, name)
+    return name
+  }
+}
+
+/** Name the freshly planned keys together, before choosing between the
+ * direct and multi-hop routes. A source may be projected only for a join
+ * to another CTE, even when its cube supplies no selected dimension. */
+export function nameCTEJoinKeys(ctes: PreAggregationCTEInfo[]): void {
+  const names = new Map(ctes.map(({ cube }) => [cube.name, keyNames(cube)]))
+  for (const cte of ctes) {
+    const name = names.get(cte.cube.name)!
+    for (const link of [cte, cte.directLink]) {
+      if (!link) continue
+      for (const key of link.joinKeys) {
+        if (key.targetColumnObj) key.targetColumn = name(key.targetColumnObj)
+        const source = key.sourceCubeName && names.get(key.sourceCubeName)
+        if (source && key.sourceColumnObj) key.sourceColumn = source(key.sourceColumnObj)
+      }
+      for (const downstream of link.downstreamJoinKeys ?? []) {
+        for (const key of downstream.joinKeys) {
+          if (key.sourceColumnObj) key.sourceColumn = name(key.sourceColumnObj)
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -108,7 +142,7 @@ export function primaryKeyJoinKeys(cube: Cube, target: Cube): CTEJoinKey[] {
   return columns.map(column => ({
     sourceCubeName: cube.name,
     sourceColumn: column.name,
-    targetColumn: `__key_${column.name}`,
+    targetColumn: column.name,
     sourceColumnObj: column,
     targetColumnObj: column
   }))

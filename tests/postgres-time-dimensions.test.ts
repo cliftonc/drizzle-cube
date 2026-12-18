@@ -343,6 +343,22 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     ])
   })
 
+  it('joins each event to its schedule before combining times for the tenant', async () => {
+    const tenant = { organisationId: 3 }
+    const measures = ['EventTenants.count', 'Events.count', 'WallSchedule.amount']
+    const totals = { 'EventTenants.id': 3, 'EventTenants.count': 1, 'Events.count': 2, 'WallSchedule.amount': 30 }
+    const dimension = 'Events.wallClock'
+    const dimensions = ['EventTenants.id']
+    const raw = await compiler.execute({ measures, dimensions: [...dimensions, dimension], order: { [dimension]: 'asc' } }, tenant)
+    expect(raw.data).toEqual([
+      { ...totals, [dimension]: '2026-12-07 08:00:00', 'Events.count': 1, 'WallSchedule.amount': 10 },
+      { ...totals, [dimension]: '2026-12-07 08:30:00', 'Events.count': 1, 'WallSchedule.amount': 20 }
+    ])
+    const hourly = await compiler.execute({ measures, dimensions, timeDimensions: [{ dimension, granularity: 'hour' }] }, tenant)
+    expect(JSON.parse(JSON.stringify(hourly.data))).toEqual([{ ...totals, [dimension]: '2026-12-07T08:00:00.000Z' }])
+    expect((await compiler.execute({ measures, dimensions }, tenant)).data).toEqual([totals])
+  })
+
   describe.each([
     ['Visits', 1, 10],
     ['LinkedVisits', 2, 30]

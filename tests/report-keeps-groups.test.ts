@@ -160,6 +160,46 @@ const visitsCube: Cube = defineCube('Visits', {
   measures: count(visits.id)
 })
 
+it('keeps the customer company and the requested supplier separate when both keys are called company_id', async () => {
+  const suppliers = sqliteTable('suppliers', record())
+  const sqlite = new Database(':memory:')
+  try {
+    // Customer 1 belongs to company 1 but sends requests to companies 7 and 8.
+    sqlite.exec(visible + `
+      create table suppliers (id integer primary key, organisation_id integer);
+      insert into suppliers values (7, 1), (8, 1);
+      update requests set company_id = id + 6;
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(sqlite), engineType: 'sqlite' })
+    layer.registerCube(defineCube('Companies', {
+      sql: forOrganisation(companies), dimensions: { id: id(companies.id) }, measures: {},
+      joins: { customers: { targetCube: 'Customers', relationship: 'hasMany', on: [
+        { source: companies.id, target: customers.companyId },
+        { source: companies.organisationId, target: customers.organisationId }
+      ] } }
+    }))
+    layer.registerCube(defineCube('Customers', {
+      sql: forOrganisation(customers), dimensions: { id: id(customers.id) }, measures: {},
+      joins: { requests: { targetCube: 'Requests', relationship: 'hasMany', on: [{ source: customers.id, target: requests.customerId }] } }
+    }))
+    layer.registerCube(defineCube('Requests', {
+      sql: forOrganisation(requests), dimensions: { id: id(requests.id) },
+      measures: { latest: { name: 'latest', type: 'max', sql: requests.id } },
+      joins: { supplier: { targetCube: 'Suppliers', relationship: 'belongsTo', on: [{ source: requests.companyId, target: suppliers.id }] } }
+    }))
+    layer.registerCube(defineCube('Suppliers', { sql: forOrganisation(suppliers), dimensions: { id: id(suppliers.id) }, measures: {} }))
+    const { data } = await layer.execute({
+      dimensions: ['Companies.id', 'Suppliers.id'], measures: ['Requests.latest'], order: { 'Suppliers.id': 'asc' }
+    }, org1)
+    expect(data).toEqual([
+      { 'Companies.id': 1, 'Suppliers.id': 7, 'Requests.latest': 1 },
+      { 'Companies.id': 1, 'Suppliers.id': 8, 'Requests.latest': 2 }
+    ])
+  } finally {
+    sqlite.close()
+  }
+})
+
 it('uses the preferred team of the job when rerouting a client subtotal, in either declaration order', async () => {
   const teams = sqliteTable('teams', record())
   const clients = sqliteTable('clients', { ...record(), team: integer('team') })
