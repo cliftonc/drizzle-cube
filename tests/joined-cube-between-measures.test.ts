@@ -97,19 +97,41 @@ interface LayerOptions {
   planOptimiser?: PlanOptimiser
 }
 
+/** A cube of the layer by name, once the layer has them all */
+type Target = (name: string) => () => Cube
+
+const tenant = (ctx: QueryContext) => ctx.securityContext.org as number
+
 function createLayer(options: LayerOptions = {}) {
   const client = new Database(':memory:')
   client.exec(ROWS)
-  const tenant = (ctx: QueryContext) => ctx.securityContext.org as number
+  const built: Record<string, Cube> = {}
+  const target: Target = name => () => built[name]
+  const cubes = [
+    itemsCube(options, target),
+    tagsCube(options, target),
+    invoicesCube(options, target),
+    depotsCube(),
+    parcelsCube(options, target),
+    ordersCube(options, target),
+    campaignsCube(options, target)
+  ]
+  for (const cube of cubes) built[cube.name] = cube
 
-  const itemsCube: Cube = defineCube('Items', {
+  const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite', planOptimiser: options.planOptimiser })
+  for (const cube of cubes) layer.registerCube(cube)
+  return layer
+}
+
+function itemsCube(options: LayerOptions, target: Target): Cube {
+  return defineCube('Items', {
     sql: ctx => ({ from: items, joins: options.ownJoins?.Items, where: eq(items.org, tenant(ctx)) }),
     joins: {
       ...(options.itemsToParcels && {
-        Parcels: { targetCube: () => parcelsCube, relationship: 'belongsTo' as const, on: [{ source: items.parcelId, target: parcels.id }] }
+        Parcels: { targetCube: target('Parcels'), relationship: 'belongsTo' as const, on: [{ source: items.parcelId, target: parcels.id }] }
       }),
       ...(options.tagsAndItems === 'items have tags' && {
-        Tags: { targetCube: () => tagsCube, relationship: 'hasMany' as const, on: [{ source: items.quantity, target: tags.id }] }
+        Tags: { targetCube: target('Tags'), relationship: 'hasMany' as const, on: [{ source: items.quantity, target: tags.id }] }
       })
     },
     dimensions: {
@@ -129,17 +151,20 @@ function createLayer(options: LayerOptions = {}) {
       shareOfA: { name: 'shareOfA', type: 'number', sql: sql`sum(${items.sku} = 'a') * 1.0 / count(*)` }
     }
   })
-  const tagsCube: Cube = defineCube('Tags', {
+}
+
+function tagsCube(options: LayerOptions, target: Target): Cube {
+  return defineCube('Tags', {
     sql: ctx => ({ from: tags, where: eq(tags.org, tenant(ctx)) }),
     joins: {
       ...(options.tagsToInvoices && {
-        Invoices: { targetCube: () => invoicesCube, relationship: 'belongsTo' as const, on: [{ source: tags.id, target: invoices.id }] }
+        Invoices: { targetCube: target('Invoices'), relationship: 'belongsTo' as const, on: [{ source: tags.id, target: invoices.id }] }
       }),
       ...(options.tagsAndItems === 'tags have items' && {
-        Items: { targetCube: () => itemsCube, relationship: 'hasMany' as const, on: [{ source: tags.id, target: items.quantity }] }
+        Items: { targetCube: target('Items'), relationship: 'hasMany' as const, on: [{ source: tags.id, target: items.quantity }] }
       }),
       ...(options.tagsAndItems === 'tags have invoices with items' && {
-        Invoices: { targetCube: () => invoicesCube, relationship: 'hasMany' as const, on: [{ source: tags.id, target: invoices.id }] }
+        Invoices: { targetCube: target('Invoices'), relationship: 'hasMany' as const, on: [{ source: tags.id, target: invoices.id }] }
       })
     },
     dimensions: { id: primaryKey(tags.id), name: dimension('name', tags.name) },
@@ -148,14 +173,17 @@ function createLayer(options: LayerOptions = {}) {
       weight: { name: 'weight', type: 'sum', sql: tags.weight }
     }
   })
-  const invoicesCube: Cube = defineCube('Invoices', {
+}
+
+function invoicesCube(options: LayerOptions, target: Target): Cube {
+  return defineCube('Invoices', {
     sql: ctx => ({
       from: invoices,
       where: eq(invoices.org, tenant(ctx)),
       joins: options.invoiceOrder ? [{ table: orders, type: 'inner', on: eq(invoices.orderId, orders.id) }] : undefined
     }),
     joins: options.tagsAndItems === 'tags have invoices with items' ? {
-      Items: { targetCube: () => itemsCube, relationship: 'hasMany', on: [{ source: invoices.id, target: items.quantity }] }
+      Items: { targetCube: target('Items'), relationship: 'hasMany', on: [{ source: invoices.id, target: items.quantity }] }
     } : {},
     dimensions: {
       id: primaryKey(invoices.id),
@@ -163,18 +191,24 @@ function createLayer(options: LayerOptions = {}) {
     },
     measures: { count: { name: 'count', type: 'count', sql: invoices.id } }
   })
-  const depotsCube: Cube = defineCube('Depots', {
+}
+
+function depotsCube(): Cube {
+  return defineCube('Depots', {
     sql: ctx => ({ from: depots, where: eq(depots.org, tenant(ctx)) }),
     dimensions: { id: primaryKey(depots.id), city: dimension('city', depots.city) },
     measures: { count: { name: 'count', type: 'count', sql: depots.id } }
   })
-  const parcelsCube: Cube = defineCube('Parcels', {
+}
+
+function parcelsCube(options: LayerOptions, target: Target): Cube {
+  return defineCube('Parcels', {
     sql: ctx => ({ from: options.rawParcels ? sql`parcels` : parcels, joins: options.ownJoins?.Parcels, where: eq(parcels.org, tenant(ctx)) }),
     joins: {
-      Items: { targetCube: () => itemsCube, relationship: 'hasMany', on: [{ source: parcels.id, target: items.parcelId }] },
-      Depots: { targetCube: () => depotsCube, relationship: 'belongsTo', on: [{ source: parcels.depotId, target: depots.id }], sqlJoinType: 'left' },
+      Items: { targetCube: target('Items'), relationship: 'hasMany', on: [{ source: parcels.id, target: items.parcelId }] },
+      Depots: { targetCube: target('Depots'), relationship: 'belongsTo', on: [{ source: parcels.depotId, target: depots.id }], sqlJoinType: 'left' },
       Tags: {
-        targetCube: () => tagsCube,
+        targetCube: target('Tags'),
         relationship: 'belongsToMany',
         on: [],
         through: {
@@ -204,11 +238,14 @@ function createLayer(options: LayerOptions = {}) {
       orderNumbers: { name: 'orderNumbers', type: 'sum', sql: orders.id }
     }
   })
-  const ordersCube: Cube = defineCube('Orders', {
+}
+
+function ordersCube(options: LayerOptions, target: Target): Cube {
+  return defineCube('Orders', {
     sql: ctx => ({ from: orders, joins: options.ownJoins?.Orders, where: eq(orders.org, tenant(ctx)) }),
     joins: {
       Parcels: {
-        targetCube: () => parcelsCube,
+        targetCube: target('Parcels'),
         relationship: 'hasMany',
         on: [{
           source: orders.id,
@@ -219,9 +256,9 @@ function createLayer(options: LayerOptions = {}) {
         sqlJoinType: options.joinTypes?.parcels
       },
       ...(options.ordersToItems && {
-        Items: { targetCube: () => itemsCube, relationship: 'hasMany' as const, on: [{ source: orders.id, target: items.quantity }] }
+        Items: { targetCube: target('Items'), relationship: 'hasMany' as const, on: [{ source: orders.id, target: items.quantity }] }
       }),
-      Invoices: { targetCube: () => invoicesCube, relationship: 'hasMany', on: [{ source: orders.id, target: invoices.orderId }] }
+      Invoices: { targetCube: target('Invoices'), relationship: 'hasMany', on: [{ source: orders.id, target: invoices.orderId }] }
     },
     dimensions: { id: primaryKey(orders.id), region: dimension('region', orders.region) },
     measures: {
@@ -229,11 +266,14 @@ function createLayer(options: LayerOptions = {}) {
       parcelNumbers: { name: 'parcelNumbers', type: 'sum', sql: parcels.id }
     }
   })
-  const campaignsCube: Cube = defineCube('Campaigns', {
+}
+
+function campaignsCube(options: LayerOptions, target: Target): Cube {
+  return defineCube('Campaigns', {
     sql: ctx => ({ from: campaigns, where: eq(campaigns.org, tenant(ctx)) }),
     joins: {
       Orders: {
-        targetCube: () => ordersCube,
+        targetCube: target('Orders'),
         relationship: 'belongsToMany',
         sqlJoinType: options.joinTypes?.orders,
         on: [],
@@ -248,10 +288,6 @@ function createLayer(options: LayerOptions = {}) {
     dimensions: { id: primaryKey(campaigns.id), name: dimension('name', campaigns.name) },
     measures: { count: { name: 'count', type: 'count', sql: campaigns.id } }
   })
-
-  const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite', planOptimiser: options.planOptimiser })
-  for (const cube of [itemsCube, tagsCube, invoicesCube, depotsCube, parcelsCube, ordersCube, campaignsCube]) layer.registerCube(cube)
-  return layer
 }
 
 describe('Measures past a joined cube, on exact rows', () => {
@@ -681,6 +717,17 @@ describe('Measures past a joined cube, on the test engine', () => {
   const teamsOf = (employee: Row) => membershipRows
     .filter(row => Number(row.employeeId) === Number(employee.id))
     .map((row): [unknown, number] => [row.teamId, 1])
+  /** The employee's teams in its department's groups: 1 for a visible team, and the department alone at 0 for a hidden team or no team. */
+  const visibleTeamGroups = (department: Row, employee: Row, visible: Row[]) => {
+    const groups: Record<string, number> = {}
+    const own = teamsOf(employee)
+    if (own.length === 0) groups[`${department.name}|`] = 0
+    for (const [teamId] of own) {
+      const team = visible.find(candidate => Number(candidate.id) === Number(teamId))
+      groups[`${department.name}|${team?.name ?? ''}`] = team ? 1 : 0
+    }
+    return groups
+  }
 
   it('sums a parent column once for each visible employee', async () => {
     const expected = totals(department => String(department.name), employee => {
@@ -730,14 +777,7 @@ describe('Measures past a joined cube, on the test engine', () => {
     for (const department of departmentRows) {
       const staff = employeeRows.filter(employee => Number(employee.departmentId) === Number(department.id))
       if (staff.length === 0) expected[`${department.name}|`] = 0
-      for (const employee of staff) {
-        const own = teamsOf(employee)
-        if (own.length === 0) expected[`${department.name}|`] = 0
-        for (const [teamId] of own) {
-          const team = visible.find(candidate => Number(candidate.id) === Number(teamId))
-          expected[`${department.name}|${team?.name ?? ''}`] = team ? 1 : 0
-        }
-      }
+      for (const employee of staff) Object.assign(expected, visibleTeamGroups(department, employee, visible))
     }
     expect(await grouped({ measures: ['Teams.count'], dimensions: ['Departments.name', 'Teams.name'] }, { onlyTeamsWithLead: true })).toEqual(expected)
   })

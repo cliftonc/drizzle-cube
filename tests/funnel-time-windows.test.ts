@@ -61,25 +61,31 @@ it('resolves each funnel timestamp once and preserves millisecond windows', asyn
 interface Event { user: number; at: number; lines: number }
 interface Limits { total?: number; step?: number }
 
-function expectedCounts(events: Event[], { total, step }: Limits): number[] {
+function expectedCounts(events: Event[], limits: Limits): number[] {
   const counts = MINIMUM_LINES.map(() => 0)
   for (const user of new Set(events.map(event => event.user))) {
-    let entered: number | undefined
-    let previous = -Infinity
-    for (const [index, minimum] of MINIMUM_LINES.entries()) {
-      const latest = index === 0
-        ? Infinity
-        : Math.min(step === undefined ? Infinity : previous + step * DAY, total === undefined ? Infinity : entered! + total * DAY)
-      const times = events
-        .filter(event => event.user === user && event.lines >= minimum && event.at > previous && event.at <= latest)
-        .map(event => event.at)
-      if (times.length === 0) break
-      previous = Math.min(...times)
-      entered ??= previous
-      counts[index]++
-    }
+    const reached = stepsReached(events, user, limits)
+    for (let index = 0; index < reached; index++) counts[index]++
   }
   return counts
+}
+
+/** How many steps the user reaches in order, each within the time limits. */
+function stepsReached(events: Event[], user: number, { total, step }: Limits): number {
+  let entered: number | undefined
+  let previous = -Infinity
+  for (const [index, minimum] of MINIMUM_LINES.entries()) {
+    const latest = index === 0
+      ? Infinity
+      : Math.min(step === undefined ? Infinity : previous + step * DAY, total === undefined ? Infinity : entered! + total * DAY)
+    const times = events
+      .filter(event => event.user === user && event.lines >= minimum && event.at > previous && event.at <= latest)
+      .map(event => event.at)
+    if (times.length === 0) return index
+    previous = Math.min(...times)
+    entered ??= previous
+  }
+  return MINIMUM_LINES.length
 }
 
 describe('Funnel time limits', () => {

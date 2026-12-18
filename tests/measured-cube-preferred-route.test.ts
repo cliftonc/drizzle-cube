@@ -24,13 +24,11 @@ const allocations = sqliteTable('allocations', {
   kind: text('kind').notNull()
 })
 
-/**
- * One customer with two invoices and three orders, two of them shipped. Invoice 1 is
- * assigned to a shipped order and invoice 2 to the open one. Invoices names its route to Orders through
- * Allocations; Orders also belongs to the customer. With `customerKeyJoin`, Invoices also joins
- * Allocations on the customer key, and Orders reaches the customer only through Allocations.
- */
-function layerFor(options: {
+const regions = sqliteTable('regions', { id: integer('id').primaryKey(), name: text('name') })
+const tags = sqliteTable('tags', { id: integer('id').primaryKey(), customerId: integer('customer_id'), label: text('label') })
+const customerTags = sqliteTable('customer_tags', { customerId: integer('customer_id'), tagId: integer('tag_id') })
+
+interface RouteOptions {
   oneAllocation?: boolean
   comparator?: boolean
   customerAllocations?: boolean
@@ -42,12 +40,27 @@ function layerFor(options: {
   regions?: boolean
   joinedTags?: boolean
   opaqueRule?: boolean
-} = {}) {
-  const customers = sqliteTable('customers', {
-    id: options.noCustomerKey ? integer('id') : integer('id').primaryKey(),
-    name: text('name').notNull(),
-    regionId: integer('region_id')
-  })
+}
+
+/** The customers table of a layer, which can lack its primary key */
+type CustomersTable = ReturnType<typeof customersTable>
+/** A cube of the layer by name, once the layer has them all */
+type Target = (name: string) => () => Cube
+
+const customersTable = (options: RouteOptions) => sqliteTable('customers', {
+  id: options.noCustomerKey ? integer('id') : integer('id').primaryKey(),
+  name: text('name').notNull(),
+  regionId: integer('region_id')
+})
+
+/**
+ * One customer with two invoices and three orders, two of them shipped. Invoice 1 is
+ * assigned to a shipped order and invoice 2 to the open one. Invoices names its route to Orders through
+ * Allocations; Orders also belongs to the customer. With `customerKeyJoin`, Invoices also joins
+ * Allocations on the customer key, and Orders reaches the customer only through Allocations.
+ */
+function layerFor(options: RouteOptions = {}) {
+  const customers = customersTable(options)
   const client = new Database(':memory:')
   client.exec(`
     CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -62,10 +75,27 @@ function layerFor(options: {
     INSERT INTO checks VALUES (1000, 10, 'failed'), (1001, 11, 'passed');
   `)
   if (options.customerOrders) client.exec("INSERT INTO allocations VALUES (102, 1, 11, 1, 'main')")
-  const regions = sqliteTable('regions', { id: integer('id').primaryKey(), name: text('name') })
-  const tags = sqliteTable('tags', { id: integer('id').primaryKey(), customerId: integer('customer_id'), label: text('label') })
-  const customerTags = sqliteTable('customer_tags', { customerId: integer('customer_id'), tagId: integer('tag_id') })
-  const customer: Cube = defineCube('Customers', {
+  const built: Record<string, Cube> = {}
+  const target: Target = name => () => built[name]
+  const [customer, invoice, allocation, order, check] = [
+    customersCube(options, customers, target),
+    invoicesCube(options, customers, target),
+    allocationsCube(target),
+    ordersCube(options, customers, target),
+    checksCube(target)
+  ]
+  for (const cube of [customer, invoice, allocation, order, check]) built[cube.name] = cube
+  const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite' })
+  const cubes = options.customerOrders ? [customer, order, invoice, allocation, check] : [customer, invoice, allocation, order, check]
+  for (const cube of cubes) layer.registerCube(cube)
+  if (options.fullJoin) client.exec("INSERT INTO customers VALUES (2, 'South')")
+  if (options.regions) registerRegions(client, layer, customers)
+  if (options.customerOrders) registerLines(client, layer, allocation)
+  return layer
+}
+
+function customersCube(options: RouteOptions, customers: CustomersTable, target: Target): Cube {
+  return defineCube('Customers', {
     sql: () => ({
       from: customers,
       where: options.opaqueRule ? sql`exists (select 1 where ${customers.id} = 1)` : undefined,
@@ -73,7 +103,7 @@ function layerFor(options: {
     }),
     joins: {
       Invoices: {
-        targetCube: () => invoice, relationship: 'hasMany', sqlJoinType: options.fullJoin ? 'full' : undefined,
+        targetCube: target('Invoices'), relationship: 'hasMany', sqlJoinType: options.fullJoin ? 'full' : undefined,
         on: [{ source: customers.id, target: invoices.customerId }]
       },
       ...(options.regions && {
@@ -87,10 +117,10 @@ function layerFor(options: {
           targetCube: 'CustomerAllocations', relationship: 'hasMany' as const, sqlJoinType: options.allocationJoin,
           on: [{ source: customers.id, target: allocations.customerId }]
         },
-        Orders: { targetCube: () => order, relationship: 'hasMany' as const, on: [{ source: customers.id, target: orders.customerId }] }
+        Orders: { targetCube: target('Orders'), relationship: 'hasMany' as const, on: [{ source: customers.id, target: orders.customerId }] }
       }),
       ...(options.customerAllocations && {
-        Allocations: { targetCube: () => allocation, relationship: 'hasMany' as const, on: [{ source: customers.id, target: allocations.customerId }] }
+        Allocations: { targetCube: target('Allocations'), relationship: 'hasMany' as const, on: [{ source: customers.id, target: allocations.customerId }] }
       })
     },
     dimensions: {
@@ -99,20 +129,23 @@ function layerFor(options: {
     },
     measures: { count: { name: 'count', type: 'count', sql: customers.id } }
   })
-  const invoice: Cube = defineCube('Invoices', {
+}
+
+function invoicesCube(options: RouteOptions, customers: CustomersTable, target: Target): Cube {
+  return defineCube('Invoices', {
     sql: () => ({ from: invoices }),
     joins: {
       ...(!options.fullJoin && {
         Customers: {
-          targetCube: () => customer, relationship: 'belongsTo' as const, preferredFor: ['Customers'],
+          targetCube: target('Customers'), relationship: 'belongsTo' as const, preferredFor: ['Customers'],
           on: [{ source: invoices.customerId, target: customers.id }]
         }
       }),
       ...(options.customerKeyJoin && {
-        CustomerAllocations: { targetCube: () => allocation, relationship: 'hasMany' as const, on: [{ source: invoices.customerId, target: allocations.customerId }] }
+        CustomerAllocations: { targetCube: target('Allocations'), relationship: 'hasMany' as const, on: [{ source: invoices.customerId, target: allocations.customerId }] }
       }),
       Allocations: {
-        targetCube: () => allocation,
+        targetCube: target('Allocations'),
         relationship: options.oneAllocation ? 'hasOne' : 'hasMany',
         preferredFor: ['Orders'],
         on: [{ source: invoices.id, target: allocations.invoiceId, ...(options.comparator && { as: eq }) }]
@@ -125,11 +158,14 @@ function layerFor(options: {
       avgHours: { name: 'avgHours', type: 'avg', sql: invoices.hours }
     }
   })
-  const allocation: Cube = defineCube('Allocations', {
+}
+
+function allocationsCube(target: Target): Cube {
+  return defineCube('Allocations', {
     sql: () => ({ from: allocations }),
     joins: {
-      Invoices: { targetCube: () => invoice, relationship: 'belongsTo', on: [{ source: allocations.invoiceId, target: invoices.id }] },
-      Orders: { targetCube: () => order, relationship: 'belongsTo', on: [{ source: allocations.orderId, target: orders.id }] }
+      Invoices: { targetCube: target('Invoices'), relationship: 'belongsTo', on: [{ source: allocations.invoiceId, target: invoices.id }] },
+      Orders: { targetCube: target('Orders'), relationship: 'belongsTo', on: [{ source: allocations.orderId, target: orders.id }] }
     },
     dimensions: {
       id: { name: 'id', type: 'number', sql: allocations.id, primaryKey: true },
@@ -137,13 +173,16 @@ function layerFor(options: {
     },
     measures: {}
   })
-  const order: Cube = defineCube('Orders', {
+}
+
+function ordersCube(options: RouteOptions, customers: CustomersTable, target: Target): Cube {
+  return defineCube('Orders', {
     sql: () => ({ from: orders }),
     joins: {
       ...(!options.customerKeyJoin && {
-        Customers: { targetCube: () => customer, relationship: 'belongsTo' as const, preferredFor: ['Customers'], on: [{ source: orders.customerId, target: customers.id }] }
+        Customers: { targetCube: target('Customers'), relationship: 'belongsTo' as const, preferredFor: ['Customers'], on: [{ source: orders.customerId, target: customers.id }] }
       }),
-      Checks: { targetCube: () => check, relationship: 'hasMany', on: [{ source: orders.id, target: checks.orderId }] }
+      Checks: { targetCube: target('Checks'), relationship: 'hasMany', on: [{ source: orders.id, target: checks.orderId }] }
     },
     dimensions: {
       id: { name: 'id', type: 'number', sql: orders.id, primaryKey: true },
@@ -151,10 +190,13 @@ function layerFor(options: {
     },
     measures: { count: { name: 'count', type: 'count', sql: orders.id } }
   })
-  const check: Cube = defineCube('Checks', {
+}
+
+function checksCube(target: Target): Cube {
+  return defineCube('Checks', {
     sql: () => ({ from: checks }),
     joins: {
-      Orders: { targetCube: () => order, relationship: 'belongsTo', on: [{ source: checks.orderId, target: orders.id }] }
+      Orders: { targetCube: target('Orders'), relationship: 'belongsTo', on: [{ source: checks.orderId, target: orders.id }] }
     },
     dimensions: {
       id: { name: 'id', type: 'number', sql: checks.id, primaryKey: true },
@@ -162,70 +204,69 @@ function layerFor(options: {
     },
     measures: {}
   })
-  const layer = new SemanticLayerCompiler({ drizzle: drizzle(client), engineType: 'sqlite' })
-  const cubes = options.customerOrders ? [customer, order, invoice, allocation, check] : [customer, invoice, allocation, order, check]
-  for (const cube of cubes) layer.registerCube(cube)
-  if (options.fullJoin) client.exec("INSERT INTO customers VALUES (2, 'South')")
-  if (options.regions) {
-    client.exec(`
-      ALTER TABLE customers ADD COLUMN region_id INTEGER DEFAULT 3;
-      ALTER TABLE orders ADD COLUMN region_id INTEGER DEFAULT 3;
-      CREATE TABLE regions (id INTEGER PRIMARY KEY, name TEXT);
-      CREATE TABLE tags (id INTEGER PRIMARY KEY, customer_id INTEGER, label TEXT);
-      INSERT INTO regions VALUES (3, 'East');
-      INSERT INTO tags VALUES (1, 1, 'vip');
-      CREATE TABLE customer_tags (customer_id INTEGER, tag_id INTEGER);
-      INSERT INTO customer_tags VALUES (1, 1), (1, 1);
-    `)
-    layer.registerCube(defineCube('Tags', {
-      sql: () => ({ from: tags }),
-      dimensions: {
-        id: { name: 'id', type: 'number', sql: tags.id, primaryKey: true },
-        label: { name: 'label', type: 'string', sql: tags.label }
+}
+
+/** Customers and orders in a region, and customers with tags */
+function registerRegions(client: Database.Database, layer: SemanticLayerCompiler, customers: CustomersTable) {
+  client.exec(`
+    ALTER TABLE customers ADD COLUMN region_id INTEGER DEFAULT 3;
+    ALTER TABLE orders ADD COLUMN region_id INTEGER DEFAULT 3;
+    CREATE TABLE regions (id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE tags (id INTEGER PRIMARY KEY, customer_id INTEGER, label TEXT);
+    INSERT INTO regions VALUES (3, 'East');
+    INSERT INTO tags VALUES (1, 1, 'vip');
+    CREATE TABLE customer_tags (customer_id INTEGER, tag_id INTEGER);
+    INSERT INTO customer_tags VALUES (1, 1), (1, 1);
+  `)
+  layer.registerCube(defineCube('Tags', {
+    sql: () => ({ from: tags }),
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: tags.id, primaryKey: true },
+      label: { name: 'label', type: 'string', sql: tags.label }
+    },
+    measures: {}
+  }))
+  layer.registerCube(defineCube('Regions', {
+    sql: () => ({ from: regions }),
+    joins: {
+      Customers: {
+        targetCube: 'Customers', relationship: 'hasMany', preferredFor: ['Invoices'],
+        on: [{ source: regions.id, target: customers.regionId }]
       },
-      measures: {}
-    }))
-    layer.registerCube(defineCube('Regions', {
-      sql: () => ({ from: regions }),
-      joins: {
-        Customers: {
-          targetCube: 'Customers', relationship: 'hasMany', preferredFor: ['Invoices'],
-          on: [{ source: regions.id, target: customers.regionId }]
-        },
-        Orders: { targetCube: 'Orders', relationship: 'hasMany', on: [{ source: regions.id, target: orders.regionId }] }
-      },
-      dimensions: {
-        id: { name: 'id', type: 'number', sql: regions.id, primaryKey: true },
-        name: { name: 'name', type: 'string', sql: regions.name }
-      },
-      measures: {}
-    }))
-  }
-  if (options.customerOrders) {
-    layer.registerCube(defineCube('CustomerAllocations', {
-      sql: () => ({ from: allocations }), dimensions: allocation.dimensions, measures: {}
-    }))
-    const lines = sqliteTable('lines', {
-      id: integer('id').primaryKey(), invoiceId: integer('invoice_id'), customerId: integer('customer_id'), sku: text('sku')
-    })
-    client.exec(`
-      CREATE TABLE lines (id INTEGER PRIMARY KEY, invoice_id INTEGER, customer_id INTEGER, sku TEXT);
-      INSERT INTO lines VALUES (1, 1, 1, 'x'), (2, 1, 1, 'x'), (3, 2, 1, 'x');
-    `)
-    layer.registerCube(defineCube('Lines', {
-      sql: () => ({ from: lines }),
-      joins: {
-        Orders: { targetCube: 'Orders', relationship: 'hasMany', on: [{ source: lines.customerId, target: orders.customerId }] },
-        Invoices: { targetCube: 'Invoices', relationship: 'belongsTo', on: [{ source: lines.invoiceId, target: invoices.id }] }
-      },
-      dimensions: {
-        id: { name: 'id', type: 'number', sql: lines.id, primaryKey: true },
-        sku: { name: 'sku', type: 'string', sql: lines.sku }
-      },
-      measures: {}
-    }))
-  }
-  return layer
+      Orders: { targetCube: 'Orders', relationship: 'hasMany', on: [{ source: regions.id, target: orders.regionId }] }
+    },
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: regions.id, primaryKey: true },
+      name: { name: 'name', type: 'string', sql: regions.name }
+    },
+    measures: {}
+  }))
+}
+
+/** A second cube on the allocations table, and invoice lines that share the customer key with orders */
+function registerLines(client: Database.Database, layer: SemanticLayerCompiler, allocation: Cube) {
+  layer.registerCube(defineCube('CustomerAllocations', {
+    sql: () => ({ from: allocations }), dimensions: allocation.dimensions, measures: {}
+  }))
+  const lines = sqliteTable('lines', {
+    id: integer('id').primaryKey(), invoiceId: integer('invoice_id'), customerId: integer('customer_id'), sku: text('sku')
+  })
+  client.exec(`
+    CREATE TABLE lines (id INTEGER PRIMARY KEY, invoice_id INTEGER, customer_id INTEGER, sku TEXT);
+    INSERT INTO lines VALUES (1, 1, 1, 'x'), (2, 1, 1, 'x'), (3, 2, 1, 'x');
+  `)
+  layer.registerCube(defineCube('Lines', {
+    sql: () => ({ from: lines }),
+    joins: {
+      Orders: { targetCube: 'Orders', relationship: 'hasMany', on: [{ source: lines.customerId, target: orders.customerId }] },
+      Invoices: { targetCube: 'Invoices', relationship: 'belongsTo', on: [{ source: lines.invoiceId, target: invoices.id }] }
+    },
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: lines.id, primaryKey: true },
+      sku: { name: 'sku', type: 'string', sql: lines.sku }
+    },
+    measures: {}
+  }))
 }
 
 const shipped: Filter = { member: 'Orders.status', operator: 'equals', values: ['shipped'] }

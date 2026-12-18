@@ -134,6 +134,33 @@ describe('measure and dimension order invariance with repeated totals', () => {
   const TOTAL_HOURS = 'TimeEntries.totalHours'
   const ALLOCATION = 'TimeEntries.allocationType'
 
+  const entriesByType = (entries: JoinedTimeEntry[]) => {
+    const byType = new Map<string, JoinedTimeEntry[]>()
+    for (const entry of entries) {
+      const key = String(entry.allocationType)
+      const list = byType.get(key)
+      if (list) list.push(entry)
+      else byType.set(key, [entry])
+    }
+    return byType
+  }
+
+  /** Each selected measure of the row is the total of its group's entries, counting each department's budget and employee's salary once. */
+  const expectGroupTotals = (row: Record<string, unknown>, group: JoinedTimeEntry[], measures: string[]) => {
+    if (measures.includes(BUDGET)) {
+      expect(Number(row[BUDGET])).toBe(sumUnique(group, r => r.departmentId, r => r.budget))
+    }
+    if (measures.includes(SALARY)) {
+      expect(Number(row[SALARY])).toBe(sumUnique(group, r => r.employeeId, r => r.salary))
+    }
+    if (measures.includes(TOTAL_HOURS)) {
+      expect(Number(row[TOTAL_HOURS])).toBeCloseTo(sumNumbers(group.map(r => r.hours)), 3)
+    }
+    if (measures.includes(AVG_HOURS)) {
+      expect(Number(row[AVG_HOURS])).toBeCloseTo(sumNumbers(group.map(r => r.hours)) / group.length, 3)
+    }
+  }
+
   it('counts work by the employees who booked time to a department', async () => {
     const lines = 'Productivity.avgLinesOfCode'
     const department = 'Departments.name'
@@ -201,13 +228,7 @@ describe('measure and dimension order invariance with repeated totals', () => {
   ])('computes meetings budget 2,290,000 and exact group totals for measure order %j', async measures => {
     const rows = await run({ measures, dimensions: [ALLOCATION] })
 
-    const byType = new Map<string, JoinedTimeEntry[]>()
-    for (const entry of org1Entries) {
-      const key = String(entry.allocationType)
-      const list = byType.get(key)
-      if (list) list.push(entry)
-      else byType.set(key, [entry])
-    }
+    const byType = entriesByType(org1Entries)
 
     // No multiplied or dropped groups
     expect(rows).toHaveLength(byType.size)
@@ -217,18 +238,7 @@ describe('measure and dimension order invariance with repeated totals', () => {
       const type = String(row[ALLOCATION])
       const group = byType.get(type)
       expect(group, `unexpected group ${type}`).toBeDefined()
-      if (measures.includes(BUDGET)) {
-        expect(Number(row[BUDGET])).toBe(sumUnique(group!, r => r.departmentId, r => r.budget))
-      }
-      if (measures.includes(SALARY)) {
-        expect(Number(row[SALARY])).toBe(sumUnique(group!, r => r.employeeId, r => r.salary))
-      }
-      if (measures.includes(TOTAL_HOURS)) {
-        expect(Number(row[TOTAL_HOURS])).toBeCloseTo(sumNumbers(group!.map(r => r.hours)), 3)
-      }
-      if (measures.includes(AVG_HOURS)) {
-        expect(Number(row[AVG_HOURS])).toBeCloseTo(sumNumbers(group!.map(r => r.hours)) / group!.length, 3)
-      }
+      expectGroupTotals(row, group!, measures)
     }
 
     const meetings = rows.find(row => row[ALLOCATION] === 'meetings')

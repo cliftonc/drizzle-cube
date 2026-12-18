@@ -92,6 +92,14 @@ const titled = (cases: Case[]) => cases.map(test => {
 
 const calendarDay = (value: unknown) => (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10)
 
+const outsideRange = (day: string, dateRange: Case['dateRange']) => dateRange && (day < dateRange[0] || day > dateRange[1])
+
+/** The time group of a day: none without a granularity, else the day or the first day of its quarter or year. */
+const timeBucket = (day: string, granularity: Case['granularity']) => {
+  const month = granularity === 'quarter' ? 1 + 3 * Math.floor((Number(day.slice(5, 7)) - 1) / 3) : 1
+  return granularity ? [granularity === 'day' ? day : `${day.slice(0, 4)}-${String(month).padStart(2, '0')}-01`] : []
+}
+
 describe('totals of cubes that repeat each other\'s rows', () => {
   let executor: TestExecutor
   let close: (() => void) | undefined
@@ -167,11 +175,9 @@ describe('totals of cubes that repeat each other\'s rows', () => {
     const groups = new Map<string, ChildRow[]>()
     for (const row of children[child]) {
       const day = calendarDay(row.day)
-      if (dateRange && (day < dateRange[0] || day > dateRange[1])) continue
+      if (outsideRange(day, dateRange)) continue
       if ((withCode && !(Number(row.lines) > 0)) || (readsDepartments && row.department === null)) continue
-      const month = granularity === 'quarter' ? 1 + 3 * Math.floor((Number(day.slice(5, 7)) - 1) / 3) : 1
-      const bucket = granularity ? [granularity === 'day' ? day : `${day.slice(0, 4)}-${String(month).padStart(2, '0')}-01`] : []
-      const key = [...dimensions.map(dimension => String(DIMENSIONS[dimension](row))), ...bucket].join()
+      const key = [...dimensions.map(dimension => String(DIMENSIONS[dimension](row))), ...timeBucket(day, granularity)].join()
       groups.set(key, [...groups.get(key) ?? [], row])
     }
     return groups

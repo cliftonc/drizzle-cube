@@ -52,15 +52,33 @@ interface LibraryOptions {
   oneWay?: boolean
 }
 
-/** A library: branches have members, who borrow items from a shelf, earn badges, join clubs and can have a card. */
-function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions = {}) {
+const org = (ctx: QueryContext) => Number(ctx.securityContext.org)
+
+/** The tables of members and their club memberships, which a library can rename or alias */
+function memberTables(options: LibraryOptions) {
   const memberships = sqliteTable(options.membershipsTable ?? 'memberships', { club: text(), member: text(), org: integer() })
   const membersTable = sqliteTable(options.membersTable ?? 'members', {
     id: text().primaryKey(), org: integer(), branch: text(), dues: integer()
   })
   const members = options.membersAlias ? aliasedTable(membersTable, options.membersAlias) : membersTable
-  const org = (ctx: QueryContext) => Number(ctx.securityContext.org)
-  layer.registerCube(defineCube('Branches', {
+  return { memberships, members }
+}
+type MemberTables = ReturnType<typeof memberTables>
+
+/** A library: branches have members, who borrow items from a shelf, earn badges, join clubs and can have a card. */
+function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions = {}) {
+  const tables = memberTables(options)
+  layer.registerCube(branchesCube(options, tables))
+  layer.registerCube(membersCube(options, tables))
+  layer.registerCube(loansCube(options, tables))
+  layer.registerCube(shelvesCube(options))
+  layer.registerCube(cardsCube())
+  layer.registerCube(clubsCube(options, tables))
+  layer.registerCube(badgesCube(options, tables))
+}
+
+function branchesCube(options: LibraryOptions, { members }: MemberTables) {
+  return defineCube('Branches', {
     sql: ctx => ({ from: branches, where: eq(branches.org, org(ctx)) }),
     dimensions: {
       id: { name: 'id', type: 'string', sql: branches.id, primaryKey: true },
@@ -73,31 +91,35 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
       lowest: { name: 'lowest', type: 'min', sql: branches.budget }
     },
     joins: { Members: { targetCube: 'Members', relationship: options.oneMemberPerBranch ? 'hasOne' : 'hasMany', on: [{ source: branches.id, target: members.branch }] } }
-  }))
-  const memberLoans: CubeJoin = {
-    targetCube: 'Loans', relationship: 'hasMany', sqlJoinType: options.requireLoan ? 'inner' : undefined,
-    on: [{ source: members.id, target: loans.member, as: options.loanJoin }]
+  })
+}
+
+/** The members a context sees, by the library's member scope */
+function memberFilter(options: LibraryOptions, { members }: MemberTables, ctx: QueryContext) {
+  const own = eq(members.org, org(ctx))
+  if (options.isAdmin && !options.isAdmin(ctx.securityContext)) return and(own, eq(members.branch, 'north'))
+  switch (options.memberScope) {
+    case 'north': return and(eq(members.branch, 'north'), own, isNotNull(members.id))
+    case 'self': return and(own, eq(members.id, String(ctx.securityContext.memberId)))
+    case 'user': return and(own, eq(members.id, userId(ctx)))
+    case 'or': return or(own, gt(members.dues, 0))
+    case 'not': return not(own)
+    default: return options.sharedMembers ? sql`${members.org} = ${org(ctx)} or ${members.org} is null` : own
   }
-  const memberFilter = (ctx: QueryContext) => {
-    const own = eq(members.org, org(ctx))
-    if (options.isAdmin && !options.isAdmin(ctx.securityContext)) return and(own, eq(members.branch, 'north'))
-    switch (options.memberScope) {
-      case 'north': return and(eq(members.branch, 'north'), own, isNotNull(members.id))
-      case 'self': return and(own, eq(members.id, String(ctx.securityContext.memberId)))
-      case 'user': {
-        const user = ctx.securityContext.user
-        if (!user || typeof user !== 'object' || !('id' in user)) throw new Error('Missing user')
-        return and(own, eq(members.id, String(user.id)))
-      }
-      case 'or': return or(own, gt(members.dues, 0))
-      case 'not': return not(own)
-      default: return options.sharedMembers ? sql`${members.org} = ${org(ctx)} or ${members.org} is null` : own
-    }
-  }
-  layer.registerCube(defineCube('Members', {
+}
+
+function userId(ctx: QueryContext): string {
+  const user = ctx.securityContext.user
+  if (!user || typeof user !== 'object' || !('id' in user)) throw new Error('Missing user')
+  return String(user.id)
+}
+
+function membersCube(options: LibraryOptions, tables: MemberTables) {
+  const { members } = tables
+  return defineCube('Members', {
     sql: ctx => ({
       from: members,
-      where: memberFilter(ctx),
+      where: memberFilter(options, tables, ctx),
       joins: options.onlyCardHolders ? [{ table: cards, type: 'inner', on: eq(cards.member, members.id) }] : undefined
     }),
     dimensions: {
@@ -120,24 +142,35 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
         windowConfig: { measure: 'dues', orderBy: [{ field: 'dues', direction: 'desc' }] }
       }
     },
-    joins: options.requireLoan === 'onlyJoin' ? { Loans: memberLoans } : {
-      ...options.oneWay ? {} : {
-        Branches: { targetCube: 'Branches', relationship: 'belongsTo', on: [{ source: members.branch, target: branches.id }] }
-      },
-      ...options.clubByKind ? {} : { Loans: memberLoans },
-      Cards: { targetCube: 'Cards', relationship: options.shelfLoans ? 'hasMany' : 'hasOne', on: [{ source: members.id, target: cards.member }] },
-      Clubs: {
-        targetCube: 'Clubs', relationship: 'belongsToMany', on: [],
-        through: {
-          table: memberships,
-          securitySql: options.secureMemberships ? ctx => eq(memberships.org, Number(ctx.org)) : undefined,
-          sourceKey: [{ source: members.id, target: memberships.member }],
-          targetKey: [{ source: memberships.club, target: clubs.id }]
-        }
+    joins: memberJoins(options, tables)
+  })
+}
+
+function memberJoins(options: LibraryOptions, { members, memberships }: MemberTables): Record<string, CubeJoin> {
+  const memberLoans: CubeJoin = {
+    targetCube: 'Loans', relationship: 'hasMany', sqlJoinType: options.requireLoan ? 'inner' : undefined,
+    on: [{ source: members.id, target: loans.member, as: options.loanJoin }]
+  }
+  return options.requireLoan === 'onlyJoin' ? { Loans: memberLoans } : {
+    ...options.oneWay ? {} : {
+      Branches: { targetCube: 'Branches', relationship: 'belongsTo', on: [{ source: members.branch, target: branches.id }] }
+    },
+    ...options.clubByKind ? {} : { Loans: memberLoans },
+    Cards: { targetCube: 'Cards', relationship: options.shelfLoans ? 'hasMany' : 'hasOne', on: [{ source: members.id, target: cards.member }] },
+    Clubs: {
+      targetCube: 'Clubs', relationship: 'belongsToMany', on: [],
+      through: {
+        table: memberships,
+        securitySql: options.secureMemberships ? ctx => eq(memberships.org, Number(ctx.org)) : undefined,
+        sourceKey: [{ source: members.id, target: memberships.member }],
+        targetKey: [{ source: memberships.club, target: clubs.id }]
       }
     }
-  }))
-  layer.registerCube(defineCube('Loans', {
+  }
+}
+
+function loansCube(options: LibraryOptions, { members }: MemberTables) {
+  return defineCube('Loans', {
     sql: ctx => ({ from: loans, where: eq(loans.org, org(ctx)) }),
     dimensions: {
       id: { name: 'id', type: 'string', sql: loans.id, primaryKey: true },
@@ -167,8 +200,11 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
         Clubs: { targetCube: 'Clubs', relationship: 'belongsTo', on: [{ source: loans.kind, target: clubs.id }] }
       }
     }
-  }))
-  layer.registerCube(defineCube('Shelves', {
+  })
+}
+
+function shelvesCube(options: LibraryOptions) {
+  return defineCube('Shelves', {
     sql: ctx => ({
       from: shelves,
       where: options.scopedShelves ? eq(shelves.org, org(ctx)) : options.positiveSizes ? gt(shelves.size, 0) : undefined
@@ -182,8 +218,11 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
       avgSize: { name: 'avgSize', type: 'avg', sql: shelves.size },
       size: { name: 'size', type: 'sum', sql: shelves.size }
     }
-  }))
-  layer.registerCube(defineCube('Cards', {
+  })
+}
+
+function cardsCube() {
+  return defineCube('Cards', {
     sql: () => ({ from: cards }),
     dimensions: { id: { name: 'id', type: 'string', sql: cards.id, primaryKey: true } },
     measures: {
@@ -191,8 +230,11 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
       highest: { name: 'highest', type: 'max', sql: cards.credit },
       credits: { name: 'credits', type: 'countDistinct', sql: sql`coalesce(${cards.credit}, 0)` }
     }
-  }))
-  layer.registerCube(defineCube('Clubs', {
+  })
+}
+
+function clubsCube(options: LibraryOptions, { members }: MemberTables) {
+  return defineCube('Clubs', {
     sql: ctx => ({
       from: clubs,
       where: options.sharedClubs === 'paid' ? gt(clubs.fee, 0) : options.sharedClubs ? undefined : eq(clubs.org, org(ctx))
@@ -206,9 +248,12 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
     joins: options.clubChair
       ? { Members: { targetCube: 'Members', relationship: 'belongsTo', on: [{ source: clubs.chair, target: members.id }] } }
       : {}
-  }))
+  })
+}
+
+function badgesCube(options: LibraryOptions, { members }: MemberTables) {
   const awards = options.awardsAlias ? aliasedTable(awardsTable, options.awardsAlias) : awardsTable
-  layer.registerCube(defineCube('Badges', {
+  return defineCube('Badges', {
     sql: ctx => ({
       from: badges,
       where: options.memberScope === 'north' ? and(eq(badges.org, org(ctx)), isNotNull(badges.id)) : eq(badges.org, org(ctx)),
@@ -223,7 +268,32 @@ function registerLibrary(layer: SemanticLayerCompiler, options: LibraryOptions =
       members: { name: 'members', type: 'countDistinct', sql: awards.member }
     },
     joins: { Members: { targetCube: 'Members', relationship: 'belongsTo', on: [{ source: awards.member, target: members.id }] } }
-  }))
+  })
+}
+
+// Parents and children whose keys match by case, type affinity, both parts of a key or the child's collation, or children without a key
+
+function keyTables(kind: string) {
+  const numeric = kind === 'affinity'
+  const keyless = kind === 'keyless'
+  const parents = sqliteTable('parents', { id: numeric ? integer().primaryKey() : text().primaryKey(), org: integer() })
+  const children = sqliteTable('children', { id: keyless ? integer().notNull() : integer().primaryKey(), parent: text(), org: integer() })
+  return { parents, children }
+}
+
+function createKeyTables(kind: string) {
+  const numeric = kind === 'affinity'
+  const childCollation = kind === 'child collation'
+  const keyless = kind === 'keyless'
+  return `CREATE TABLE parents (id ${numeric ? 'INTEGER' : childCollation || keyless ? 'TEXT' : 'TEXT COLLATE NOCASE'} PRIMARY KEY, org INTEGER);
+      CREATE TABLE children (id INTEGER ${keyless ? 'NOT NULL' : 'PRIMARY KEY'}, parent TEXT ${childCollation ? 'COLLATE NOCASE' : ''}, org INTEGER);`
+}
+
+function insertKeyRows(kind: string) {
+  const numeric = kind === 'affinity'
+  const keyless = kind === 'keyless'
+  return `INSERT INTO parents VALUES (${numeric ? "1" : "'A'"}, 1), (${numeric ? "2" : "'B'"}, 1);
+      INSERT INTO children VALUES (1, '${numeric ? "1" : "A"}', 1), (2, '${numeric ? "01" : keyless ? "A" : "a"}', 1);`
 }
 
 describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known rows', () => {
@@ -805,16 +875,12 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     { kind: 'keyless', childrenCount: 2 }
   ])('counts each parent once across matching keys %j', async ({ kind, childrenCount, preferred, oneWay, inferred }) => {
     const numeric = kind === 'affinity'
-    const childCollation = kind === 'child collation'
     const keyless = kind === 'keyless'
     const preferredFor = preferred ? ['Parents'] : undefined
-    const parents = sqliteTable('parents', { id: numeric ? integer().primaryKey() : text().primaryKey(), org: integer() })
-    const children = sqliteTable('children', { id: keyless ? integer().notNull() : integer().primaryKey(), parent: text(), org: integer() })
+    const { parents, children } = keyTables(kind)
     db.exec(`
-      CREATE TABLE parents (id ${numeric ? 'INTEGER' : childCollation || keyless ? 'TEXT' : 'TEXT COLLATE NOCASE'} PRIMARY KEY, org INTEGER);
-      CREATE TABLE children (id INTEGER ${keyless ? 'NOT NULL' : 'PRIMARY KEY'}, parent TEXT ${childCollation ? 'COLLATE NOCASE' : ''}, org INTEGER);
-      INSERT INTO parents VALUES (${numeric ? "1" : "'A'"}, 1), (${numeric ? "2" : "'B'"}, 1);
-      INSERT INTO children VALUES (1, '${numeric ? "1" : "A"}', 1), (2, '${numeric ? "01" : keyless ? "A" : "a"}', 1);
+      ${createKeyTables(kind)}
+      ${insertKeyRows(kind)}
     `)
     const on: CubeJoin['on'] = [{ source: parents.id, target: children.parent }]
     if (kind === 'composite') on.push({ source: parents.org, target: children.org })

@@ -159,9 +159,7 @@ function reference(rows: Row[], type: Measure['type'], config: Config & { measur
     const part = rows.filter(other => partitionOf(other) === partitionOf(row)).sort(compare)
     const at = part.indexOf(row), values = part.map(other => read(other, config.measure)), current = values[at]
     const peersEnd = part.findLastIndex(other => compare(other, row) === 0)
-    const { frame } = config
-    const from = !frame || frame.start === 'unbounded' ? 0 : Math.max(0, at - frame.start)
-    const to = !frame ? peersEnd : frame.end === 'unbounded' ? part.length - 1 : frame.end === 'current' ? at : at + frame.end
+    const [from, to] = frameBounds(config.frame, at, peersEnd, part.length)
     const framed = values.slice(from, to + 1)
     const offset = config.offset ?? 1
     const small = Math.floor(part.length / (config.nTile ?? 4)), large = part.length % (config.nTile ?? 4)
@@ -178,12 +176,24 @@ function reference(rows: Row[], type: Measure['type'], config: Config & { measur
       movingAvg: () => { const total = sum(framed); return total === null ? null : total / framed.filter(value => value !== null).length }
     } as Record<string, () => number | null>)[type]()
     const operation = config.operation ?? (type === 'lag' || type === 'lead' ? 'difference' : 'raw')
-    if (operation === 'raw') return result
-    if (current === null || result === null) return null
-    if (operation === 'difference') return current - result
-    if (result === 0) return null
-    return operation === 'ratio' ? current / result : (current - result) / result * 100
+    return applyOperation(operation, current, result)
   })
+}
+
+/** The first and last row of the frame. Without a frame it ends at the row's last peer. */
+function frameBounds(frame: Config['frame'], at: number, peersEnd: number, size: number): [number, number] {
+  const from = !frame || frame.start === 'unbounded' ? 0 : Math.max(0, at - frame.start)
+  const to = !frame ? peersEnd : frame.end === 'unbounded' ? size - 1 : frame.end === 'current' ? at : at + frame.end
+  return [from, to]
+}
+
+/** The window's result as is, or the row's own value compared with it. */
+function applyOperation(operation: NonNullable<Config['operation']>, current: number | null, result: number | null): number | null {
+  if (operation === 'raw') return result
+  if (current === null || result === null) return null
+  if (operation === 'difference') return current - result
+  if (result === 0) return null
+  return operation === 'ratio' ? current / result : (current - result) / result * 100
 }
 
 describe('Window measures against a reference', () => {

@@ -46,14 +46,17 @@ async function createCubes(rule: Rule, limits: Limits, grants: Grant[] = [], ali
   const employees = aliased ? aliasedTable(schema.employees, 'people') : schema.employees
   const org = (ctx: QueryContext) => ctx.securityContext.organisationId
 
+  /** The employees of the organisation in a team, or only those who lead one. */
+  const grantedEmployees = (ctx: QueryContext, leadsOnly: boolean) => ctx.db.select({ id: employeeTeams.employeeId }).from(employeeTeams)
+    .where(and(eq(employeeTeams.organisationId, org(ctx)), leadsOnly ? eq(employeeTeams.role, 'lead') : undefined))
+
   const limit = (name: keyof Limits, ctx: QueryContext, employeeId: any, where: SQL, visible?: SQL): Omit<BaseQueryDefinition, 'from'> => {
     if (rule === 'none' || !limits[name]) {
       return { where }
     }
     const leadsOnly = limits[name] !== 'member'
     if (rule === 'subquery' || rule === 'joinSubquery') {
-      const granted = ctx.db.select({ id: employeeTeams.employeeId }).from(employeeTeams)
-        .where(and(eq(employeeTeams.organisationId, org(ctx)), leadsOnly ? eq(employeeTeams.role, 'lead') : undefined))
+      const granted = grantedEmployees(ctx, leadsOnly)
       return rule === 'subquery'
         ? { where: and(visible, inArray(employeeId, granted)) } // the subquery alone, as it already limits the organisation
         : { where, joins: [{ table: grantees, type: 'inner', on: and(eq(grantees.id, employeeId), inArray(grantees.id, granted), visible)! }] }
