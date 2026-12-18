@@ -80,6 +80,15 @@ interface AliasedRelationNames {
   alias: string
 }
 
+/** Drizzle wraps an aliased column's table again. Views also expose columns through table proxies. */
+export function ownsColumn(relation: QueryableRelation, table: Table): boolean {
+  if (relation === table) return true
+  const owner = aliasedRelationNames(table)
+  if (!owner) return false
+  const candidate = aliasedRelationNames(relation, true)
+  return candidate?.alias === owner.alias && candidate.schema === owner.schema && candidate.originalName === owner.originalName
+}
+
 /**
  * Read Drizzle's runtime alias metadata, which its public typings omit. Table
  * metadata lives on symbols Drizzle registers globally (`Symbol.for`); a view's

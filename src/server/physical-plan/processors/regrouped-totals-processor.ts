@@ -9,7 +9,7 @@ import type { BaseQueryDefinition, Cube, Filter, FilterCondition, Measure, Physi
 import { canPassWithoutRecord, MISSING_ROW_OPERATORS, resultWithoutRecord } from '../../logical-plan/existence-joins.js'
 import { sqliteKeyCanMatchSeveralRows } from '../../logical-plan/sqlite-join-keys.js'
 import { refusal } from '../../validation-diagnostic.js'
-import { missingRow } from '../join-relation.js'
+import { missingRow, ownsColumn } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
 import { filterReadsOnly } from './joins-processor.js'
 import { groupKeys, measureOf, measuresInFilters, neededTotals, selectMergedTotals, totalsNames, type TotalsGroup } from './merged-totals.js'
@@ -544,7 +544,7 @@ function linksOfRecords(key: ReturnType<typeof getRecordKey>, base: BaseQueryDef
 /** True when an expression reads a table, also by its name in SQL text. */
 function reads(value: unknown, table: Table): boolean {
   if (Array.isArray(value)) return value.some(item => reads(item, table))
-  if (is(value, Column)) return value.table === table
+  if (is(value, Column)) return ownsColumn(table, value.table)
   if (is(value, SQL)) return reads(value.queryChunks, table)
   const name = getTableName(table).toLowerCase()
   if (is(value, Name)) return value.value.toLowerCase() === name

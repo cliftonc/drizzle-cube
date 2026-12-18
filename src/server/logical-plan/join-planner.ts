@@ -153,7 +153,7 @@ export class JoinPlanner {
     query: SemanticQuery,
     isPreAggregated: (cubeName: string, joins: PlannedJoin[]) => boolean
   ): PlannedJoin[] {
-    const targetOf = (joinDef: CubeJoin) => resolveCubeReference(joinDef.targetCube, cubes)?.name
+    const resolver = this.resolverCache.get(cubes)
     const grouped = collectDimensionCubeNames({ ...query, filters: undefined }, '')
     const measured = new Set(query.measures?.map(member => member.split('.')[0]))
     const moved = new Set<string>()
@@ -168,11 +168,10 @@ export class JoinPlanner {
       if (planned.sourceCubeName === cube.name || routeTo(routed, cube.name).some(join => join.target.cube === other)) continue
       // A group needs a link to one record: with many, such as a company's offices and its staff, every office would
       // get all of them. A filter asks only whether one of the records that the cube's own link leads to passes.
-      const own = Object.values(cube.joins ?? {}).find(joinDef => targetOf(joinDef) === other.name && (leadsToOne(joinDef.relationship) || !grouped.has(other.name)))
-      const declared = own ?? Object.values(other.joins ?? {}).find(joinDef => targetOf(joinDef) === cube.name && leadsToOne(reverseRelationship(joinDef.relationship)))
-      if (!declared || !isPreAggregated(cube.name, routed) || isPreAggregated(planned.sourceCubeName, routed)) continue
+      const step = resolver.findSubtotalJoin(cube.name, other.name, !grouped.has(other.name))
+      if (!step || !isPreAggregated(cube.name, routed) || isPreAggregated(planned.sourceCubeName, routed)) continue
       moved.add(other.name)
-      const join = this.buildJoinRef(other, other.name, cube.name, declared, !own)
+      const join = this.buildJoinRef(other, other.name, cube.name, step.joinDef, step.reversed)
       routed = routed.map(each => each === planned ? join : each)
     }
     if (moved.size === 0) return joins

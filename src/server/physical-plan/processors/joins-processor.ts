@@ -25,7 +25,7 @@ import type {
   QueryContext
 } from '../../types/index.js'
 import { JoinedTables, type SharedRow } from '../joined-tables.js'
-import { aliasedRelationNames, cubeJoinRelation, fromItem, joinRelation } from '../join-relation.js'
+import { cubeJoinRelation, fromItem, joinRelation, ownsColumn } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
 import { applyJoinByType, hasRowPreservingJoin } from './shared.js'
 import { conditionInJoin, resolveSqlExpression, resolveCubeBase, resolveJunctionSecurity } from '../../cube-utils.js'
@@ -358,15 +358,7 @@ function chunkReadsOnly(chunk: unknown, relations: readonly QueryableRelation[])
     return filterReadsOnly(chunk, relations)
   }
   if (is(chunk, Column)) {
-    if (relations.includes(chunk.table)) return true
-    // Drizzle wraps the table again when reading an aliased column. A view's
-    // columns also point to table proxies under the name of the view.
-    const owner = aliasedRelationNames(chunk.table)
-    return Boolean(owner && relations.some(relation => {
-      const candidate = aliasedRelationNames(relation, true)
-      return candidate && candidate.alias === owner.alias && candidate.schema === owner.schema &&
-        candidate.originalName === owner.originalName
-    }))
+    return relations.some(relation => ownsColumn(relation, chunk.table))
   }
   if (is(chunk, Param)) {
     return bindsValue(chunk)

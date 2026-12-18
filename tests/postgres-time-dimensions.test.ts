@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { eq, sql, type SQL } from 'drizzle-orm'
+import { aliasedTable, eq, sql, type SQL } from 'drizzle-orm'
 import { date, integer, pgTable, primaryKey, QueryBuilder, text, timestamp } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
@@ -93,10 +93,10 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     type LinkKeys = NonNullable<CubeJoin['through']>['sourceKey']
     const byVisitId: LinkKeys = [{ source: visits.id, target: links.visitId }]
     const byEventId: LinkKeys = [{ source: links.eventId, target: events.id }]
-    const linkedEvents = (securitySql?: () => SQL, sourceKey = byVisitId, targetKey = byEventId): CubeJoin => ({
+    const linkedEvents = (securitySql?: () => SQL, sourceKey = byVisitId, targetKey = byEventId, table = links): CubeJoin => ({
       targetCube: 'Events', relationship: 'belongsToMany', on: [],
       through: {
-        table: links,
+        table,
         sourceKey,
         targetKey,
         securitySql
@@ -124,6 +124,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       }))
     }
     const feeLines = { table: fees, type: 'inner' as const, on: eq(visits.id, fees.visitId) }
+    const attended = aliasedTable(links, 'attended')
     const line = { name: 'line', type: 'number' as const, sql: fees.amount }
     const variants: Record<string, {
       joins?: BaseQueryDefinition['joins'], where?: SQL, link?: CubeJoin, dimensions?: Record<string, Dimension>
@@ -135,6 +136,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
           linkedEvent: { name: 'linkedEvent', type: 'number', sql: sql`(${new QueryBuilder().select({ id: events.id }).from(events).where(eq(events.id, links.eventId))})` }
         }
       },
+      AliasedLinks: { link: linkedEvents(undefined, [{ source: visits.id, target: attended.visitId }], [{ source: attended.eventId, target: events.id }], attended) },
       OwnLinks: { link: linkedEvents(() => eq(links.tenant, 7)) },
       MatchingLinks: { link: linkedEvents(() => eq(links.tenant, visits.tenant)) },
       FullLinks: { link: { ...linkedEvents(() => eq(links.tenant, 7)), sqlJoinType: 'full' } },
@@ -159,7 +161,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
         measures: {
           count: { name: 'count', type: 'count', sql: visits.id },
           fees: { name: 'fees', type: 'sum', sql: fees.amount },
-          weighted: { name: 'weighted', type: 'sum', sql: sql`${fees.amount} * ${links.eventId}` },
+          weighted: { name: 'weighted', type: 'sum', sql: sql`${fees.amount} * ${name === 'AliasedLinks' ? attended.eventId : links.eventId}` },
           weightedByName: { name: 'weightedByName', type: 'sum', sql: sql`${fees.amount} * UTC_BUCKET_LINKS.event_id` },
           weightedById: { name: 'weightedById', type: 'sum', sql: sql`${fees.amount} * ${sql.identifier('utc_bucket_links')}.event_id` }
         }
@@ -389,7 +391,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     expect(scalar.data).toEqual([totals])
   })
 
-  it.each(['AllLinks', 'JoiningLinks', 'LinkFilter', 'BothLinks'])('uses the event in one measure without repeating plain fees in %s', async cube => {
+  it.each(['AllLinks', 'JoiningLinks', 'LinkFilter', 'BothLinks', 'AliasedLinks'])('uses the event in one measure without repeating plain fees in %s', async cube => {
     const measures = [`${cube}.fees`, `${cube}.weighted`, 'Events.count', 'WallSchedule.amount']
     const result = await compiler.execute({ measures }, { organisationId: 3 })
     expect(result.data).toEqual([{

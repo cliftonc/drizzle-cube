@@ -160,6 +160,44 @@ const visitsCube: Cube = defineCube('Visits', {
   measures: count(visits.id)
 })
 
+it('uses the preferred team of the job when rerouting a client subtotal, in either declaration order', async () => {
+  const teams = sqliteTable('teams', record())
+  const clients = sqliteTable('clients', { ...record(), team: integer('team') })
+  const jobs = sqliteTable('jobs', { ...record(), client: integer('client'), team: integer('team'), assigned: integer('assigned') })
+  const teamOf = (source: AnySQLiteColumn) => ({
+    targetCube: 'Teams', relationship: 'belongsTo' as const, on: [{ source, target: teams.id }]
+  })
+  const defaultTeam = teamOf(jobs.team)
+  const assigned = { ...teamOf(jobs.assigned), preferredFor: ['Teams'] }
+  const sqlite = new Database(':memory:')
+  try {
+    sqlite.exec(`
+      create table teams (id integer primary key, organisation_id integer);
+      create table clients (id integer primary key, organisation_id integer, team integer);
+      create table jobs (id integer primary key, organisation_id integer, client integer, team integer, assigned integer);
+      insert into teams values (20, 1), (21, 1), (30, 1);
+      insert into clients values (1, 1, 30);
+      insert into jobs values (10, 1, 1, 20, 21), (11, 2, 1, 21, 20);
+    `)
+    for (const joins of [{ defaultTeam, assigned }, { assigned, defaultTeam }]) {
+      const layer = new SemanticLayerCompiler({ drizzle: drizzle(sqlite), engineType: 'sqlite' })
+      layer.registerCube(defineCube('Clients', {
+        sql: forOrganisation(clients), dimensions: { id: id(clients.id) }, measures: count(clients.id),
+        joins: {
+          jobs: { targetCube: 'Jobs', relationship: 'hasMany', on: [{ source: clients.id, target: jobs.client }] },
+          team: teamOf(clients.team)
+        }
+      }))
+      layer.registerCube(defineCube('Jobs', { sql: forOrganisation(jobs), dimensions: { id: id(jobs.id) }, measures: count(jobs.id), joins }))
+      layer.registerCube(defineCube('Teams', { sql: forOrganisation(teams), dimensions: { id: id(teams.id) }, measures: count(teams.id) }))
+      const { data } = await layer.execute({ dimensions: ['Clients.id', 'Teams.id'], measures: ['Jobs.count'] }, org1)
+      expect(data).toEqual([{ 'Clients.id': 1, 'Teams.id': 21, 'Jobs.count': 1 }])
+    }
+  } finally {
+    sqlite.close()
+  }
+})
+
 it.each([
   ['fullJoin', [[1, 2, 1], [2, 1, 0], [3, 0, 1]]],
   ['leftJoin', [[1, 2, 1], [2, 1, 0]]],

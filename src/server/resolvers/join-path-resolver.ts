@@ -172,6 +172,13 @@ export class JoinPathResolver {
     return null
   }
 
+  /** Follow the same preferred links when a subtotal replaces part of a route. */
+  findSubtotalJoin(fromCube: string, toCube: string, filterOnly: boolean): InternalJoinPathStep | undefined {
+    return this.neighbourSteps(fromCube, false).find(({ nextCube, step }) =>
+      nextCube === toCube && (leadsToOne(step) || (filterOnly && !step.reversed))
+    )?.step
+  }
+
   /**
    * Enumerate the neighbouring cubes reachable from `currentCube` in one hop,
    * yielding the resulting join step. Forward edges (outgoing joins) come first,
