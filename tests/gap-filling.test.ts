@@ -3,7 +3,7 @@
  * Tests the fillMissingDates functionality for time series queries
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { createTestDatabaseExecutor } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 import { QueryExecutor } from '../src/server/executor'
@@ -290,11 +290,18 @@ describe('Gap Filling', () => {
       const data = Array.from({ length: 12 }, (_, region) => [start, end].map(date => ({
         'Sales.region': region, 'Sales.date': date, 'Sales.revenue': 7
       }))).flat()
-      const result = fillTimeSeriesGaps(data, {
-        timeDimensionKey: 'Sales.date', granularity: 'hour', dateRange: [new Date(start), new Date(end)],
-        fillValue: 0, measures: ['Sales.revenue'], dimensions: ['Sales.region']
-      })
-      expect(result).toBe(data)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const result = fillTimeSeriesGaps(data, {
+          timeDimensionKey: 'Sales.date', granularity: 'hour', dateRange: [new Date(start), new Date(end)],
+          fillValue: 0, measures: ['Sales.revenue'], dimensions: ['Sales.region']
+        })
+        expect(result).toBe(data)
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('100000-row limit'))
+      } finally {
+        warn.mockRestore()
+      }
     })
 
     it('should return data unmodified (not truncate) when the range exceeds the bucket cap', () => {

@@ -15,7 +15,22 @@
  * ungrouped (row-level) queries expect.
  */
 
-import type { Filter, SemanticQuery, TimeDimension } from '../types/index.js'
+import type { Cube, Filter, SemanticQuery, TimeDimension } from '../types/index.js'
+
+/** A range without a granularity becomes an inDateRange filter. An OR
+ * requires a dated record only when every alternative requires one. */
+export function requiresDateMatch(cube: Cube, query: SemanticQuery): boolean {
+  const onDimension = (member: string) => {
+    const [name, field] = member.split('.')
+    return name === cube.name && Boolean(cube.dimensions[field])
+  }
+  const required = (filter: Filter): boolean => {
+    if ('and' in filter && filter.and) return filter.and.some(required)
+    if ('or' in filter && filter.or) return filter.or.length > 0 && filter.or.every(required)
+    return 'member' in filter && filter.operator === 'inDateRange' && onDimension(filter.member)
+  }
+  return Boolean(query.timeDimensions?.some(td => td.dateRange && onDimension(td.dimension)) || query.filters?.some(required))
+}
 
 /** Whether a timeDimension only restricts the date range (no granularity, no comparison). */
 export function isFilterOnlyTimeDimension(timeDimension: TimeDimension): boolean {

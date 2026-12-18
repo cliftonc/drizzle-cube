@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 
+import { getLocale, loadLocale, t } from '../src/i18n/runtime'
 import { CTEBuilder } from '../src/server/builders/cte-builder'
 import { getTestSchema } from './helpers/test-database'
 import type { Cube, PhysicalQueryPlan } from '../src/server/types'
@@ -15,7 +16,7 @@ function renderSql(sqlExpr: any): string {
 }
 
 describe('CTEBuilder CTE-to-CTE join rewriting', () => {
-  it('uses upstream CTE alias when join source cube is also pre-aggregated', async () => {
+  it('uses upstream CTE alias when join source cube is also pre-aggregated', async ({ onTestFinished }) => {
     const { employees, departments } = await getTestSchema()
 
     const departmentsCube = {
@@ -95,8 +96,14 @@ describe('CTEBuilder CTE-to-CTE join rewriting', () => {
       ...queryPlan,
       preAggregationCTEs: queryPlan.preAggregationCTEs?.map(cte => ({ ...cte, joinKeys: [] }))
     }
+    const locale = getLocale()
+    onTestFinished(() => loadLocale(locale))
+    await loadLocale('nl-NL')
+    expect(getLocale()).toBe('nl-NL')
+    const message = t('server.errors.join.missingCteJoinKey', { cubeName: 'Employees' })
+    expect(message).toContain('Employees')
     expect(() => builder.buildCTEJoinCondition(queryPlan.joinCubes[0], 'employees_agg', unlinked))
-      .toThrow("Missing join key while building CTE join condition for 'Employees'")
+      .toThrow(message)
 
     const sqlText = renderSql(joinCondition)
     expect(sqlText).toContain('"departments_agg"."id" = "employees_agg"."department_id"')

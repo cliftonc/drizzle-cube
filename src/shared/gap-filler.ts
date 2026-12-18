@@ -255,7 +255,14 @@ export function fillTimeSeriesGaps(
   // fill values (issue #849).
   const dimensionGroups = groupRowsForGapFill(data, timeDimensionKey, granularity, dimensions)
 
-  if (dimensionGroups.size * timeBuckets.length > MAX_GAP_FILL_ROWS) return data
+  const projectedRows = dimensionGroups.size * timeBuckets.length
+  if (projectedRows > MAX_GAP_FILL_ROWS) {
+    console.warn(
+      `[drizzle-cube] Skipping gap filling for "${timeDimensionKey}": the projected ${projectedRows} rows ` +
+      `exceed the ${MAX_GAP_FILL_ROWS}-row limit. Returning unfilled data.`
+    )
+    return data
+  }
 
   // Build filled result
   const result: Record<string, unknown>[] = []

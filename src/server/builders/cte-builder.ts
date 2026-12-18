@@ -16,6 +16,7 @@ import {
   SQL
 } from 'drizzle-orm'
 
+import { t } from '../../i18n/runtime.js'
 import type {
   BaseQueryDefinition,
   SemanticQuery,
@@ -29,6 +30,7 @@ import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition, existenceKeyPairs } from '../physical-plan/semi-join.js'
 import { ownKeyName } from '../logical-plan/cte-planner-helpers.js'
 import { existenceJoinsForCTE } from '../logical-plan/existence-joins.js'
+import { requiresDateMatch } from '../execution/query-normalizer.js'
 import { cubeJoinRelation } from '../physical-plan/join-relation.js'
 import { visibleRows } from '../physical-plan/visible-rows.js'
 
@@ -85,9 +87,9 @@ export class CTEBuilder {
     groupByFields.push(...(cteInfo.tests ?? []).map(({ name }) => sql`${selected.indexOf(name) + 1}`.inlineParams()))
 
     const totals = Object.fromEntries((cteInfo.totals ?? []).map(({ name, value }) => [name, sql`${value}`.as(name)]))
-    // A later RIGHT or FULL join can restore rows with no qualifying subtotal.
-    // Check the final row, using a constant because even a real key can be NULL.
-    if (requiredMatches && existenceJoinsForCTE(queryPlan, cteInfo).length) {
+    // An outer join can restore rows with no qualifying subtotal. Check
+    // the final row, using a constant because even a real key can be NULL.
+    if (requiredMatches && (existenceJoinsForCTE(queryPlan, cteInfo).length || requiresDateMatch(cteInfo.cube, query))) {
       let marker = '__matched'
       while (Object.hasOwn(selections, marker) || Object.hasOwn(totals, marker)) marker += '_'
       selections[marker] = sql`1`.as(marker)
@@ -542,7 +544,7 @@ export class CTEBuilder {
     // An unqualified LEFT JOIN is a cross join on SQLite, repeating the grand
     // total on every group. A subtotal needs an explicit link to its owner.
     if (cteInfo.joinKeys.length === 0) {
-      throw new Error(`Missing join key while building CTE join condition for '${cteInfo.cube.name}'`)
+      throw new Error(t('server.errors.join.missingCteJoinKey', { cubeName: cteInfo.cube.name }))
     }
     const conditions: SQL[] = []
 
@@ -573,9 +575,7 @@ export class CTEBuilder {
     queryPlan: PhysicalQueryPlan
   ): SQL | any {
     if (!joinKey) {
-      throw new Error(
-        `Missing join key while building CTE join condition for '${currentCteInfo.cube.name}'`
-      )
+      throw new Error(t('server.errors.join.missingCteJoinKey', { cubeName: currentCteInfo.cube.name }))
     }
 
     if (!joinKey.sourceColumnObj) return sql.identifier(joinKey.sourceColumn)

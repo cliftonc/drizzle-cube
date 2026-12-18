@@ -66,7 +66,9 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       },
       measures: {
         count: { name: 'count', type: 'count', sql: events.id },
-        distinctEvents: { name: 'distinctEvents', type: 'countDistinct', sql: events.id }
+        distinctEvents: { name: 'distinctEvents', type: 'countDistinct', sql: events.id },
+        position: { name: 'position', type: 'rowNumber', sql: events.id },
+        eventRank: { name: 'eventRank', type: 'rank', windowConfig: { measure: 'distinctEvents' } }
       }
     }))
     compiler.registerCube(defineCube('EventTenants', {
@@ -535,6 +537,27 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     expect(result.data).toEqual([
       { 'Events.id': 5, 'TenantVisits.count': 2, 'Events.distinctEvents': 1, 'WallSchedule.amount': 10 },
       { 'Events.id': 6, 'TenantVisits.count': 2, 'Events.distinctEvents': 1, 'WallSchedule.amount': 20 }
+    ])
+  })
+
+  it('rejects unsafe time joins for row windows and window filters before producing repeated totals', () => {
+    const tenant = { organisationId: 3 }
+    const measures = ['TenantVisits.count', 'Events.distinctEvents', 'WallSchedule.amount']
+    const unsafe = [{ code: 'server.errors.unsafeTimeJoin', members: ['Events.wallClock'] }]
+    expect(compiler.validateQuery({ measures: [...measures, 'Events.position'] }, tenant).reasons).toEqual(unsafe)
+    expect(compiler.validateQuery({
+      measures, filters: [{ member: 'Events.eventRank', operator: 'gt', values: [0] }]
+    }, tenant).reasons).toEqual(unsafe)
+    expect(compiler.validateQuery({ measures, ungrouped: true }, tenant).reasons).toContainEqual({
+      code: 'server.validation.query.ungroupedIncompatibleMeasureType', members: ['Events.distinctEvents']
+    })
+  })
+
+  it('ranks distinct counts after regrouping a time join', async () => {
+    const measures = ['TenantVisits.count', 'Events.distinctEvents', 'WallSchedule.amount', 'Events.eventRank']
+    const result = await compiler.execute({ measures }, { organisationId: 3 })
+    expect(result.data).toEqual([
+      { 'TenantVisits.count': 2, 'Events.distinctEvents': 2, 'WallSchedule.amount': 30, 'Events.eventRank': 1 }
     ])
   })
 

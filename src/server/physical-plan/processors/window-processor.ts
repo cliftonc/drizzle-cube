@@ -1,5 +1,6 @@
 import { is, sql, SQL, type AnyColumn } from 'drizzle-orm'
 
+import { t } from '../../../i18n/runtime.js'
 import { resolveSqlExpression } from '../../cube-utils.js'
 import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
 import { getDefaultWindowOperation, getWindowBaseMeasure, isPostAggregationWindow, windowOrderMember } from '../../measure-classification.js'
@@ -101,7 +102,10 @@ function buildWindow(
     { offset, defaultValue, nTile, frame: oneRow ? undefined : frame }
   )
   if (!window) {
-    throw new Error(`${measure.type} is not supported on ${deps.databaseAdapter.getEngineType()}`)
+    throw new Error(t('server.errors.windowFunctionUnsupported', {
+      type: measure.type,
+      engine: deps.databaseAdapter.getEngineType()
+    }))
   }
 
   switch (config.operation ?? getDefaultWindowOperation(measure.type)) {

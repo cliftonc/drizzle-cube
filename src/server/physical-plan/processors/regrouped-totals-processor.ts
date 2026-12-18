@@ -1,6 +1,7 @@
 import { and, type AnyColumn, Column, eq, exists, getTableColumns, getTableName, is, isNull, max, min, Name, or, sql, SQL, StringChunk, sum, Table } from 'drizzle-orm'
 
 import type { TimeJoin } from '../../builders/cte-builder.js'
+import { requiresDateMatch } from '../../execution/query-normalizer.js'
 import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, resolveCubeBase } from '../../cube-utils.js'
 import { isPostAggregationWindow, isWindowFunction, measureForFilter, measuresInFilters, totalsOfOtherCubes } from '../../measure-classification.js'
 import { getMemberReferences } from '../../template-substitution.js'
@@ -42,9 +43,16 @@ export function buildRegroupedTotalsQuery(
   deps: PhysicalBuildDependencies,
   prepareRows: (plan: PhysicalQueryPlan) => PreparedRows
 ): any | null {
+  // The plain plan adds pre-aggregations across times. It is safe only if
+  // the join cannot split a record, or the group keeps those times apart.
+  const usePlainPlan = (): null => {
+    const split = deps.cteBuilder.findTimeJoins(queryPlan).find(join => join.canSplit && !groupsByTimeOrKey(join, query))
+    if (!split) return null
+    throw refusal({ key: 'server.errors.unsafeTimeJoin', params: { member: `${split.source.cube.name}.${split.timeColumn}` } })
+  }
   const cubes = getCubesFromPlan(queryPlan)
   const measured = measuresToRegroup(queryPlan, query, cubes, context, deps.cteBuilder)
-  if (!measured || queryPlan.preAggregationCTEs?.some(cte => !cte.directLink)) return null
+  if (!measured || queryPlan.preAggregationCTEs?.some(cte => !cte.directLink)) return usePlainPlan()
 
   const keyColumns = new Map(groupKeys(query).map((key, i) => [key, `key_${i + 1}`]))
   // Carry correlation keys through every GROUP BY, including the final
@@ -70,9 +78,10 @@ export function buildRegroupedTotalsQuery(
   const linkedPlan = { ...directPlan, preAggregationCTEs: directPlan.preAggregationCTEs?.map(cte => ({
     ...cte, tests: buildTests(cte, query, context, deps), totals: buildTotalsToAddUp(cte, measured.get(cte.cube.name) ?? [], cubes, context, deps)
   })) }
-  const narrowed = cubesFilteredApart(queryPlan, query)
-  const ranged = new Set(query.timeDimensions?.filter(({ dateRange }) => dateRange).map(({ dimension }) => dimension.split('.')[0]))
-  const outside = new Set([...narrowed].filter(name => !ranged.has(name) && canPassWithoutRecord(cubes.get(name)!, query.filters ?? [], context)))
+  // The CTE builder already requires a match for a date range, including
+  // when restoring empty groups for another cube's optional filter.
+  const narrowed = new Set([...cubesFilteredApart(queryPlan, query)].filter(name => !requiresDateMatch(cubes.get(name)!, query)))
+  const outside = new Set([...narrowed].filter(name => canPassWithoutRecord(cubes.get(name)!, query.filters ?? [], context)))
   const narrowedPlan = narrowed.size === 0 ? linkedPlan : {
     ...linkedPlan,
     joinCubes: linkedPlan.joinCubes.map(join => narrowed.has(join.cube.name) && !outside.has(join.cube.name)
@@ -89,11 +98,7 @@ export function buildRegroupedTotalsQuery(
   for (const [cubeName, measures] of measured) {
     if (added.some(({ totals }) => totals.has(measures[0]))) continue
     const cubeGroups = buildCubeTotals(reserve, cubes.get(cubeName)!, measures, cubeName === readOnce?.name, keyColumns, narrowedPlan, query, context, deps, prepareRows)
-    if (!cubeGroups) {
-      const split = deps.cteBuilder.findTimeJoins(queryPlan).find(join => join.canSplit && !groupsByTimeOrKey(join, query))
-      if (!split) return null
-      throw refusal({ key: 'server.errors.unsafeTimeJoin', params: { member: `${split.source.cube.name}.${split.timeColumn}` } })
-    }
+    if (!cubeGroups) return usePlainPlan()
     groups.push(...cubeGroups)
   }
 

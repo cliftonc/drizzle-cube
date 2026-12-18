@@ -282,6 +282,15 @@ describe('totals of cubes that repeat each other\'s rows', () => {
     expect(Number(engineering!['Employees.budgetEach'])).toBeCloseTo(100000, 3)
   })
 
+  it('omits departments and time buckets when no workday falls in the requested range', async () => {
+    const measures = ['Employees.count', 'Productivity.totalLinesOfCode']
+    const range = { dimension: 'Productivity.date', dateRange: ['2019-01-01', '2019-03-31'] }
+    const departments = await executor.executeQuery({ measures, dimensions: ['Departments.name'], timeDimensions: [range] })
+    expect(departments.data).toEqual([])
+    const months = await executor.executeQuery({ measures, timeDimensions: [{ ...range, granularity: 'month' }] })
+    expect(months.data).toEqual([])
+  })
+
   it.each(['Productivity.totalLinesOfCode', 'Productivity.avgLinesOfCode'])(
     'keeps employees without workdays in a total filtered by %s', async member => {
       const [{ [member]: value }] = (await executor.executeQuery({ measures: [member] })).data

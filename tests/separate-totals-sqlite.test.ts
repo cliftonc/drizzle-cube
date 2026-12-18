@@ -1197,30 +1197,56 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     ])
   })
 
-  it('keeps a branch without a loan in a date range, in a group without a date', async () => {
+  it('requires a loan in range even when only the loan count is selected', async () => {
+    const query = { measures: ['Loans.count'], dimensions: ['Members.id'] }
+    const range = { dimension: 'Loans.due', dateRange: ['1970-01-03', '1970-01-05'] }
+    const member = { 'Members.id': 'a', 'Loans.count': 3 }
+    expect(await run({ ...query, timeDimensions: [range] })).toEqual([member])
+    expect(await run({ ...query, timeDimensions: [{ ...range, granularity: 'month' }] })).toEqual([
+      { ...member, 'Loans.due': new Date('1970-01-01T00:00:00.000Z') }
+    ])
+  })
+
+  it('requires a date match only when every alternative needs one', async () => {
+    const range = { member: 'Loans.due', operator: 'inDateRange' as const, values: [], dateRange: ['1970-01-03', '1970-01-05'] }
+    const books = { member: 'Loans.kind', operator: 'equals' as const, values: ['book'] }
+    const counts = async (filter: Filter) => (await run({
+      measures: ['Loans.count'], dimensions: ['Members.id'], order: { 'Members.id': 'asc' }, filters: [filter]
+    })).map(row => [row['Members.id'], row['Loans.count']])
+    expect(await counts({ and: [range, books] })).toEqual([['a', 2]])
+    expect(await counts({ or: [range, books] })).toEqual([['a', 3], ['b', 1], ['c', 0], ['d', 0]])
+    expect(await counts({ or: [range, { ...range, dateRange: ['1970-01-11', '1970-01-11'] }] })).toEqual([['a', 3], ['c', 1]])
+  })
+
+  it('counts only branches and members with loans in the requested month, without a null bucket', async () => {
     const rows = await run({
       measures: ['Branches.budget', 'Members.dues', 'Loans.count'], dimensions: ['Branches.id'], order: { 'Branches.id': 'asc' },
       timeDimensions: [{ dimension: 'Loans.due', granularity: 'month', dateRange: ['1970-01-03', '1970-01-05'] }]
     })
-    expect(rows).toMatchObject([
-      { 'Branches.id': 'empty', 'Loans.due': null, 'Branches.budget': null, 'Members.dues': null, 'Loans.count': 0 },
-      { 'Branches.id': 'north', 'Loans.due': null, 'Branches.budget': null, 'Members.dues': null, 'Loans.count': 0 },
-      { 'Branches.id': 'north', 'Branches.budget': 100, 'Members.dues': 10, 'Loans.count': 3 },
-      { 'Branches.id': 'south', 'Loans.due': null, 'Branches.budget': null, 'Members.dues': null, 'Loans.count': 0 }
+    expect(rows).toEqual([
+      { 'Branches.id': 'north', 'Loans.due': new Date('1970-01-01T00:00:00.000Z'), 'Branches.budget': 100, 'Members.dues': 10, 'Loans.count': 3 }
     ])
   })
 
-  it('keeps branches with no loans in the month when averaging loan lengths', async () => {
+  it('restores empty card totals only for members with a loan in range', async () => {
+    layer = newLayer()
+    registerLibrary(layer, { shelfLoans: true })
+    const rows = await run({
+      measures: ['Members.count', 'Loans.count', 'Cards.credits'], dimensions: ['Members.branch'],
+      timeDimensions: [{ dimension: 'Loans.due', dateRange: ['1970-01-03', '1970-01-05'] }],
+      filters: [{ member: 'Cards.id', operator: 'equals', values: ['absent'] }]
+    })
+    expect(rows).toEqual([{ 'Members.branch': 'north', 'Members.count': 0, 'Loans.count': 0, 'Cards.credits': 0 }])
+  })
+
+  it('averages only the loans in the requested month', async () => {
     const rows = await run({
       measures: ['Loans.avgDays'], dimensions: ['Branches.size'],
       timeDimensions: [{ dimension: 'Loans.due', granularity: 'month', dateRange: ['1970-01-03', '1970-01-05'] }]
     })
-    expect(rows).toHaveLength(3)
-    expect(rows).toEqual(expect.arrayContaining([
-      { 'Branches.size': 40, 'Loans.due': null, 'Loans.avgDays': 0 },
-      { 'Branches.size': 100, 'Loans.due': null, 'Loans.avgDays': 0 },
+    expect(rows).toEqual([
       { 'Branches.size': 100, 'Loans.due': new Date('1970-01-01T00:00:00.000Z'), 'Loans.avgDays': 3 }
-    ]))
+    ])
   })
 
   it('averages the members in each group once, with the filter of the average', async () => {

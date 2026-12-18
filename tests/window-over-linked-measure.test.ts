@@ -7,8 +7,10 @@
  * base measure in place of the window measure.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
+import { getLocale, loadLocale, t } from '../src/i18n/runtime'
+import type { DatabaseAdapter } from '../src/server/adapters/base-adapter'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
 import { selectWindowMembers } from '../src/server/measure-classification'
@@ -74,10 +76,12 @@ const groupings: [string, SemanticQuery][] = [
 
 describe('Window measures over linked measures', () => {
   let executor: QueryExecutor
+  let adapter: DatabaseAdapter
   let close: () => void
 
   beforeAll(async () => {
     const database = await createTestDatabaseExecutor()
+    adapter = database.executor.databaseAdapter
     executor = new QueryExecutor(database.executor)
     close = database.close
   })
@@ -120,6 +124,22 @@ describe('Window measures over linked measures', () => {
       expect(rows.map(row => [keyOf(row), numeric(row[`Staff.${base}`])]).sort()).toEqual(plain.map((row, i) => [keyOf(row), totals[i]]).sort())
     }
   }
+
+  it('translates an unsupported window with its type and engine', async ({ onTestFinished }) => {
+    const locale = getLocale()
+    onTestFinished(() => loadLocale(locale))
+    await loadLocale('nl-NL')
+    expect(getLocale()).toBe('nl-NL')
+    const buildWindow = vi.spyOn(adapter, 'buildWindowFunction').mockReturnValue(null)
+    onTestFinished(() => { buildWindow.mockRestore() })
+
+    const engine = adapter.getEngineType()
+    const message = t('server.errors.windowFunctionUnsupported', { type: 'rank', engine })
+    expect(message).toContain('rank')
+    expect(message).toContain(engine)
+    const query = { dimensions: ['Staff.department'], measures: ['Staff.totalRank'] }
+    expect(() => executor.buildSQL(cubes, query, testSecurityContexts.org1)).toThrow(message)
+  })
 
   it('plans a window whose base leads back to itself', () => {
     const loop = (measure: string): Measure => ({ name: 'loop', type: 'rank', windowConfig: { measure } })
