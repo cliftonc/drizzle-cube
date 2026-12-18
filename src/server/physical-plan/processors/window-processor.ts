@@ -85,21 +85,18 @@ function buildWindow(
   const firstTime = query.timeDimensions?.find(td => !isFilterOnlyTimeDimension(td))
   // In a single row, the window is that row whatever its order, partition and frame
   const oneRow = !query.dimensions?.length && !firstTime
-  const order = config.orderBy?.length
-    ? config.orderBy.map(({ field, direction }) => ({ name: windowOrderMember(field, measure, cube), direction }))
-    : firstTime && [{ name: firstTime.dimension, direction: 'asc' as const }]
-  const { offset, defaultValue, nTile, frame } = config
-  const wholePartition = !frame || (frame.start === 'unbounded' && frame.end === 'unbounded')
-  const unorderedAggregate = (measure.type === 'movingSum' || measure.type === 'movingAvg') && wholePartition
-  if (!order && !oneRow && !unorderedAggregate) {
+  const order = windowOrder(config, measure, cube, firstTime)
+  if (!order && !oneRow && !isUnorderedAggregate(measure, config.frame)) {
     throw refusal({ key: 'server.validation.query.windowOrderMissing', params: { measure: measureName }, members: [measureName] })
   }
+  const { offset, defaultValue, nTile } = config
+  const { partition, orderBy, frame } = windowClauses(config, cube, order, oneRow, resolve)
   const window = deps.databaseAdapter.buildWindowFunction(
     measure.type as Parameters<typeof deps.databaseAdapter.buildWindowFunction>[0],
     base,
-    oneRow ? undefined : config.partitionBy?.map(field => resolve(field.includes('.') ? field : `${cube.name}.${field}`)),
-    oneRow ? undefined : order?.map(({ name, direction }) => ({ field: resolve(name), direction })),
-    { offset, defaultValue, nTile, frame: oneRow ? undefined : frame }
+    partition,
+    orderBy,
+    { offset, defaultValue, nTile, frame }
   )
   if (!window) {
     throw new Error(t('server.errors.windowFunctionUnsupported', {
@@ -108,7 +105,54 @@ function buildWindow(
     }))
   }
 
-  switch (config.operation ?? getDefaultWindowOperation(measure.type)) {
+  return applyWindowOperation(config, measure.type, base, window)
+}
+
+type WindowConfig = NonNullable<Measure['windowConfig']>
+type WindowOrder = Array<{ name: string; direction: 'asc' | 'desc' }>
+
+/** The members that the window orders by: its own order, or else the query's first time dimension, ascending. */
+function windowOrder(
+  config: WindowConfig,
+  measure: Measure,
+  cube: Cube,
+  firstTime: { dimension: string } | undefined
+): WindowOrder | undefined {
+  return config.orderBy?.length
+    ? config.orderBy.map(({ field, direction }) => ({ name: windowOrderMember(field, measure, cube), direction }))
+    : firstTime && [{ name: firstTime.dimension, direction: 'asc' as const }]
+}
+
+/** True when the window needs no order: a moving sum or average over the whole partition. */
+function isUnorderedAggregate(measure: Measure, frame: WindowConfig['frame']): boolean {
+  const wholePartition = !frame || (frame.start === 'unbounded' && frame.end === 'unbounded')
+  return (measure.type === 'movingSum' || measure.type === 'movingAvg') && wholePartition
+}
+
+/**
+ * The window's partition, order and frame, as expressions of the selected
+ * members. A single row has none: its window is that row whatever they are.
+ */
+function windowClauses(
+  config: WindowConfig,
+  cube: Cube,
+  order: WindowOrder | undefined,
+  oneRow: boolean,
+  resolve: (name: string) => SQL | AnyColumn
+) {
+  if (oneRow) {
+    return { partition: undefined, orderBy: undefined, frame: undefined }
+  }
+  return {
+    partition: config.partitionBy?.map(field => resolve(field.includes('.') ? field : `${cube.name}.${field}`)),
+    orderBy: order?.map(({ name, direction }) => ({ field: resolve(name), direction })),
+    frame: config.frame
+  }
+}
+
+/** The measure's value from the window's, by the measure's operation. */
+function applyWindowOperation(config: WindowConfig, type: Measure['type'], base: SQL | AnyColumn, window: SQL): SQL {
+  switch (config.operation ?? getDefaultWindowOperation(type)) {
     // LAG: current - previous. LEAD: current - next.
     case 'difference':
       return sql`${base} - ${window}`
