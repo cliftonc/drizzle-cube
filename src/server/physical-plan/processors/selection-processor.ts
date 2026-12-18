@@ -167,8 +167,7 @@ function rewriteCteDimensions(
     const cube = allCubes.get(cubeName)
 
     const isDimension = cube && cube.dimensions?.[fieldName]
-    const isTimeDimension = selectionName.startsWith(cubeName + '.')
-    if (readsCteColumn(cteInfo, fieldName, isDimension, isTimeDimension)) {
+    if (readsCteColumn(cteInfo, fieldName, isDimension)) {
       const unmatchedKey = unmatchedRowKey(cteInfo, selectionName, isDimension, query, queryPlan)
       const value = cteColumnValue(cteInfo, fieldName, unmatchedKey, modifiedSelections[selectionName], context)
       modifiedSelections[selectionName] = value.as(selectionName)
@@ -178,30 +177,9 @@ function rewriteCteDimensions(
   }
 }
 
-/**
- * True when a dimension or time dimension of the CTE's cube has a column in the
- * CTE: one of its join keys, or a time dimension of the cube.
- */
-function readsCteColumn(
-  cteInfo: PreAggregationCTEInfo,
-  fieldName: string,
-  dimension: Dimension | undefined,
-  isTimeDimension: boolean
-): boolean {
-  if (!dimension && !isTimeDimension) {
-    return false
-  }
-
-  // Check if this is one of the join keys already in the CTE (exact name match first)
-  let matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-
-  // If no exact match, check if the dimension SQL matches any join key target column
-  if (!matchingJoinKey && dimension) {
-    const dimensionSql = dimension.sql
-    matchingJoinKey = cteInfo.joinKeys.find((jk: any) => jk.targetColumnObj === dimensionSql)
-  }
-
-  return Boolean(matchingJoinKey || (isTimeDimension && dimension))
+/** True when a selection of the CTE's cube has a column in the CTE: a dimension of the cube, or a CTE join key by name. */
+function readsCteColumn(cteInfo: PreAggregationCTEInfo, fieldName: string, dimension: Dimension | undefined): boolean {
+  return Boolean(dimension) || cteInfo.joinKeys.some((joinKey: JoinKeyInfo) => joinKey.targetColumn === fieldName)
 }
 
 /**
