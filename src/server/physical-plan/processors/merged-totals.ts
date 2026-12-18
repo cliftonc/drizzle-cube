@@ -108,28 +108,30 @@ export function selectMergedTotals(
     context, deps, alias, reserve('merged_rows'), groups, keyColumns, filteredSums, keysAlias, mergeStrategy
   )
   const merged = (member: string) => column(alias, columns.get(member)!)
-  // A sparse merged report shows 0 for a group without a sum. A filtered sum must
-  // keep its original value, including NULL when all inputs were unknown.
-  const sumShownAsZero = (member: string, measure: Measure) =>
-    Boolean(mergeStrategy) && measure.type === 'sum' && !filteredSums.has(member)
-  // An average without values is 0, as in every other query
-  const filled = (member: string, measure: Measure) => {
-    const total = merged(member)
-    return measure.type === 'avg' || sumShownAsZero(member, measure)
-      ? sql`coalesce(${total}, 0)`
-      : coalesceEmptyCount(measure, total)
+  // A sparse merged report shows 0 for a group without a sum or an average. A
+  // filtered sum must keep its original value, including NULL when all inputs
+  // were unknown.
+  const shownAsZero = (member: string, measure: Measure) =>
+    measure.type === 'avg' || (Boolean(mergeStrategy) && measure.type === 'sum' && !filteredSums.has(member))
+  // A window orders the totals themselves, as a query without the merge would:
+  // empty for a group without records. The merged average is already 0 for a
+  // group whose records have no values, as it is without the merge.
+  const total = (member: string, measure: Measure, forWindow: boolean) => {
+    const merge = merged(member)
+    if (forWindow && mergeStrategy && shownAsZero(member, measure)) return merge
+    return shownAsZero(member, measure) ? sql`coalesce(${merge}, 0)` : coalesceEmptyCount(measure, merge)
   }
 
-  const value = (member: string): SQL => {
+  const value = (member: string, forWindow = false): SQL => {
     const measure = measureOf(member, cubes)!
-    if (measure.type !== 'calculated') return filled(member, measure)
+    if (measure.type !== 'calculated') return total(member, measure, forWindow)
     // An empty count of 0 would fail in a formula that divides by it
     const dividesSafely = [...measureDependencies(cubes, [member])].every(part => {
       const formula = measureOf(part, cubes)?.calculatedSql
       return !formula || CalculatedMeasureResolver.dividesOnlyBySafeDivisors(formula)
     })
     const resolved = deps.queryBuilder.buildResolvedMeasures([member], cubes, context, (part, partMeasure) =>
-      dividesSafely ? filled(part, partMeasure) : merged(part))
+      dividesSafely ? total(part, partMeasure, forWindow) : merged(part))
     return resolved.get(member)!()
   }
 
@@ -139,11 +141,9 @@ export function selectMergedTotals(
     ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes)))
       .map(member => [member, sql`${value(member)}`.as(member)])
   ])
-  // A window orders the totals themselves, as a query without the merge would.
-  // The 0 shown for a group without a sum is not a total, so it sorts last.
   const windowInputs: SelectionMap = { ...selections }
   for (const member of query.measures ?? []) {
-    if (sumShownAsZero(member, measureOf(member, cubes)!)) windowInputs[member] = merged(member)
+    if (!isPostAggregationWindow(measureOf(member, cubes))) windowInputs[member] = value(member, true)
   }
   applyPostAggregationWindows(windowInputs, queryPlan, query, context, cubes, deps, false)
   for (const member of query.measures ?? []) {
