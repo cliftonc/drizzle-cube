@@ -4,7 +4,7 @@ import { relationName, resolveCubeBase } from '../../cube-utils.js'
 import { aliasedRelationNames } from '../join-relation.js'
 import { coalesceEmptyCount } from '../../builders/measure-builder.js'
 import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
-import { isPostAggregationWindow, measureDependencies, measureForFilter } from '../../measure-classification.js'
+import { isPostAggregationWindow, measureDependencies, measureForFilter, measuresInFilters } from '../../measure-classification.js'
 import { CalculatedMeasureResolver } from '../../resolvers/calculated-measure-resolver.js'
 import type { Cube, Filter, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
@@ -69,13 +69,6 @@ export function neededTotals(query: SemanticQuery, cubes: Map<string, Cube>): st
 export function measureOf(member: string, cubes: Map<string, Cube>): Measure | undefined {
   const [cubeName, field] = member.split('.')
   return cubes.get(cubeName)?.measures?.[field]
-}
-
-export function measuresInFilters(filters: Filter[] | undefined, cubes: Map<string, Cube>): string[] {
-  return (filters ?? []).flatMap(filter => {
-    if ('member' in filter) return isMeasureFilter(filter, cubes) ? [filter.member] : []
-    return measuresInFilters([...('and' in filter ? filter.and ?? [] : []), ...('or' in filter ? filter.or ?? [] : [])], cubes)
-  })
 }
 
 function isMeasureFilter(filter: Extract<Filter, { member: string }>, cubes: Map<string, Cube>): boolean {

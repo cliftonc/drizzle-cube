@@ -337,11 +337,11 @@ function filtersOwnRows(where: SQL, base: ReturnType<Cube['sql']>): boolean {
   )
 }
 
-const OPERATOR_TEXT = /^(?:[\s(),=<>!]|\b(?:and|or|not|is|null|in|like|ilike|between|true|false)\b)*$/i
+const OPERATOR_TEXT = /^(?:[\s(),=<>!]|\b(?:and|or|not|is|null|in|like|ilike|between|true|false|\d+(?:\.\d+)?)\b)*$/i
 
 /**
  * True only when every part of `filter` is shown to read nothing but
- * `relations`: a column of one of them, a bound value, or operator text. Raw
+ * `relations`: a column of one of them, a bound value, a number, or operator text. Raw
  * SQL text, an identifier, another relation or its column, and anything else
  * it can't classify make it false, so false means "unknown", not "reads
  * another relation".

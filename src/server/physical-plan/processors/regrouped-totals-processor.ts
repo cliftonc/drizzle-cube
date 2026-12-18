@@ -2,7 +2,7 @@ import { and, type AnyColumn, Column, eq, exists, getTableColumns, getTableName,
 
 import type { TimeJoin } from '../../builders/cte-builder.js'
 import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, resolveCubeBase } from '../../cube-utils.js'
-import { isPostAggregationWindow, isWindowFunction, measureForFilter, totalsOfOtherCubes } from '../../measure-classification.js'
+import { isPostAggregationWindow, isWindowFunction, measureForFilter, measuresInFilters, totalsOfOtherCubes } from '../../measure-classification.js'
 import { getMemberReferences } from '../../template-substitution.js'
 import { flattenFilters, getFilterKey } from '../../filter-cache.js'
 import type { BaseQueryDefinition, Cube, Filter, FilterCondition, Measure, PhysicalQueryPlan, PreAggregationCTEInfo, QueryContext, SemanticQuery } from '../../types/index.js'
@@ -12,7 +12,7 @@ import { refusal } from '../../validation-diagnostic.js'
 import { missingRow, ownsColumn } from '../join-relation.js'
 import { applyBaseJoins } from '../semi-join.js'
 import { filterReadsOnly } from './joins-processor.js'
-import { groupKeys, measureOf, measuresInFilters, neededTotals, selectMergedTotals, totalsNames, type TotalsGroup } from './merged-totals.js'
+import { groupKeys, measureOf, neededTotals, selectMergedTotals, totalsNames, type TotalsGroup } from './merged-totals.js'
 import { queryGroupsByColumn, shouldUseMaxForHasManyAtJoinKeyGrain } from './selection-processor.js'
 import { getCubesFromPlan, hasRowPreservingJoin, type PhysicalBuildDependencies, type PreparedRows, type SelectionMap } from './shared.js'
 

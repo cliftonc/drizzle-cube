@@ -28,6 +28,13 @@ export function measureForFilter(cube: Cube | undefined, field: string): Measure
   return cube?.dimensions?.[field] ? undefined : cube?.measures?.[field]
 }
 
+export function measuresInFilters(filters: SemanticQuery['filters'], cubes: Map<string, Cube>): string[] {
+  return flattenFilters(filters ?? []).map(({ member }) => member).filter(member => {
+    const [cubeName, field] = member.split('.')
+    return measureForFilter(cubes.get(cubeName), field)
+  })
+}
+
 /** Check if a measure type is a window function. */
 export function isWindowFunction(measureType: string): boolean {
   return (WINDOW_FUNCTION_TYPES as readonly string[]).includes(measureType)
@@ -72,16 +79,19 @@ export function selectWindowMembers(query: SemanticQuery, cubes: Map<string, Cub
   if (!query.measures) return query
   const measureOf = (member: string) => {
     const [cubeName, field] = member.split('.')
-    return { cube: cubes.get(cubeName), measure: cubes.get(cubeName)?.measures?.[field] }
+    const cube = cubes.get(cubeName)
+    return { cube, measure: cube?.measures?.[field], dimension: cube?.dimensions?.[field] }
   }
   const seen = new Set(query.measures)
   const withMembers = (member: string): string[] => {
     const { cube, measure } = measureOf(member)
     if (!cube || !measure || !isPostAggregationWindow(measure)) return [member]
-    const read = [
-      getWindowBaseMeasure(measure, cube.name)!,
-      ...(measure.windowConfig?.orderBy ?? []).map(({ field }) => windowOrderMember(field, measure, cube))
-    ]
+    // Only the base is explicitly a measure. An order field can be the
+    // selected dimension, whose value a namesake total would overwrite.
+    const order = (measure.windowConfig?.orderBy ?? [])
+      .map(({ field }) => windowOrderMember(field, measure, cube))
+      .filter(name => !measureOf(name).dimension)
+    const read = [getWindowBaseMeasure(measure, cube.name)!, ...order]
     const added = read.filter(name => measureOf(name).measure && !seen.has(name) && seen.add(name))
     return [...added.flatMap(withMembers), member]
   }
@@ -97,9 +107,9 @@ export function withFormulaTotals(query: SemanticQuery, cubes: Map<string, Cube>
 
 /** The totals that a query's formulas, selected or filtered by, read from other cubes than their own. */
 export function totalsOfOtherCubes(query: SemanticQuery, cubes: Map<string, Cube>): string[] {
-  const formulas = [...query.measures ?? [], ...flattenFilters(query.filters ?? []).map(({ member }) => member)].filter(member => {
+  const formulas = [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)].filter(member => {
     const [cubeName, field] = member.split('.')
-    return Boolean(cubes.get(cubeName)?.measures?.[field]?.calculatedSql) && !cubes.get(cubeName)!.dimensions?.[field]
+    return cubes.get(cubeName)?.measures?.[field]?.calculatedSql
   })
   return [...new Set(formulas.flatMap(formula => [...measureDependencies(cubes, [formula])].filter(member => {
     const [cubeName, field] = member.split('.')

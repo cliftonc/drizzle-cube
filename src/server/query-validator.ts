@@ -27,7 +27,7 @@ import { withServerGroups } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { multiFactFilterDiagnostic } from './logical-plan/multi-fact-merge.js'
-import { measureDependencies, measureForFilter } from './measure-classification.js'
+import { measureDependencies, measureForFilter, measuresInFilters } from './measure-classification.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
@@ -437,10 +437,7 @@ function validateMeasureFeatures(
   cubes: Map<string, Cube>,
   errors: ValidationErrors
 ): void {
-  const filtered = flattenFilters(query.filters ?? []).map(filter => filter.member).filter(member => {
-    const [cubeName, field] = member.split('.')
-    return measureForFilter(cubes.get(cubeName), field)
-  })
+  const filtered = measuresInFilters(query.filters, cubes)
   for (const member of measureDependencies(cubes, [...(query.measures ?? []), ...filtered])) {
     const [cubeName, fieldName] = member.split('.')
     const measure = cubes.get(cubeName)?.measures?.[fieldName]

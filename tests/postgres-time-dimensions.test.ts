@@ -147,6 +147,10 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
       },
       CodeLinks: { link: linkedEvents(undefined, [{ source: visits.code, target: links.visitId }]) },
       BothLinks: { where: sql`${links.tenant} is null`, joins: [feeLines, { table: links, type: 'inner', on: eq(visits.id, links.visitId) }] },
+      PositiveLinks: {
+        where: sql`${visits.tenant} = ${3} and ${fees.amount} > 0`,
+        joins: [feeLines, { table: links, type: 'inner', on: eq(visits.id, links.visitId) }]
+      },
       JoiningLinks: { joins: [feeLines, { table: links, type: 'inner', on: eq(visits.id, links.visitId) }] },
       FeeFilter: { link: linkedEvents(() => eq(fees.amount, 5)) },
       LinkFilter: { where: sql`${links.tenant} is null` },
@@ -391,7 +395,7 @@ describe.skipIf(getTestDatabaseType() !== 'postgres')('PostgreSQL time dimension
     expect(scalar.data).toEqual([totals])
   })
 
-  it.each(['AllLinks', 'JoiningLinks', 'LinkFilter', 'BothLinks', 'AliasedLinks'])('uses the event in one measure without repeating plain fees in %s', async cube => {
+  it.each(['AllLinks', 'JoiningLinks', 'PositiveLinks', 'LinkFilter', 'BothLinks', 'AliasedLinks'])('uses the event in one measure without repeating plain fees in %s', async cube => {
     const measures = [`${cube}.fees`, `${cube}.weighted`, 'Events.count', 'WallSchedule.amount']
     const result = await compiler.execute({ measures }, { organisationId: 3 })
     expect(result.data).toEqual([{

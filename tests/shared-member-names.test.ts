@@ -23,7 +23,11 @@ const cubes = new Map<string, Cube>([
       id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true },
       half: { name: 'half', type: 'number', sql: sql`${departments.id} % 2` }
     },
-    measures: { count: { name: 'count', type: 'count', sql: departments.id } }
+    measures: {
+      count: { name: 'count', type: 'count', sql: departments.id },
+      half: { name: 'half', type: 'calculated', calculatedSql: '{Staff.total}' },
+      payroll: { name: 'payroll', type: 'calculated', calculatedSql: '{Staff.total}' }
+    }
   }),
   defineCube('Days', {
     sql: ctx => ({ from: productivity, where: eq(productivity.organisationId, org(ctx)) }),
@@ -60,6 +64,7 @@ const cubes = new Map<string, Cube>([
     },
     measures: {
       count: { name: 'count', type: 'count', sql: employees.id },
+      payRank: { name: 'payRank', type: 'rank', windowConfig: { measure: 'count', orderBy: [{ field: 'salary', direction: 'asc' }] } },
       total: { name: 'total', type: 'sum', sql: employees.salary },
       // Named like a dimension, the primary key, and the column that joins the cube
       id: { name: 'id', type: 'sum', sql: employees.salary },
@@ -100,6 +105,27 @@ describe('Measures that share a name', () => {
     it.each(['salary', 'id', employees.departmentId.name])('%s', async measure => {
       expect(await totals(measure, query)).toEqual(await totals('total', query))
     })
+  })
+
+  it('orders a rank by the salary dimension without replacing it by its sum', async () => {
+    const query: SemanticQuery = { dimensions: ['Staff.salary'], measures: ['Staff.payRank'], filters: [{ member: 'Staff.salary', operator: 'set', values: [] }] }
+    const { data } = await executor.execute(cubes, query, testSecurityContexts.org1)
+    const salaries = (await executor.execute(cubes, { dimensions: query.dimensions, filters: query.filters }, testSecurityContexts.org1)).data
+      .map(row => Number(row['Staff.salary'])).sort((a, b) => a - b)
+    const ranked = data.map(row => [Number(row['Staff.salary']), Number(row['Staff.payRank'])]).sort(([a], [b]) => a - b)
+    expect(salaries).toContain(95000)
+    expect(ranked).toEqual(salaries.map((salary, i) => [salary, i + 1]))
+  })
+
+  it('follows the selected formula even when a dimension has the same name', async () => {
+    const payroll = async (member: string) => {
+      const query = { dimensions: ['Departments.id'], measures: [member] }
+      const { data } = await executor.execute(cubes, query, testSecurityContexts.org1)
+      return data.map(row => [row['Departments.id'], row[member]]).sort()
+    }
+    const expected = await payroll('Departments.payroll')
+    expect(expected.length).toBeGreaterThan(1)
+    expect(await payroll('Departments.half')).toEqual(expected)
   })
 
   it('filters staff before counting both sides of a left join when a measure has the same name', async () => {

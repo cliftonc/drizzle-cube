@@ -1,5 +1,6 @@
 import type { Cube, Filter, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
-import { groupKeys, measuresInFilters, neededTotals, selectMergedTotals, totalsNames } from './merged-totals.js'
+import { measureForFilter } from '../../measure-classification.js'
+import { groupKeys, neededTotals, selectMergedTotals, totalsNames } from './merged-totals.js'
 import { getCubesFromPlan, type PhysicalBuildDependencies } from './shared.js'
 
 /**
@@ -68,7 +69,10 @@ export function buildMultiFactMergeQuery(
       ...group.query,
       measures: totals,
       dimensions: [...(group.query.dimensions ?? []), ...recordKeys.keys()],
-      filters: withoutMeasuresOf(facts, group.query.filters, member => measuresInFilters([{ member, operator: 'set', values: [] }], cubes).length > 0),
+      filters: withoutMeasuresOf(facts, group.query.filters, member => {
+        const [name, field] = member.split('.')
+        return Boolean(measureForFilter(cubes.get(name), field))
+      }),
       order: undefined,
       limit: undefined,
       offset: undefined
