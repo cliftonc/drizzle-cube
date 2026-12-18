@@ -19,6 +19,7 @@ import {
 import { t } from '../../i18n/runtime.js'
 import type {
   BaseQueryDefinition,
+  Filter,
   SemanticQuery,
   QueryContext,
   PhysicalQueryPlan,
@@ -89,12 +90,8 @@ export class CTEBuilder {
     const totals = Object.fromEntries((cteInfo.totals ?? []).map(({ name, value }) => [name, sql`${value}`.as(name)]))
     // An outer join can restore rows with no qualifying subtotal. Check
     // the final row, using a constant because even a real key can be NULL.
-    if (requiredMatches && (existenceJoinsForCTE(queryPlan, cteInfo).length ||
-        requiresDateMatch(cteInfo.cube, query) || !canPassWithoutRecord(cteInfo.cube, query.filters ?? [], context))) {
-      let marker = '__matched'
-      while (Object.hasOwn(selections, marker) || Object.hasOwn(totals, marker)) marker += '_'
-      selections[marker] = sql`1`.as(marker)
-      requiredMatches.push(sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(marker)} is not null`)
+    if (requiredMatches && needsMatchCheck(cteInfo, query, context, queryPlan)) {
+      requiredMatches.push(selectMatchMarker(selections, totals, cteInfo.cteAlias))
     }
     const cteQuery = select({ ...selections, ...totals })
     return context.db.$with(cteInfo.cteAlias).as(groupByFields.length > 0 ? cteQuery.groupBy(...groupByFields) : cteQuery)
@@ -395,10 +392,18 @@ export class CTEBuilder {
     query: SemanticQuery,
     context: QueryContext
   ): any[] {
+    return [
+      ...this.buildTimeDimensionDateFilters(cube, query, context),
+      ...this.buildInDateRangeFilters(cube, query, context),
+      ...this.buildRelatedCubeFilters(cteInfo, context)
+    ]
+  }
+
+  /** Handle dateRange from timeDimensions property */
+  private buildTimeDimensionDateFilters(cube: CTEInfo['cube'], query: SemanticQuery, context: QueryContext): any[] {
     const cubeName = cube.name
     const cteTimeFilters: any[] = []
 
-    // Handle dateRange from timeDimensions property
     for (const timeDim of query.timeDimensions || []) {
       const [timeCubeName, fieldName] = timeDim.dimension.split('.')
       if (timeCubeName === cubeName && cube.dimensions?.[fieldName] && timeDim.dateRange) {
@@ -411,10 +416,17 @@ export class CTEBuilder {
       }
     }
 
-    // Handle inDateRange filters from filters array for time dimensions of this cube
+    return cteTimeFilters
+  }
+
+  /** Handle inDateRange filters from filters array for time dimensions of this cube */
+  private buildInDateRangeFilters(cube: CTEInfo['cube'], query: SemanticQuery, context: QueryContext): any[] {
+    const cubeName = cube.name
+    const cteTimeFilters: any[] = []
+
     for (const filter of query.filters || []) {
       // Only handle simple filter conditions (not logical AND/OR)
-      if (('and' in filter) || ('or' in filter) || !('member' in filter) || !('operator' in filter)) {
+      if (!isSimpleFilterCondition(filter)) {
         continue
       }
       const filterCondition = filter as any
@@ -434,9 +446,17 @@ export class CTEBuilder {
       }
     }
 
-    // Handle propagating filters from related cubes
-    // When cube A has filters and hasMany relationship to this CTE cube B,
-    // A's filters should propagate via subquery: B.FK IN (SELECT A.PK FROM A WHERE filters)
+    return cteTimeFilters
+  }
+
+  /**
+   * Handle propagating filters from related cubes
+   * When cube A has filters and hasMany relationship to this CTE cube B,
+   * A's filters should propagate via subquery: B.FK IN (SELECT A.PK FROM A WHERE filters)
+   */
+  private buildRelatedCubeFilters(cteInfo: CTEInfo, context: QueryContext): any[] {
+    const cteTimeFilters: any[] = []
+
     for (const propFilter of cteInfo.propagatingFilters || []) {
       // Where a join's own comparison links a record to several rows of the filtered cube,
       // the filter chooses among those rows, so it applies to the joined row itself
@@ -550,16 +570,26 @@ export class CTEBuilder {
     const conditions: SQL[] = []
 
     for (const joinKey of cteInfo.joinKeys) {
-      // The junction can be joined under a name of its own (see JoinedTables)
-      const junction = joinKey.sourceIsJunction && joinCube.junctionTable?.table
-      const sourceCol = junction && joinKey.sourceColumnObj
-        ? aliasedTableColumn(joinKey.sourceColumnObj, getTableName(junction))
-        : this.resolveCTEJoinSourceColumn(joinKey, cteInfo, queryPlan)
+      const sourceCol = this.cteJoinOuterColumn(joinKey, joinCube, cteInfo, queryPlan)
       const cteCol = sql`${sql.identifier(cteAlias)}.${sql.identifier(joinKey.targetColumn)}`
       conditions.push(joinKey.compare ? joinKey.compare(sourceCol, cteCol) : eq(sourceCol, cteCol))
     }
 
     return conditions.length === 1 ? conditions[0] : and(...conditions)!
+  }
+
+  /** The main query's side of a CTE join key. */
+  private cteJoinOuterColumn(
+    joinKey: CTEInfo['joinKeys'][number],
+    joinCube: PhysicalQueryPlan['joinCubes'][0],
+    cteInfo: CTEInfo,
+    queryPlan: PhysicalQueryPlan
+  ) {
+    // The junction can be joined under a name of its own (see JoinedTables)
+    const junction = joinKey.sourceIsJunction && joinCube.junctionTable?.table
+    return junction && joinKey.sourceColumnObj
+      ? aliasedTableColumn(joinKey.sourceColumnObj, getTableName(junction))
+      : this.resolveCTEJoinSourceColumn(joinKey, cteInfo, queryPlan)
   }
 
   /**
@@ -590,19 +620,10 @@ export class CTEBuilder {
   private findCTEJoinSource({ sourceColumnObj: column, sourceColumn, sourceCubeName, sourceIsJunction }: CTEInfo['joinKeys'][number], target: CTEInfo, plan: PhysicalQueryPlan) {
     if (sourceIsJunction) return undefined
     for (const cte of plan.preAggregationCTEs ?? []) {
-      if (cte.cube.name === target.cube.name) continue
-      // Another cube may expose this column through its own joins. Only
-      // the cube on the planned edge can supply the row we joined from.
-      if (sourceCubeName && cte.cube.name !== sourceCubeName) continue
-      // With absorbed cubes, the CTE's join keys are columns of those, which can be read outside too
-      const ownKey = cte.intermediateJoins?.length ? undefined : cte.joinKeys.find(each => each.targetColumnObj === column)
-      const key = ownKey?.targetColumn ??
-        cte.downstreamJoinKeys?.flatMap(each => each.joinKeys).find(each => each.sourceColumnObj === column)?.sourceColumn
-      const alias = key ?? (sourceCubeName ? sourceColumn : undefined)
-      for (const [name, dimension] of Object.entries(cte.cube.dimensions ?? {})) {
-        if (dimension.sql === column) return { cte, name: alias ?? name, dimension: name, type: dimension.type }
-      }
-      if (alias) return { cte, name: alias, type: undefined }
+      if (!canSupplyJoinSource(cte, target, sourceCubeName)) continue
+      const alias = joinKeyNameInCTE(cte, column) ?? (sourceCubeName ? sourceColumn : undefined)
+      const source = findColumnInCTE(cte, column, alias)
+      if (source) return source
     }
   }
 
@@ -656,6 +677,53 @@ export class CTEBuilder {
       filterConditions
     )
   }
+}
+
+/** Whether a CTE other than the joined one can have the column a join key reads. */
+function canSupplyJoinSource(cte: CTEInfo, target: CTEInfo, sourceCubeName: string | undefined): boolean {
+  if (cte.cube.name === target.cube.name) return false
+  // Another cube may expose this column through its own joins. Only
+  // the cube on the planned edge can supply the row we joined from.
+  return !sourceCubeName || cte.cube.name === sourceCubeName
+}
+
+/** The name a CTE selects a column under as one of its join keys or downstream join keys. */
+function joinKeyNameInCTE(cte: CTEInfo, column: AnyColumn | undefined): string | undefined {
+  // With absorbed cubes, the CTE's join keys are columns of those, which can be read outside too
+  const ownKey = cte.intermediateJoins?.length ? undefined : cte.joinKeys.find(each => each.targetColumnObj === column)
+  return ownKey?.targetColumn ??
+    cte.downstreamJoinKeys?.flatMap(each => each.joinKeys).find(each => each.sourceColumnObj === column)?.sourceColumn
+}
+
+/** The column in a CTE, by the given name, else by the name of the dimension that reads it. */
+function findColumnInCTE(cte: CTEInfo, column: AnyColumn | undefined, alias: string | undefined) {
+  for (const [name, dimension] of Object.entries(cte.cube.dimensions ?? {})) {
+    if (dimension.sql === column) return { cte, name: alias ?? name, dimension: name, type: dimension.type }
+  }
+  if (alias) return { cte, name: alias, type: undefined }
+}
+
+/** A filter with a member and an operator, not a logical AND/OR group. */
+function isSimpleFilterCondition(filter: Filter): boolean {
+  return !('and' in filter) && !('or' in filter) && 'member' in filter && 'operator' in filter
+}
+
+/** Whether an outer join could restore a row of the CTE's cube that no qualifying record subtotals. */
+function needsMatchCheck(cteInfo: CTEInfo, query: SemanticQuery, context: QueryContext, queryPlan: PhysicalQueryPlan): boolean {
+  return existenceJoinsForCTE(queryPlan, cteInfo).length > 0 ||
+    requiresDateMatch(cteInfo.cube, query) || !canPassWithoutRecord(cteInfo.cube, query.filters ?? [], context)
+}
+
+/**
+ * Select a constant under a name no other column of the CTE has.
+ *
+ * @returns The condition that a joined row came from the CTE.
+ */
+function selectMatchMarker(selections: Record<string, SQL.Aliased>, totals: Record<string, SQL.Aliased>, cteAlias: string): SQL {
+  let marker = '__matched'
+  while (Object.hasOwn(selections, marker) || Object.hasOwn(totals, marker)) marker += '_'
+  selections[marker] = sql`1`.as(marker)
+  return sql`${sql.identifier(cteAlias)}.${sql.identifier(marker)} is not null`
 }
 
 /**
