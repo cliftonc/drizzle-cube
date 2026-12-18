@@ -73,13 +73,15 @@ export function detectMultiFactMerge(
 
 /**
  * The error for a multi-fact merge query with a filter the merge cannot apply
- * as written. Each group gets only the filters on its own measure cube and on
- * the shared dimension cube, so:
+ * as written. Each group gets the filters on the records of the merged cubes,
+ * and the filters on the totals of its own measure cube and the shared dimension
+ * cube, so:
  *
  * - a filter on any other cube would be left out of every group and the query
  *   would return unfiltered rows;
- * - an `or` group on more than one cube would lose a branch in each group that
- *   cannot read it, and the branches left would narrow that group alone.
+ * - an `or` group on more than one cube would lose a branch on another cube's
+ *   totals in each group that cannot read it, and the branches left would narrow
+ *   that group alone. Such a group on records only is refused as well.
  *
  * @returns The error, naming the filter members and the cubes a filter can
  *   be on, or null when the query is not a multi-fact merge or the merge

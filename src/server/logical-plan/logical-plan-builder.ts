@@ -166,9 +166,22 @@ export class LogicalPlanBuilder {
       throw refusal(unappliedFilter)
     }
 
+    return this.planFilterOnlyCubesAsExistence(cubes, query, ctx) ?? this.planRowLevel(cubes, query, ctx)
+  }
+
+  /**
+   * Plan the filters on cubes that only filters read as existence tests.
+   *
+   * @returns The plan, or null when no cube is read only by filters or the filters cannot be tested apart
+   */
+  private planFilterOnlyCubesAsExistence(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    ctx: QueryContext
+  ): LogicalPlanWithAnalysis | null {
     const split = splitExistenceFilters(cubes, query, ctx)
     if (!split) {
-      return this.planRowLevel(cubes, query, ctx)
+      return null
     }
     // Prefer the measured record's route only for filters that can be
     // tested independently of the requested groups and other measures.
@@ -177,8 +190,7 @@ export class LogicalPlanBuilder {
       Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
     )))
     return (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets) : null) ??
-      this.planWithExistenceJoins(cubes, query, ctx, split, new Set()) ??
-      this.planRowLevel(cubes, query, ctx)
+      this.planWithExistenceJoins(cubes, query, ctx, split, new Set())
   }
 
   /**
@@ -631,12 +643,18 @@ export class LogicalPlanBuilder {
         measure => measure.startsWith(`${measureCubeName}.`)
       )
 
-      const allowedCubes = new Set<string>([measureCubeName, sharedDimensionCubeName])
+      // A filter on one fact's records keeps the shared records with a matching
+      // record, in every group. A filter on another cube's totals applies to the merged totals.
+      const keepsFilter = (member: string) => {
+        const [cubeName, field] = member.split('.')
+        if (cubeName === measureCubeName || cubeName === sharedDimensionCubeName) return true
+        return measureCubeNames.includes(cubeName) && !measureForFilter(cubes.get(cubeName), field)
+      }
       const groupQuery: SemanticQuery = {
         measures: groupMeasures,
         dimensions: query.dimensions,
         timeDimensions: query.timeDimensions,
-        filters: this.projectFiltersToAllowedCubes(query.filters, allowedCubes)
+        filters: this.projectFilters(query.filters, keepsFilter)
       }
 
       const groupNode = this.buildGroupQueryNode(groupQuery, cubes, ctx)
@@ -664,6 +682,12 @@ export class LogicalPlanBuilder {
     cubes: Map<string, Cube>,
     ctx: QueryContext
   ): QueryNode | null {
+    // Another fact read only by a filter is tested per shared record, without repeating this fact's records
+    const existence = this.planFilterOnlyCubesAsExistence(cubes, query, ctx)
+    if (existence) {
+      return existence.plan
+    }
+
     const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(query))
     if (cubeNames.length === 0) {
       return null
@@ -698,51 +722,34 @@ export class LogicalPlanBuilder {
     return this.buildQueryNode(sourceBuild.source, query, cubes, warnings)
   }
 
-  private projectFiltersToAllowedCubes(
+  /** The filters without the conditions on members that `keeps` rejects. */
+  private projectFilters(
     filters: SemanticQuery['filters'] | undefined,
-    allowedCubes: Set<string>
+    keeps: (member: string) => boolean
   ): SemanticQuery['filters'] | undefined {
     if (!filters || filters.length === 0) {
       return undefined
     }
 
     const projected = filters
-      .map(filter => this.projectFilterNodeToAllowedCubes(filter, allowedCubes))
+      .map(filter => this.projectFilterNode(filter, keeps))
       .filter((filter): filter is NonNullable<typeof filter> => Boolean(filter))
 
     return projected.length > 0 ? projected : undefined
   }
 
-  private projectFilterNodeToAllowedCubes(
+  private projectFilterNode(
     filter: NonNullable<SemanticQuery['filters']>[number],
-    allowedCubes: Set<string>
+    keeps: (member: string) => boolean
   ): NonNullable<SemanticQuery['filters']>[number] | null {
     if ('member' in filter) {
-      const [cubeName] = filter.member.split('.')
-      return cubeName && allowedCubes.has(cubeName) ? filter : null
+      return keeps(filter.member) ? filter : null
     }
 
-    if ('and' in filter) {
-      const projectedAnd = (filter.and ?? [])
-        .map(andFilter => this.projectFilterNodeToAllowedCubes(andFilter, allowedCubes))
-        .filter((andFilter): andFilter is NonNullable<typeof andFilter> => Boolean(andFilter))
-
-      if (projectedAnd.length === 0) return null
-      if (projectedAnd.length === 1) return projectedAnd[0]
-      return { and: projectedAnd }
-    }
-
-    if ('or' in filter) {
-      const projectedOr = (filter.or ?? [])
-        .map(orFilter => this.projectFilterNodeToAllowedCubes(orFilter, allowedCubes))
-        .filter((orFilter): orFilter is NonNullable<typeof orFilter> => Boolean(orFilter))
-
-      if (projectedOr.length === 0) return null
-      if (projectedOr.length === 1) return projectedOr[0]
-      return { or: projectedOr }
-    }
-
-    return null
+    const group = 'and' in filter ? 'and' : 'or'
+    const branches = this.projectFilters(filter[group], keeps) ?? []
+    if (branches.length < 2) return branches[0] ?? null
+    return group === 'and' ? { and: branches } : { or: branches }
   }
 
   private classifyMeasuresForStrategy(

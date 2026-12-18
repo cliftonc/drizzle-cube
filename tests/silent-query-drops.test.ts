@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, gte, lt, sql } from 'drizzle-orm'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
@@ -1236,6 +1236,136 @@ describe('Silent query drops', () => {
         code: 'server.errors.multiFactOrGroupAcrossCubes',
         members: ['Productivity.linesOfCode', 'TimeEntries.allocationType']
       })
+    })
+  })
+
+  /**
+   * A filter on one fact's dimension or time keeps an employee only when that fact has a
+   * matching record of theirs. Every fact then totals its records of the employees kept, as
+   * the same query does without the merge and as Cube.js does.
+   */
+  describe('bug 24: a filter on one fact in a query that merges two fact cubes', () => {
+    const merged: SemanticQuery = { measures: ['Productivity.recordCount', 'TimeEntries.totalHours'] }
+    const byName: SemanticQuery = { ...merged, dimensions: ['Employees.name'] }
+    const byDepartment: SemanticQuery = { ...merged, dimensions: ['Employees.departmentId'] }
+    const workDay: Filter = { member: 'Productivity.isDayOff', operator: 'equals', values: [false] }
+    const january = ['2024-01-01', '2024-01-31']
+    const org1 = testSecurityContexts.org1
+    let allCubes: Map<string, Cube>
+    type Totals = Map<number, number>
+    let staff: Array<{ id: number, name: string, departmentId: number | null }>
+    let records: Totals, workDays: Totals, hours: Totals, januaryHours: Totals
+
+    beforeAll(async () => {
+      allCubes = await getTestCubes()
+      const { employees, productivity, timeEntries, dbFalse } = await getTestSchema()
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const organisationId = org1.organisationId
+      const totals = async (rows: Promise<Array<{ id: number, total: unknown }>>): Promise<Totals> =>
+        new Map((await rows).map(row => [Number(row.id), Number(row.total)]))
+      const count = sql<number>`count(*)`
+      staff = (await database.db
+        .select({ id: employees.id, name: employees.name, departmentId: employees.departmentId })
+        .from(employees)
+        .where(eq(employees.organisationId, organisationId)))
+        .map((row: { id: number, name: string, departmentId: number | null }) =>
+          ({ ...row, id: Number(row.id), departmentId: row.departmentId === null ? null : Number(row.departmentId) }))
+      records = await totals(database.db.select({ id: productivity.employeeId, total: count }).from(productivity)
+        .where(eq(productivity.organisationId, organisationId)).groupBy(productivity.employeeId))
+      workDays = await totals(database.db.select({ id: productivity.employeeId, total: count }).from(productivity)
+        .where(and(eq(productivity.organisationId, organisationId), eq(productivity.daysOff, dbFalse)))
+        .groupBy(productivity.employeeId))
+      const hoursOf = sql<number>`sum(${timeEntries.hours})`
+      hours = await totals(database.db.select({ id: timeEntries.employeeId, total: hoursOf }).from(timeEntries)
+        .where(eq(timeEntries.organisationId, organisationId)).groupBy(timeEntries.employeeId))
+      januaryHours = await totals(database.db.select({ id: timeEntries.employeeId, total: hoursOf }).from(timeEntries)
+        .where(and(
+          eq(timeEntries.organisationId, organisationId),
+          gte(timeEntries.date, new Date('2024-01-01T00:00:00Z')),
+          lt(timeEntries.date, new Date('2024-02-01T00:00:00Z'))
+        ))
+        .groupBy(timeEntries.employeeId))
+      closeDatabase()
+    })
+
+    const rounded = (value: unknown) => Math.round(Number(value ?? 0) * 100) / 100
+    const sorted = (rows: unknown[][]) => rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    /** Each row's key and totals. A merged report shows a group without records of a fact as 0. */
+    const rowsOf = async (query: SemanticQuery) => {
+      const [key] = query.dimensions ?? []
+      const { data } = await executor.execute(allCubes, query, org1)
+      return sorted(data.map(row => [row[key] === null ? null : String(row[key]), rounded(row['Productivity.recordCount']), rounded(row['TimeEntries.totalHours'])]))
+    }
+    /** The expected row of each group of employees, from the totals of the employees it keeps. */
+    const expectedRows = (
+      groupOf: (employee: typeof staff[number]) => string | null,
+      keeps: (id: number) => boolean,
+      recordsOf: Totals,
+      hoursOf: Totals,
+      keepsGroup: (employees: number) => boolean = () => true
+    ) => {
+      const groups = new Map<string | null, number[]>()
+      for (const employee of staff.filter(employee => keeps(employee.id))) {
+        const group = groupOf(employee)
+        groups.set(group, [...groups.get(group) ?? [], employee.id])
+      }
+      return sorted([...groups].filter(([, ids]) => keepsGroup(ids.length)).map(([group, ids]) => [
+        group,
+        rounded(ids.reduce((total, id) => total + (recordsOf.get(id) ?? 0), 0)),
+        rounded(ids.reduce((total, id) => total + (hoursOf.get(id) ?? 0), 0))
+      ]))
+    }
+    const name = (employee: typeof staff[number]) => employee.name
+    const department = (employee: typeof staff[number]) => employee.departmentId === null ? null : String(employee.departmentId)
+    const everyone = () => true
+
+    it('has employees that only one fact has a record of', () => {
+      const withoutWorkDays = staff.filter(employee => !workDays.has(employee.id))
+      const withoutJanuaryHours = staff.filter(employee => !januaryHours.has(employee.id))
+      expect(withoutWorkDays.length).toBeGreaterThan(0)
+      expect(withoutWorkDays.every(employee => hours.has(employee.id))).toBe(true)
+      expect(withoutJanuaryHours.length).toBeGreaterThan(0)
+      expect(withoutJanuaryHours.every(employee => records.has(employee.id))).toBe(true)
+    })
+
+    it('keeps only the employees with a matching record of the filtered fact', async () => {
+      const query = { ...byName, filters: [workDay] }
+      expect(executor.analyzeQuery(allCubes, query, org1).querySummary.measureStrategy).toBe('multiFactMerge')
+      expect(await rowsOf(query)).toEqual(expectedRows(name, id => workDays.has(id), workDays, hours))
+    })
+
+    it('applies a date range on one fact as a filter or as a time dimension the same way', async () => {
+      const expected = expectedRows(name, id => januaryHours.has(id), records, januaryHours)
+      expect(await rowsOf({ ...byName, filters: [{ member: 'TimeEntries.date', operator: 'inDateRange', values: january }] }))
+        .toEqual(expected)
+      expect(await rowsOf({ ...byName, timeDimensions: [{ dimension: 'TimeEntries.date', dateRange: january }] }))
+        .toEqual(expected)
+    })
+
+    it('totals each fact over the employees kept, not over every employee of the group', async () => {
+      const kept = staff.filter(employee => workDays.has(employee.id))
+      const partial = staff.filter(employee => employee.departmentId !== null && !workDays.has(employee.id) &&
+        kept.some(other => other.departmentId === employee.departmentId))
+      expect(partial.length).toBeGreaterThan(0)
+      expect(await rowsOf({ ...byDepartment, filters: [workDay] }))
+        .toEqual(expectedRows(department, id => workDays.has(id), workDays, hours))
+    })
+
+    it('counts only the employees kept in a filter on the shared cube\'s measure', async () => {
+      const moreThanTwo: Filter = { member: 'Employees.count', operator: 'gt', values: [2] }
+      expect(await rowsOf({ ...byDepartment, filters: [workDay, moreThanTwo] }))
+        .toEqual(expectedRows(department, id => workDays.has(id), workDays, hours, employees => employees > 2))
+    })
+
+    it('still counts every employee of the group in a filter on the shared cube\'s measure alone', async () => {
+      const moreThanOne: Filter = { member: 'Employees.count', operator: 'gt', values: [1] }
+      const expected = expectedRows(department, everyone, records, hours, employees => employees > 1)
+      expect(expected.length).toBeGreaterThan(0)
+      expect(await rowsOf({ ...byDepartment, filters: [moreThanOne] })).toEqual(expected)
+    })
+
+    it('still keeps every employee and every record without a filter', async () => {
+      expect(await rowsOf(byName)).toEqual(expectedRows(name, everyone, records, hours))
     })
   })
 
