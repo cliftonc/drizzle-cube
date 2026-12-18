@@ -4,9 +4,11 @@ import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type { DrizzleSqlBuilder } from './drizzle-sql-builder.js'
 import type { CTEBuilder } from '../builders/cte-builder.js'
 import type {
+  BaseQueryDefinition,
   Cube,
   JoinCubePlanEntry,
   PhysicalQueryPlan,
+  PreAggregationCTEInfo,
   QueryContext,
   SemanticQuery
 } from '../types/index.js'
@@ -367,31 +369,50 @@ function preserveOuterGroups(plan: PhysicalQueryPlan, query: SemanticQuery, cont
   if (query.ungrouped || plan.joinCubes.length < 2) return plan
   const owners = new Set([...measureDependencies(getCubesFromPlan(plan), query.measures ?? [])].map(member => member.split('.')[0]))
   const read = collectDimensionCubeNames(query, '')
-  if (!query.dimensions?.some(member => member.startsWith(`${plan.primaryCube.name}.`))) return plan
-  if (plan.joinCubes.some(join => join.joinType === 'right' || join.joinType === 'full')) return plan
-  if (owners.size > 1) {
-    // A second total on the same junction counts the links themselves.
-    // Only independent collections can retain groups without a link.
-    const siblings = plan.joinCubes.filter(join => owners.has(join.cube.name) &&
-      (join.junctionTable?.sourceCubeName ?? join.link?.from) === plan.primaryCube.name &&
-      (join.relationship === 'hasMany' || join.junctionTable))
-    if (siblings.length < 2) return plan
-    const contributions = siblings.map(join => join.junctionTable?.table ?? resolveCubeBase(join.cube, context).from)
-    const joinCubes = plan.joinCubes.map(join => {
-      const junction = join.junctionTable
-      if (!junction || join.joinType !== 'left' || !siblings.includes(join) || read.has(join.cube.name)) return join
-      if (contributions.filter(table => table === junction.table).length !== 1) return join
-      return { ...join, junctionTable: { ...junction, preserveUnmatched: true } }
-    })
-    return { ...plan, joinCubes }
-  }
+  if (!groupsByPrimaryRows(plan, query)) return plan
+  if (owners.size > 1) return preserveSiblingCollections(plan, owners, read, context)
   if (owners.size !== 1 || owners.has(plan.primaryCube.name)) return plan
-  const path = new Set<string>()
-  for (const join of [...plan.joinCubes].reverse()) {
-    if (!owners.has(join.cube.name) && !path.has(join.cube.name)) continue
-    const from = join.link?.from ?? join.junctionTable?.sourceCubeName
-    if (from) path.add(from)
-  }
+  return preservePathToOwner(plan, owners, read)
+}
+
+/** Whether the query groups by the primary cube, and no RIGHT or FULL join can add rows without one. */
+function groupsByPrimaryRows(plan: PhysicalQueryPlan, query: SemanticQuery): boolean {
+  if (!query.dimensions?.some(member => member.startsWith(`${plan.primaryCube.name}.`))) return false
+  return !plan.joinCubes.some(join => join.joinType === 'right' || join.joinType === 'full')
+}
+
+/**
+ * Totals of several cubes: each independent collection's junction keeps the group
+ * when the group has no link. A second total on the same junction counts the links
+ * themselves. Only independent collections can retain groups without a link.
+ */
+function preserveSiblingCollections(
+  plan: PhysicalQueryPlan,
+  owners: Set<string>,
+  read: Set<string>,
+  context: QueryContext
+): PhysicalQueryPlan {
+  const siblings = plan.joinCubes.filter(join => owners.has(join.cube.name) &&
+    (join.junctionTable?.sourceCubeName ?? join.link?.from) === plan.primaryCube.name &&
+    (join.relationship === 'hasMany' || join.junctionTable))
+  if (siblings.length < 2) return plan
+  const contributions = siblings.map(join => join.junctionTable?.table ?? resolveCubeBase(join.cube, context).from)
+  const joinCubes = plan.joinCubes.map(join => {
+    const junction = join.junctionTable
+    if (!junction || join.joinType !== 'left' || !siblings.includes(join) || read.has(join.cube.name)) return join
+    if (contributions.filter(table => table === junction.table).length !== 1) return join
+    return { ...join, junctionTable: { ...junction, preserveUnmatched: true } }
+  })
+  return { ...plan, joinCubes }
+}
+
+/**
+ * Totals of one cube other than the primary: a join on the way to it that the query
+ * does not read, and whose type is not declared, becomes a LEFT join. The junction
+ * of each LEFT join keeps unmatched rows.
+ */
+function preservePathToOwner(plan: PhysicalQueryPlan, owners: Set<string>, read: Set<string>): PhysicalQueryPlan {
+  const path = cubesOnPathTo(plan, owners)
   const groupsOnLink = plan.joinCubes.some(join => join.junctionTable?.sourceCubeName &&
     owners.has(join.junctionTable.sourceCubeName) && read.has(join.cube.name))
   if (!groupsOnLink && path.size < 2) return plan
@@ -404,6 +425,17 @@ function preserveOuterGroups(plan: PhysicalQueryPlan, query: SemanticQuery, cont
     return { ...join, joinType, junctionTable }
   })
   return { ...plan, joinCubes }
+}
+
+/** The cubes that the joins on the way to the owners start from. */
+function cubesOnPathTo(plan: PhysicalQueryPlan, owners: Set<string>): Set<string> {
+  const path = new Set<string>()
+  for (const join of [...plan.joinCubes].reverse()) {
+    if (!owners.has(join.cube.name) && !path.has(join.cube.name)) continue
+    const from = join.link?.from ?? join.junctionTable?.sourceCubeName
+    if (from) path.add(from)
+  }
+  return path
 }
 
 /**
@@ -421,28 +453,56 @@ function preserveOptionalChildren(plan: PhysicalQueryPlan, query: SemanticQuery,
   if (!read.has(plan.primaryCube.name) && !measures.has(plan.primaryCube.name)) return plan
   const children = new Map<string, Cube>()
   const joinCubes = plan.joinCubes.map(lookup => {
-    const { link, cube } = lookup
-    if (lookup.relationship !== 'belongsTo' || !link?.implicit || !link.on.length ||
-        link.on.some(key => key.as) || read.has(cube.name) || measures.has(cube.name)) return lookup
-    const parent = plan.joinCubes.find(join => join.cube.name === link.from)
-    if (parent?.relationship !== 'hasMany' || parent.joinType !== 'left' || read.has(parent.cube.name) ||
-        !plan.joinCubes.some(join => join.link?.from === cube.name && join.joinType === 'left' &&
-          join.relationship === 'hasMany' && measures.has(join.cube.name))) return lookup
-    const base = resolveCubeBase(cube, context)
+    const link = unreadLookupLink(lookup, read, measures)
+    const parent = link && optionalCollectionBefore(plan, lookup.cube, link, read, measures)
+    if (!link || !parent) return lookup
+    const base = resolveCubeBase(lookup.cube, context)
     if (base.where || base.joins?.length) {
       const child = children.get(parent.cube.name) ?? parent.cube
-      const sql: Cube['sql'] = ctx => {
-        const own = resolveCubeBase(child, ctx)
-        const visible = resolveCubeBase(cube, ctx)
-        const allowed = buildSemiJoinCondition(ctx, visible, toKeyPairs(link.on), visible.where ? [visible.where] : [], { inDeclaredOrder: true })
-        return { ...own, where: and(own.where, allowed) }
-      }
-      children.set(child.name, { ...child, sql })
+      children.set(child.name, withVisibleLookups(child, lookup.cube, link))
     }
     return { ...lookup, joinType: 'left' as const }
   })
   const scoped = <T extends { cube: Cube }>(entry: T) => ({ ...entry, cube: children.get(entry.cube.name) ?? entry.cube })
   return { ...plan, joinCubes: joinCubes.map(scoped), preAggregationCTEs: plan.preAggregationCTEs?.map(scoped) }
+}
+
+type JoinLink = NonNullable<JoinCubePlanEntry['link']>
+
+/** The implicit link of a lookup on plain keys, to a cube that the query neither reads nor totals. */
+function unreadLookupLink(lookup: JoinCubePlanEntry, read: Set<string>, measures: Set<string>): JoinLink | undefined {
+  const { link, cube } = lookup
+  if (lookup.relationship !== 'belongsTo' || !link?.implicit || !link.on.length || link.on.some(key => key.as)) return undefined
+  return read.has(cube.name) || measures.has(cube.name) ? undefined : link
+}
+
+/**
+ * The unread optional collection that a lookup is joined from, when the lookup leads
+ * on to an optional collection that the query totals.
+ */
+function optionalCollectionBefore(
+  plan: PhysicalQueryPlan,
+  lookup: Cube,
+  link: JoinLink,
+  read: Set<string>,
+  measures: Set<string>
+): JoinCubePlanEntry | undefined {
+  const parent = plan.joinCubes.find(join => join.cube.name === link.from)
+  if (parent?.relationship !== 'hasMany' || parent.joinType !== 'left' || read.has(parent.cube.name)) return undefined
+  const totalled = plan.joinCubes.some(join => join.link?.from === lookup.name && join.joinType === 'left' &&
+    join.relationship === 'hasMany' && measures.has(join.cube.name))
+  return totalled ? parent : undefined
+}
+
+/** The collection limited to the records whose lookup record is visible. */
+function withVisibleLookups(child: Cube, lookup: Cube, link: JoinLink): Cube {
+  const sql: Cube['sql'] = ctx => {
+    const own = resolveCubeBase(child, ctx)
+    const visible = resolveCubeBase(lookup, ctx)
+    const allowed = buildSemiJoinCondition(ctx, visible, toKeyPairs(link.on), visible.where ? [visible.where] : [], { inDeclaredOrder: true })
+    return { ...own, where: and(own.where, allowed) }
+  }
+  return { ...child, sql }
 }
 
 /**
@@ -460,10 +520,9 @@ function withParentMeasures(plan: PhysicalQueryPlan, query: SemanticQuery, conte
   if (!columns.length) return plan
   const preAggregationCTEs = plan.preAggregationCTEs.map(cte => {
     const child = cte.cube
-    const join = plan.joinCubes.find(entry => entry.cube.name === child.name)
-    if (join?.relationship !== 'hasMany' || !join.link?.from || hasOwnComparison(join.link.on)) return cte
-    const parent = cubes.get(join.link.from)
-    if (!parent) return cte
+    const route = parentJoin(plan, cubes, child)
+    if (!route) return cte
+    const { join, parent } = route
     const source = resolveCubeBase(parent, context)
     const target = child.sql(context)
     if (target.from === source.from) return cte
@@ -472,12 +531,8 @@ function withParentMeasures(plan: PhysicalQueryPlan, query: SemanticQuery, conte
     if (ambiguous) {
       throw refusal({ key: 'server.errors.join.measureFromMany', params: { member: ambiguous.member, cube: child.name } })
     }
-    if (!columns.some(({ owner, table }) => owner === child.name && table === source.from) ||
-        target.joins?.some(own => own.table === source.from) || cte.intermediateJoins?.length) return cte
-    const key = getPrimaryKeyDimensions(parent)
-    if (!key.length || !key.every(field =>
-      cte.joinKeys.some(pair => pair.sourceColumnObj === parent.dimensions[field].sql)
-    )) return cte
+    if (!readsParentColumn(columns, child.name, source, target) || cte.intermediateJoins?.length) return cte
+    if (!joinsWholeKey(parent, cte)) return cte
     const visible = visibleRows(parent, source, '__measure_parent', context)
     const on = and(join.joinCondition, visible.where)!
     const joins = [...(target.joins ?? []), { table: cubeJoinRelation(visible), type: 'left' as const, on }]
@@ -485,4 +540,35 @@ function withParentMeasures(plan: PhysicalQueryPlan, query: SemanticQuery, conte
     return { ...cte, cube: { ...child, sql: () => ({ ...target, joins }) } }
   })
   return { ...plan, preAggregationCTEs }
+}
+
+/** The child's join from its parent, when it is a hasMany join on plain keys from a cube of the plan. */
+function parentJoin(
+  plan: PhysicalQueryPlan,
+  cubes: Map<string, Cube>,
+  child: Cube
+): { join: JoinCubePlanEntry; parent: Cube } | undefined {
+  const join = plan.joinCubes.find(entry => entry.cube.name === child.name)
+  if (join?.relationship !== 'hasMany' || !join.link?.from || hasOwnComparison(join.link.on)) return undefined
+  const parent = cubes.get(join.link.from)
+  return parent && { join, parent }
+}
+
+/** Whether a measure of the child reads a column of the parent's table, which the child's own query does not join. */
+function readsParentColumn(
+  columns: Array<{ owner: string; table: Column['table'] }>,
+  child: string,
+  source: BaseQueryDefinition,
+  target: BaseQueryDefinition
+): boolean {
+  return columns.some(({ owner, table }) => owner === child && table === source.from) &&
+    !target.joins?.some(own => own.table === source.from)
+}
+
+/** Whether the subtotal's join keys include every part of the parent's primary key. */
+function joinsWholeKey(parent: Cube, cte: PreAggregationCTEInfo): boolean {
+  const key = getPrimaryKeyDimensions(parent)
+  return key.length > 0 && key.every(field =>
+    cte.joinKeys.some(pair => pair.sourceColumnObj === parent.dimensions[field].sql)
+  )
 }

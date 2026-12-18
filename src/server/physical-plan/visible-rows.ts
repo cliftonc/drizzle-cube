@@ -90,13 +90,7 @@ export function visibleRows(
     return { from, where }
   }
 
-  const columns = ownColumns(from)
-  if (is(from, Table) && !columns.some(column => column.primary)) {
-    // Drizzle sets column.primary only for inline keys. Keep every part of a
-    // table constraint, even when the access rule does not mention it.
-    const key = tableKey(from)
-    for (const column of columns) column.primary = key.includes(column.name)
-  }
+  const columns = keyedColumns(from)
   if (columns.length === 0) {
     // Raw SQL has no known columns to list, so its rows can repeat but hidden ones stay out
     return { from, joins, where }
@@ -135,6 +129,18 @@ export function visibleRows(
     return nullable ? sql`(${equal} or (${reference} is null and ${value} is null))` : equal
   }))!
   return { from, joins: [{ table: visible, type: 'inner', on }] }
+}
+
+/** The relation's own columns, with every part of a table's primary key marked as primary. */
+function keyedColumns(from: QueryableRelation): OwnColumn[] {
+  const columns = ownColumns(from)
+  if (is(from, Table) && !columns.some(column => column.primary)) {
+    // Drizzle sets column.primary only for inline keys. Keep every part of a
+    // table constraint, even when the access rule does not mention it.
+    const key = tableKey(from)
+    for (const column of columns) column.primary = key.includes(column.name)
+  }
+  return columns
 }
 
 function tableKey(table: Table): string[] {

@@ -56,23 +56,45 @@ function neededFrom(cube: Cube, cubes: Cube[], query: SemanticQuery, context: Qu
     if (built && filter.member.startsWith(`${cube.name}.`)) needed.push(built)
     else members.push(filter.member)
   }
+  const own = ownMembersRead(cube, members, context)
+  if (!own) return undefined
+  return [...needed, ...own, ...joinKeysOf(cube, cubes)].map(expression => sql`${expression}`)
+}
+
+/** What the cube's own members read, or undefined when one is unknown or a total that counts repeated records. */
+function ownMembersRead(cube: Cube, members: string[], context: QueryContext): Array<AnyColumn | SQL> | undefined {
   const own = members.filter(member => member.startsWith(`${cube.name}.`)).map(member => member.slice(cube.name.length + 1))
+  const needed: Array<AnyColumn | SQL> = []
   for (const member of new Set(own)) {
-    const measure = cube.measures[member]
-    if (measure && (!measure.sql || !UNCHANGED_BY_REPEATS.includes(measure.type))) return undefined
-    const expression = measure?.sql ?? cube.dimensions[member]?.sql
+    const expression = unrepeatedMemberSql(cube, member)
     if (!expression) return undefined
+    const measure = cube.measures[member]
     needed.push(resolveSqlExpression(expression, context), ...(measure?.filters ?? []).map(filter => filter(context)))
   }
-  for (const source of cubes) {
-    for (const join of Object.values(source.joins ?? {})) {
-      const sourceKeys = source === cube ? [...join.on, ...join.through?.sourceKey ?? []] : []
-      const targetKeys = targetName(join) === cube.name ? [...join.on, ...join.through?.targetKey ?? []] : []
-      needed.push(...sourceKeys.map(key => key.source), ...targetKeys.map(key => key.target))
-      needed.push(...[...sourceKeys, ...targetKeys].filter(key => key.as).map(key => compareJoinKey(key.as, key.source, key.target)))
-    }
-  }
-  return needed.map(expression => sql`${expression}`)
+  return needed
+}
+
+/** The SQL of a member of the cube, or undefined when it is unknown or a total that counts repeated records. */
+function unrepeatedMemberSql(cube: Cube, member: string) {
+  const measure = cube.measures[member]
+  if (measure && (!measure.sql || !UNCHANGED_BY_REPEATS.includes(measure.type))) return undefined
+  return measure?.sql ?? cube.dimensions[member]?.sql
+}
+
+/** What the cubes' joins to or from the cube read: its keys, and the comparisons that have a custom comparator. */
+function joinKeysOf(cube: Cube, cubes: Cube[]): Array<AnyColumn | SQL> {
+  return cubes.flatMap(source => Object.values(source.joins ?? {}).flatMap(join => joinKeysOn(cube, source, join)))
+}
+
+/** What one join of `source` reads when the cube is its source or its target. */
+function joinKeysOn(cube: Cube, source: Cube, join: CubeJoin): Array<AnyColumn | SQL> {
+  const sourceKeys = source === cube ? [...join.on, ...join.through?.sourceKey ?? []] : []
+  const targetKeys = targetName(join) === cube.name ? [...join.on, ...join.through?.targetKey ?? []] : []
+  return [
+    ...sourceKeys.map(key => key.source),
+    ...targetKeys.map(key => key.target),
+    ...[...sourceKeys, ...targetKeys].filter(key => key.as).map(key => compareJoinKey(key.as, key.source, key.target))
+  ]
 }
 
 function targetName({ targetCube }: CubeJoin): string {
