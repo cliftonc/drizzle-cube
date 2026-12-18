@@ -253,36 +253,44 @@ function normalizeTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension
  * @throws When a value has no such form: a function, a symbol, a cycle, or an
  *   object without `toJSON` whose state is not in its own enumerable properties
  */
-export function serializeSecurityContext(securityContext: SecurityContext): string {
+function serializeSecurityContext(securityContext: SecurityContext): string {
   return JSON.stringify(stableValue(securityContext, [], new Set()))
 }
 
 function stableValue(value: unknown, path: string[], open: Set<object>): unknown {
-  if (value === null || value === undefined || typeof value === 'string' || typeof value === 'boolean') return value
-  if (typeof value === 'number') return Number.isFinite(value) ? value : { $number: String(value) }
-  if (typeof value === 'bigint') return { $bigint: value.toString() }
-  if (typeof value !== 'object') throw unstable(path, `a ${typeof value}`)
+  if (typeof value !== 'object' || value === null) return stablePrimitive(value, path)
   if (open.has(value)) throw unstable(path, 'a cycle')
   open.add(value)
   try {
-    const toJSON: unknown = Reflect.get(value, 'toJSON')
-    if (typeof toJSON === 'function') return stableValue(toJSON.call(value), path, open)
-    if (Array.isArray(value)) return value.map((item, index) => stableValue(item, [...path, String(index)], open) ?? null)
-    if (value instanceof Set) return { $set: sortedByJson([...value].map(item => stableValue(item, [...path, '*'], open))) }
-    if (value instanceof Map) {
-      return { $map: sortedByJson([...value].map(([key, item]) => [stableValue(key, [...path, '*'], open), stableValue(item, [...path, String(key)], open)])) }
-    }
-    const prototype: unknown = Object.getPrototypeOf(value)
-    const keys = Object.keys(value).sort()
-    if (prototype !== Object.prototype && prototype !== null && keys.length === 0) {
-      throw unstable(path, 'an object with no toJSON and no own enumerable properties')
-    }
-    const record: Record<string, unknown> = {}
-    for (const key of keys) record[key] = stableValue(Reflect.get(value, key), [...path, key], open)
-    return record
+    return stableObject(value, path, open)
   } finally {
     open.delete(value)
   }
+}
+
+function stablePrimitive(value: unknown, path: string[]): unknown {
+  switch (typeof value) {
+    case 'number': return Number.isFinite(value) ? value : { $number: String(value) }
+    case 'bigint': return { $bigint: value.toString() }
+    case 'function':
+    case 'symbol': throw unstable(path, `a ${typeof value}`)
+    default: return value
+  }
+}
+
+function stableObject(value: object, path: string[], open: Set<object>): unknown {
+  const toJSON: unknown = Reflect.get(value, 'toJSON')
+  if (typeof toJSON === 'function') return stableValue(toJSON.call(value), path, open)
+  const item = (each: unknown, key: string) => stableValue(each, [...path, key], open)
+  if (Array.isArray(value)) return value.map((each, index) => item(each, String(index)) ?? null)
+  if (value instanceof Set) return { $set: sortedByJson([...value].map(each => item(each, '*'))) }
+  if (value instanceof Map) return { $map: sortedByJson([...value].map(([key, each]) => [item(key, '*'), item(each, String(key))])) }
+  const prototype: unknown = Object.getPrototypeOf(value)
+  const keys = Object.keys(value).sort()
+  if (prototype !== Object.prototype && prototype !== null && keys.length === 0) {
+    throw unstable(path, 'an object with no toJSON and no own enumerable properties')
+  }
+  return Object.fromEntries(keys.map(key => [key, item(Reflect.get(value, key), key)]))
 }
 
 function sortedByJson(values: unknown[]): unknown[] {

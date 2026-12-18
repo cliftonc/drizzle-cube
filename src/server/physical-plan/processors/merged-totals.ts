@@ -141,14 +141,7 @@ export function selectMergedTotals(
     ...(query.measures ?? []).filter(member => !isPostAggregationWindow(measureOf(member, cubes)))
       .map(member => [member, sql`${value(member)}`.as(member)])
   ])
-  const windowInputs: SelectionMap = { ...selections }
-  for (const member of query.measures ?? []) {
-    if (!isPostAggregationWindow(measureOf(member, cubes))) windowInputs[member] = value(member, true)
-  }
-  applyPostAggregationWindows(windowInputs, queryPlan, query, context, cubes, deps, false)
-  for (const member of query.measures ?? []) {
-    if (isPostAggregationWindow(measureOf(member, cubes))) selections[member] = windowInputs[member]
-  }
+  addWindows(selections, member => value(member, true), queryPlan, query, context, cubes, deps)
   // Windows were not there for the order of columns
   const ordered: SelectionMap = Object.fromEntries([...keys, ...query.measures ?? []].map(member => [member, selections[member]]))
 
@@ -167,6 +160,25 @@ export function selectMergedTotals(
   if (!orderBy.length) orderBy.push(...keys.map(merged))
   if (orderBy.length > 0) result = result.orderBy(...orderBy)
   return deps.queryBuilder.applyLimitAndOffset(result, query)
+}
+
+/** Adds the query's windows to the selections, computed over each measure's window input. */
+function addWindows(
+  selections: SelectionMap,
+  windowInput: (member: string) => SQL,
+  queryPlan: PhysicalQueryPlan,
+  query: SemanticQuery,
+  context: QueryContext,
+  cubes: Map<string, Cube>,
+  deps: PhysicalBuildDependencies
+): void {
+  const isWindow = (member: string) => isPostAggregationWindow(measureOf(member, cubes))
+  const inputs: SelectionMap = { ...selections }
+  for (const member of query.measures ?? []) {
+    if (!isWindow(member)) inputs[member] = windowInput(member)
+  }
+  applyPostAggregationWindows(inputs, queryPlan, query, context, cubes, deps, false)
+  for (const member of (query.measures ?? []).filter(isWindow)) selections[member] = inputs[member]
 }
 
 /**

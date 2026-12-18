@@ -121,23 +121,34 @@ export class PlanAnalysisReporter {
    * a junction, so each cube must be reached by the same joins both ways.
    */
   private keepsRowsWithoutLookups(fact: string, cubeNames: string[], query: SemanticQuery, cubes: Map<string, Cube>, context: QueryContext): boolean {
-    const resolver = this.resolverCache.get(cubes)
-    const used = new Set(cubeNames)
     const optional = new Set<string>()
     for (const name of cubeNames.filter(each => each !== fact)) {
-      const route = resolver.findPathPreferring(fact, name, used, new Set(), new Set([fact]))
-      const back = resolver.findPathPreferring(name, fact, used)
-      if (!route || route.length !== back?.length || route.some((step, at) => step.joinDef !== back[back.length - 1 - at].joinDef)) return false
-      const firstReversed = route.findIndex(step => step.reversed)
-      if (firstReversed < 0) continue
-      if (route.some(step => step.reversed && step.joinDef.sqlJoinType !== 'left')) return false
-      for (const step of route.slice(firstReversed)) optional.add(step.toCube)
+      const past = this.cubesPastOptionalJoins(fact, name, cubeNames, cubes)
+      if (!past) return false
+      past.forEach(cube => optional.add(cube))
     }
     const filtered = new Set(flattenFilters(query.filters ?? []).map(filter => filter.member.split('.')[0]))
     return [...optional].some(name => filtered.has(name)) && [...optional].every(name => {
       const cube = cubes.get(name)
       return cube !== undefined && canPassWithoutRecord(cube, query.filters ?? [], context)
     })
+  }
+
+  /**
+   * The cubes on the route from the fact to a cube that come at or after a
+   * declared left join read backwards, so a fact row may have no record of them.
+   * Undefined when the route differs from the route back, or reads an inner
+   * join backwards.
+   */
+  private cubesPastOptionalJoins(fact: string, name: string, cubeNames: string[], cubes: Map<string, Cube>): string[] | undefined {
+    const resolver = this.resolverCache.get(cubes)
+    const used = new Set(cubeNames)
+    const route = resolver.findPathPreferring(fact, name, used, new Set(), new Set([fact]))
+    const back = resolver.findPathPreferring(name, fact, used)
+    if (!route || route.length !== back?.length || route.some((step, at) => step.joinDef !== back[back.length - 1 - at].joinDef)) return
+    if (route.some(step => step.reversed && step.joinDef.sqlJoinType !== 'left')) return
+    const firstReversed = route.findIndex(step => step.reversed)
+    return firstReversed < 0 ? [] : route.slice(firstReversed).map(step => step.toCube)
   }
 
   /**

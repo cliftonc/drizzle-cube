@@ -223,7 +223,7 @@ export function detachExistenceJoins(
 }
 
 /** Operators whose filter matches the NULL values that a missing related row gives a row-level join. */
-export const MISSING_ROW_OPERATORS = new Set<FilterOperator>(['notSet', 'isEmpty'])
+const MISSING_ROW_OPERATORS = new Set<FilterOperator>(['notSet', 'isEmpty'])
 
 /**
  * What a condition gives for a joined row without a record of the cube, or undefined when
