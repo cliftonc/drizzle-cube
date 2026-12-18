@@ -84,6 +84,21 @@ describe('generateCacheKey', () => {
   })
 
   it.each<[string, SecurityContext, SecurityContext]>([
+    ['a Set', { org: new Set([1]) }, { org: { $set: [1] } }],
+    ['a Map', { org: new Map([['store', 1]]) }, { org: { $map: [['store', 1]] } }],
+    ['a bigint', { org: 5n }, { org: { $bigint: '5' } }],
+    ['NaN', { org: Number.NaN }, { org: { $number: 'NaN' } }],
+    ['a Set spelled through toJSON', { org: new Set([1]) }, { org: { toJSON: () => ({ $set: [1] }) } }]
+  ])('isolates %s from a plain object that spells how the key writes it', (_, first, second) => {
+    expect(generateCacheKey(query, first)).not.toBe(generateCacheKey(query, second))
+  })
+
+  it('keeps apart plain keys that differ only in a leading $', () => {
+    expect(generateCacheKey(query, { $set: [1] })).not.toBe(generateCacheKey(query, { $$set: [1] }))
+    expect(generateCacheKey(query, { $org: 1 })).toBe(generateCacheKey(query, { $org: 1 }))
+  })
+
+  it.each<[string, SecurityContext, SecurityContext]>([
     ['the order of keys', { org: 1, user: 'u' }, { user: 'u', org: 1 }],
     ['the order of a Set', { stores: new Set([1, 2]) }, { stores: new Set([2, 1]) }],
     ['the order of a Map', { roles: new Map([['a', 1], ['b', 2]]) }, { roles: new Map([['b', 2], ['a', 1]]) }],

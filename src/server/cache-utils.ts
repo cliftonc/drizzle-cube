@@ -312,7 +312,8 @@ function stableObject(value: object, path: string[], open: Set<object>): unknown
   if (Array.isArray(value)) return value.map((each, index) => item(each, String(index)) ?? null)
   if (value instanceof Set) return { $set: sortedByJson([...value].map(each => item(each, '*'))) }
   if (value instanceof Map) return { $map: sortedByJson([...value].map(([key, each]) => [stableMapKey(key, [...path, '*']), item(each, String(key))])) }
-  return Object.fromEntries(Object.keys(value).sort().map(key => [key, item(Reflect.get(value, key), key)]))
+  // A key starting with $ gets one more, so no plain object writes a Set, Map, bigint or number's form
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key.startsWith('$') ? `$${key}` : key, item(Reflect.get(value, key), key)]))
 }
 
 /** Why reading an object without toJSON would miss some of its state, if it would. */
