@@ -37,8 +37,9 @@ export interface CacheKeyConfig {
  *   `securityContextSerializer` can each hash two tenants identically, so the
  *   security-context hash alone cannot keep differing cube sets apart.
  * @returns Deterministic cache key string
- * @throws When the security context holds a value with no stable form (see
- *   {@link serializeSecurityContext}) and no `securityContextSerializer` is set
+ * @throws {UnstableSecurityContextError} When the security context holds a
+ *   value with no stable form (see {@link serializeSecurityContext}) and no
+ *   `securityContextSerializer` is set
  */
 export function generateCacheKey(
   query: SemanticQuery,
@@ -243,6 +244,14 @@ function normalizeTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension
 }
 
 /**
+ * Thrown when the default serializer refuses a security context: it has no
+ * stable form, so it gets no cache key and its queries run uncached.
+ */
+export class UnstableSecurityContextError extends Error {
+  override name = 'UnstableSecurityContextError'
+}
+
+/**
  * The security context as JSON that differs whenever a value in it differs, so
  * two contexts share a cache key only when a cube rule cannot tell them apart.
  *
@@ -250,8 +259,20 @@ function normalizeTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension
  * Date, an id class). Sets and Maps are listed in a stable order, and bigints
  * and non-finite numbers keep their value.
  *
- * @throws When a value has no such form: a function, a symbol, a cycle, or an
- *   object without `toJSON` whose state is not in its own enumerable properties
+ * Without `toJSON`, an object must hold all its state where this form reads
+ * it: a plain or prototype-less object in its own enumerable string keys, an
+ * array in its items, a Set or Map in its entries. A class instance or an
+ * object with any other prototype can keep state in private fields, getters or
+ * the prototype, which cannot be listed, so it is refused rather than read in
+ * part. A Proxy cannot be told apart from the object it wraps, so the key reads
+ * what its traps return.
+ *
+ * @throws {UnstableSecurityContextError} When a value has no such form: a
+ *   function, a symbol, a cycle, a `toJSON` that returns its own object, an
+ *   object used as a Map key (a Map finds those by identity), an object without
+ *   `toJSON` whose prototype is not `Object.prototype` or null (other than an
+ *   array, Set or Map), or an object with own keys the form does not read
+ *   (non-enumerable or symbol keys)
  */
 function serializeSecurityContext(securityContext: SecurityContext): string {
   return JSON.stringify(stableValue(securityContext, [], new Set()))
@@ -280,17 +301,48 @@ function stablePrimitive(value: unknown, path: string[]): unknown {
 
 function stableObject(value: object, path: string[], open: Set<object>): unknown {
   const toJSON: unknown = Reflect.get(value, 'toJSON')
-  if (typeof toJSON === 'function') return stableValue(toJSON.call(value), path, open)
+  if (typeof toJSON === 'function') {
+    const json: unknown = toJSON.call(value)
+    if (json === value) throw unstable(path, 'an object whose toJSON returns the object itself')
+    return stableValue(json, path, open)
+  }
+  const unread = unreadState(value)
+  if (unread) throw unstable(path, unread)
   const item = (each: unknown, key: string) => stableValue(each, [...path, key], open)
   if (Array.isArray(value)) return value.map((each, index) => item(each, String(index)) ?? null)
   if (value instanceof Set) return { $set: sortedByJson([...value].map(each => item(each, '*'))) }
-  if (value instanceof Map) return { $map: sortedByJson([...value].map(([key, each]) => [item(key, '*'), item(each, String(key))])) }
-  const prototype: unknown = Object.getPrototypeOf(value)
-  const keys = Object.keys(value).sort()
-  if (prototype !== Object.prototype && prototype !== null && keys.length === 0) {
-    throw unstable(path, 'an object with no toJSON and no own enumerable properties')
-  }
-  return Object.fromEntries(keys.map(key => [key, item(Reflect.get(value, key), key)]))
+  if (value instanceof Map) return { $map: sortedByJson([...value].map(([key, each]) => [stableMapKey(key, [...path, '*']), item(each, String(key))])) }
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, item(Reflect.get(value, key), key)]))
+}
+
+/** Why reading an object without toJSON would miss some of its state, if it would. */
+function unreadState(value: object): string | undefined {
+  const readsAll = readsAllOwnKeys(value, Object.getPrototypeOf(value))
+  if (readsAll === undefined) return 'an object with no toJSON whose prototype is not Object.prototype or null'
+  return readsAll ? undefined : 'an object with own keys that its cache key would not read'
+}
+
+/**
+ * Whether the stable form reads every own key of a plain object, array, Set or
+ * Map, or undefined for any other object: a class instance can keep state in
+ * private fields and getters, which no own key lists.
+ */
+function readsAllOwnKeys(value: object, prototype: unknown): boolean | undefined {
+  const own = Reflect.ownKeys(value)
+  if (prototype === Object.prototype || prototype === null) return own.length === Object.keys(value).length
+  if (prototype === Array.prototype && Array.isArray(value)) return own.every(key => key === 'length' || isArrayIndex(key, value.length))
+  if (prototype === Set.prototype || prototype === Map.prototype) return own.length === 0
+  return undefined
+}
+
+function isArrayIndex(key: string | symbol, length: number): boolean {
+  return typeof key === 'string' && String(Number(key) >>> 0) === key && Number(key) < length
+}
+
+/** A Map finds an object key by identity, which a cache key cannot hold. */
+function stableMapKey(key: unknown, path: string[]): unknown {
+  if (typeof key === 'object' && key !== null) throw unstable(path, 'an object used as a Map key')
+  return stablePrimitive(key, path)
 }
 
 function sortedByJson(values: unknown[]): unknown[] {
@@ -300,9 +352,9 @@ function sortedByJson(values: unknown[]): unknown[] {
     .map(([, value]) => value)
 }
 
-function unstable(path: string[], what: string): Error {
+function unstable(path: string[], what: string): UnstableSecurityContextError {
   const at = path.length ? `securityContext.${path.join('.')}` : 'securityContext'
-  return new Error(`${at} is ${what}, which has no stable form for a cache key; set cache.securityContextSerializer to cache these queries`)
+  return new UnstableSecurityContextError(`${at} is ${what}, which has no stable form for a cache key; set cache.securityContextSerializer to cache these queries`)
 }
 
 /**

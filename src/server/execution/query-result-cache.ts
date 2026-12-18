@@ -7,7 +7,7 @@
  */
 
 import type { SecurityContext, SemanticQuery, QueryResult, CacheConfig, ExecutionOptions } from '../types/index.js'
-import { generateCacheKey } from '../cache-utils.js'
+import { generateCacheKey, UnstableSecurityContextError } from '../cache-utils.js'
 
 export class QueryResultCache {
   constructor(private readonly cacheConfig?: CacheConfig) {}
@@ -15,8 +15,11 @@ export class QueryResultCache {
   /**
    * Returns the cache key when caching is enabled and a provider is configured,
    * otherwise undefined (which disables lookup and store). A security context
-   * with no stable form also gives undefined, reported through onError as a
-   * skipped read, since a shared key could serve one context another's rows.
+   * that the default serializer refuses also gives undefined, reported through
+   * onError as a skipped read, since a shared key could serve one context
+   * another's rows. Any other error, such as one from a custom
+   * securityContextSerializer or a query value with no JSON form, fails the
+   * query.
    */
   generateKey(
     query: SemanticQuery,
@@ -27,7 +30,8 @@ export class QueryResultCache {
       try {
         return generateCacheKey(query, securityContext, this.cacheConfig, cubeSetKey)
       } catch (error) {
-        this.cacheConfig.onError?.(error instanceof Error ? error : new Error(String(error)), 'get')
+        if (!(error instanceof UnstableSecurityContextError)) throw error
+        this.cacheConfig.onError?.(error, 'get')
         return undefined
       }
     }

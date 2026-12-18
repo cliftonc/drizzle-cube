@@ -92,15 +92,50 @@ describe('generateCacheKey', () => {
     expect(generateCacheKey(query, first)).toBe(generateCacheKey(query, second))
   })
 
+  it('keeps the key that earlier releases gave a plain JSON context', () => {
+    // From the v0.18.0 source and the parent c673ab2f, so cached entries survive an upgrade
+    const context: SecurityContext = { organisationId: 'org-a', userId: 42, roles: ['admin', 'viewer'], scope: { region: 'EU', active: true, limit: null } }
+    expect(generateCacheKey(query, context)).toBe('drizzle-cube:query:09bb47e65a7126b5bd423adb97b8ce93:ctx:ba0b14b885f5c780bc8f071c41df5e6c')
+  })
+
+  /** A session as an auth library builds it: a public field, and the tenant id private behind a getter. */
+  class Session {
+    readonly #org: number
+    readonly role = 'admin'
+    constructor(org: number) { this.#org = org }
+    get org() { return this.#org }
+  }
+  class OrgSet extends Set<number> {
+    readonly #org: number
+    constructor(org: number) { super([1]); this.#org = org }
+    get org() { return this.#org }
+  }
+
   const cycle: SecurityContext = { org: 1 }
   cycle.self = cycle
-  it.each<[string, SecurityContext]>([
-    ['a function', { org: 1, canSee: () => true }],
-    ['an object whose state is hidden', { tenant: new (class { readonly #id = 1; get id() { return this.#id } })() }],
-    ['a cycle', cycle]
-  ])('gives no key for a context with %s, unless a serializer is set', (_, context) => {
-    expect(() => generateCacheKey(query, context)).toThrow(/no stable form/)
+  const prototyped = 'an object with no toJSON whose prototype is not Object.prototype or null'
+  const hiddenKeys = 'an object with own keys that its cache key would not read'
+  it.each<[string, SecurityContext, string]>([
+    ['a function', { org: 1, canSee: () => true }, 'securityContext.canSee is a function'],
+    ['a class whose only state is private', { tenant: new (class { readonly #id = 1; get id() { return this.#id } })() }, `securityContext.tenant is ${prototyped}`],
+    ['a class with a public field and a private tenant id', { session: new Session(1) }, `securityContext.session is ${prototyped}`],
+    ['a Set subclass with a private tenant id', { stores: new OrgSet(1) }, `securityContext.stores is ${prototyped}`],
+    ['state inherited from a plain prototype', { scope: Object.assign(Object.create({ org: 1 }), { role: 'admin' }) }, `securityContext.scope is ${prototyped}`],
+    ['a non-enumerable property', { scope: Object.defineProperty({ role: 'admin' }, 'org', { value: 1 }) }, `securityContext.scope is ${hiddenKeys}`],
+    ['a symbol key', { scope: { role: 'admin', [Symbol('org')]: 1 } }, `securityContext.scope is ${hiddenKeys}`],
+    ['a named property on an array', { stores: Object.assign([1], { org: 1 }) }, `securityContext.stores is ${hiddenKeys}`],
+    ['a property on a Map', { roles: Object.assign(new Map([['store', 1]]), { org: 1 }) }, `securityContext.roles is ${hiddenKeys}`],
+    ['a toJSON that returns the object itself', { session: { org: 1, toJSON() { return this } } }, 'securityContext.session is an object whose toJSON returns the object itself'],
+    ['an object as a Map key', { roles: new Map([[Object.create(null), 1]]) }, 'securityContext.roles.* is an object used as a Map key'],
+    ['a cycle', cycle, 'securityContext.self is a cycle']
+  ])('gives no key for a context with %s, unless a serializer is set', (_, context, reason) => {
+    expect(() => generateCacheKey(query, context)).toThrow(`${reason}, which has no stable form`)
     expect(generateCacheKey(query, context, { securityContextSerializer: () => 'org:1' })).toContain(':ctx:')
+  })
+
+  it('lets the errors of a custom serializer and of the query itself through', () => {
+    expect(() => generateCacheKey(query, { org: 1 }, { securityContextSerializer: () => { throw new Error('no session') } })).toThrow('no session')
+    expect(() => generateCacheKey({ ...query, filters: [{ member: 'Sales.id', operator: 'equals', values: [1n] }] }, { org: 1 })).toThrow(/BigInt/)
   })
 
   it('produces the same key for the same query + context', () => {
