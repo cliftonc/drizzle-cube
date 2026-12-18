@@ -7,8 +7,8 @@ import { drizzle } from 'drizzle-orm/postgres-js'
 import { migrate } from 'drizzle-orm/postgres-js/migrator'
 import postgres from 'postgres'
 import { testSchema, employees, departments, productivity, timeEntries, analyticsPages, teams, employeeTeams, products, sales, inventory } from './schema'
-import { enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
-import { insertEmployeesAndTeams } from '../returning-seed'
+import { insertEmployeesAndTeams, insertStarSchema } from '../returning-seed'
+import { insertAnalyticsPages } from '../shared-seed'
 
 /**
  * Create PostgreSQL connection for testing
@@ -64,66 +64,11 @@ export async function setupPostgresTestData(db: ReturnType<typeof drizzle>) {
 
   await insertEmployeesAndTeams(db, { departments, employees, productivity, timeEntries, teams, employeeTeams })
 
-  // Insert analytics pages data
-  const analyticsData = [
-    { 
-      name: 'Employee Dashboard', 
-      organisationId: 1,
-      createdAt: new Date('2024-01-01'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'employees-count', x: 0, y: 0, w: 6, h: 3 },
-          { i: 'avg-salary', x: 6, y: 0, w: 6, h: 3 },
-        ],
-        portlets: [
-          { id: 'employees-count', type: 'metric', title: 'Total Employees' },
-          { id: 'avg-salary', type: 'metric', title: 'Average Salary' }
-        ]
-      })
-    },
-    { 
-      name: 'Productivity Analytics', 
-      organisationId: 1,
-      createdAt: new Date('2024-01-15'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'productivity-chart', x: 0, y: 0, w: 12, h: 6 },
-        ],
-        portlets: [
-          { id: 'productivity-chart', type: 'chart', title: 'Lines of Code Over Time' }
-        ]
-      })
-    }
-  ]
-  
-  await db.insert(analyticsPages).values(analyticsData as any)
+  await insertAnalyticsPages(db, analyticsPages)
 
   // Insert star schema test data
   console.log('Inserting star schema test data...')
-
-  // Insert products (dimension) first
-  const insertedProducts = await db.insert(products)
-    .values(enhancedProducts)
-    .returning({ id: products.id, name: products.name, organisationId: products.organisationId })
-
-  // Update sales with actual product IDs
-  const updatedSales = enhancedSales.map(sale => ({
-    ...sale,
-    productId: insertedProducts[sale.productId - 1]?.id || sale.productId
-  }))
-
-  // Insert sales (fact table #1)
-  await db.insert(sales).values(updatedSales)
-
-  // Update inventory with actual product IDs
-  const updatedInventory = enhancedInventory.map(inv => ({
-    ...inv,
-    productId: insertedProducts[inv.productId - 1]?.id || inv.productId
-  }))
-
-  // Insert inventory (fact table #2)
-  await db.insert(inventory).values(updatedInventory)
-
+  await insertStarSchema(db, { products, sales, inventory })
   console.log('Star schema test data inserted successfully')
 }
 

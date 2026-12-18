@@ -6,8 +6,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import Database from 'better-sqlite3'
 import { sqliteTestSchema, employees, departments, productivity, timeEntries, analyticsPages, teams, employeeTeams, products, sales, inventory } from './schema'
-import { enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
-import { insertEmployeesAndTeams } from '../returning-seed'
+import { insertEmployeesAndTeams, insertStarSchema } from '../returning-seed'
 import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -132,30 +131,7 @@ export async function setupSQLiteTestData(db: ReturnType<typeof drizzle>) {
 
   // Insert star schema test data
   console.log('Inserting star schema test data...')
-
-  // Insert products (dimension) first
-  const insertedProducts = await db.insert(products)
-    .values(enhancedProducts)
-    .returning({ id: products.id, name: products.name, organisationId: products.organisationId })
-
-  // Update sales with actual product IDs
-  const updatedSales = enhancedSales.map(sale => ({
-    ...sale,
-    productId: insertedProducts[sale.productId - 1]?.id || sale.productId
-  }))
-
-  // Insert sales (fact table #1)
-  await db.insert(sales).values(updatedSales)
-
-  // Update inventory with actual product IDs
-  const updatedInventory = enhancedInventory.map(inv => ({
-    ...inv,
-    productId: insertedProducts[inv.productId - 1]?.id || inv.productId
-  }))
-
-  // Insert inventory (fact table #2)
-  await db.insert(inventory).values(updatedInventory)
-
+  await insertStarSchema(db, { products, sales, inventory })
   console.log('Star schema test data inserted successfully')
 }
 

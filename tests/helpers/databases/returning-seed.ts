@@ -1,8 +1,10 @@
 /**
- * Test data that PostgreSQL and SQLite insert the same way, since both return the new rows of an insert
+ * Test data that PostgreSQL, SQLite and DuckDB insert the same way, since their inserts return the new rows.
+ * DuckDB inserts only the star schema this way, as it stores its employees' tags differently.
  */
 
-import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData } from '../enhanced-test-data'
+import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData, enhancedProducts } from '../enhanced-test-data'
+import { insertedId, insertSalesAndInventory } from './shared-seed'
 
 type Inserted = Record<string, unknown>
 
@@ -25,8 +27,12 @@ export interface EmployeeTables<Table> {
   employeeTeams: Table
 }
 
-/** The id that an insert returned for a row of the seed data, whose ids count from 1 */
-const insertedId = (inserted: Inserted[], seedId: number) => inserted[seedId - 1]?.id
+/** The star schema tables, with the product columns the seed reads back */
+export interface StarSchemaTables<Table> {
+  products: Table & { id: unknown, name: unknown, organisationId: unknown }
+  sales: Table
+  inventory: Table
+}
 
 /**
  * Departments, employees with their productivity and time entries, teams and team memberships.
@@ -65,6 +71,18 @@ export async function insertEmployeesAndTeams<Table>(db: ReturningDatabase<Table
     employeeId: insertedId(insertedEmployees, et.employeeId) || et.employeeId,
     teamId: insertedId(insertedTeams, et.teamId) || et.teamId
   })))
+}
+
+/** Products, then the sales and inventory that point to the ids that the insert of products returned */
+export async function insertStarSchema<Table>(db: ReturningDatabase<Table>, tables: StarSchemaTables<Table>): Promise<void> {
+  const { products, sales, inventory } = tables
+
+  // Insert products (dimension) first
+  const insertedProducts = await db.insert(products)
+    .values(enhancedProducts)
+    .returning({ id: products.id, name: products.name, organisationId: products.organisationId })
+
+  await insertSalesAndInventory(db, { sales, inventory }, insertedProducts)
 }
 
 /** Insert in batches to avoid overwhelming the database */

@@ -4,8 +4,11 @@
  */
 
 import { sql } from 'drizzle-orm'
+import type { PgTable } from 'drizzle-orm/pg-core'
 import { duckdbTestSchema, employees, departments, productivity, timeEntries, analyticsPages, teams, employeeTeams, products, sales, inventory } from './schema'
-import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData, enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
+import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData } from '../../enhanced-test-data'
+import { insertStarSchema } from '../returning-seed'
+import { insertAnalyticsPages } from '../shared-seed'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
@@ -477,64 +480,9 @@ export async function setupDuckDBTestData(db: any) {
   // Insert employee-team relationships
   await db.insert(employeeTeams).values(updatedEmployeeTeams)
 
-  // Insert analytics pages data
-  // DuckDB uses text for config column, so we need to stringify the JSON
-  const analyticsData = [
-    {
-      name: 'Employee Dashboard',
-      organisationId: 1,
-      createdAt: new Date('2024-01-01'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'employees-count', x: 0, y: 0, w: 6, h: 3 },
-          { i: 'avg-salary', x: 6, y: 0, w: 6, h: 3 },
-        ],
-        portlets: [
-          { id: 'employees-count', type: 'metric', title: 'Total Employees' },
-          { id: 'avg-salary', type: 'metric', title: 'Average Salary' }
-        ]
-      })
-    },
-    {
-      name: 'Productivity Analytics',
-      organisationId: 1,
-      createdAt: new Date('2024-01-15'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'productivity-chart', x: 0, y: 0, w: 12, h: 6 },
-        ],
-        portlets: [
-          { id: 'productivity-chart', type: 'chart', title: 'Lines of Code Over Time' }
-        ]
-      })
-    }
-  ]
-
-  await db.insert(analyticsPages).values(analyticsData)
-
-  // Insert star schema test data
-  // Insert products (dimension) first
-  const insertedProducts = await db.insert(products)
-    .values(enhancedProducts)
-    .returning({ id: products.id, name: products.name, organisationId: products.organisationId })
-
-  // Update sales with actual product IDs
-  const updatedSales = enhancedSales.map(sale => ({
-    ...sale,
-    productId: insertedProducts[sale.productId - 1]?.id || sale.productId
-  }))
-
-  // Insert sales (fact table #1)
-  await db.insert(sales).values(updatedSales)
-
-  // Update inventory with actual product IDs
-  const updatedInventory = enhancedInventory.map(inv => ({
-    ...inv,
-    productId: insertedProducts[inv.productId - 1]?.id || inv.productId
-  }))
-
-  // Insert inventory (fact table #2)
-  await db.insert(inventory).values(updatedInventory)
+  await insertAnalyticsPages(db, analyticsPages)
+  // The database is untyped, so name the table type that the three tables share
+  await insertStarSchema<PgTable>(db, { products, sales, inventory })
 }
 
 /**

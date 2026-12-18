@@ -7,7 +7,8 @@ import { drizzle } from 'drizzle-orm/mysql2'
 import { migrate } from 'drizzle-orm/mysql2/migrator'
 import mysql from 'mysql2/promise'
 import { mysqlTestSchema as testSchema, employees, departments, productivity, timeEntries, analyticsPages, teams, employeeTeams, products, sales, inventory } from './schema'
-import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData, enhancedProducts, enhancedSales, enhancedInventory } from '../../enhanced-test-data'
+import { enhancedDepartments, enhancedEmployees, enhancedTeams, enhancedEmployeeTeams, generateComprehensiveProductivityData, generateComprehensiveTimeEntriesData, enhancedProducts } from '../../enhanced-test-data'
+import { insertAnalyticsPages, insertSalesAndInventory } from '../shared-seed'
 
 /**
  * Create MySQL connection for testing
@@ -143,39 +144,7 @@ export async function setupMySQLTestData(db: ReturnType<typeof drizzle>) {
   // Insert employee-team relationships
   await db.insert(employeeTeams).values(updatedEmployeeTeams)
 
-  // Insert analytics pages data
-  const analyticsData = [
-    { 
-      name: 'Employee Dashboard', 
-      organisationId: 1,
-      createdAt: new Date('2024-01-01'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'employees-count', x: 0, y: 0, w: 6, h: 3 },
-          { i: 'avg-salary', x: 6, y: 0, w: 6, h: 3 },
-        ],
-        portlets: [
-          { id: 'employees-count', type: 'metric', title: 'Total Employees' },
-          { id: 'avg-salary', type: 'metric', title: 'Average Salary' }
-        ]
-      })
-    },
-    { 
-      name: 'Productivity Analytics', 
-      organisationId: 1,
-      createdAt: new Date('2024-01-15'),
-      config: JSON.stringify({
-        layout: [
-          { i: 'productivity-chart', x: 0, y: 0, w: 12, h: 6 },
-        ],
-        portlets: [
-          { id: 'productivity-chart', type: 'chart', title: 'Lines of Code Over Time' }
-        ]
-      })
-    }
-  ]
-
-  await db.insert(analyticsPages).values(analyticsData)
+  await insertAnalyticsPages(db, analyticsPages)
 
   // Insert star schema test data
   console.log('Inserting star schema test data...')
@@ -190,23 +159,7 @@ export async function setupMySQLTestData(db: ReturnType<typeof drizzle>) {
     organisationId: products.organisationId
   }).from(products).orderBy(products.id)
 
-  // Update sales with actual product IDs
-  const updatedSales = enhancedSales.map(sale => ({
-    ...sale,
-    productId: insertedProducts[sale.productId - 1]?.id || sale.productId
-  }))
-
-  // Insert sales (fact table #1)
-  await db.insert(sales).values(updatedSales as any)
-
-  // Update inventory with actual product IDs
-  const updatedInventory = enhancedInventory.map(inv => ({
-    ...inv,
-    productId: insertedProducts[inv.productId - 1]?.id || inv.productId
-  }))
-
-  // Insert inventory (fact table #2)
-  await db.insert(inventory).values(updatedInventory)
+  await insertSalesAndInventory(db, { sales, inventory }, insertedProducts)
 
   console.log('Star schema test data inserted successfully')
 }
