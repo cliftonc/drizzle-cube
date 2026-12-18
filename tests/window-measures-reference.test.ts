@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
+import { getLocale, loadLocale, t } from '../src/i18n/runtime'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
 import type { Cube, Measure, QueryContext, SemanticQuery } from '../src/server/types'
@@ -326,6 +327,69 @@ describe('Window measures against a reference', () => {
     for (const measures of [['Entries.count', member], ['Staff.total', 'Staff.mean', 'Staff.double', 'Entries.count', member]]) {
       expect(await byDepartment(measures)).toEqual(alone)
     }
+  })
+
+  // Cube.js filters after the window, over the windows of all groups. Until that is built, refuse
+  // with a message that names the window, rather than fail inside the SQL builder.
+  describe('refuses what would have to run after the window', () => {
+    const staff = cubes.get('Staff')!
+    const formulas: Record<string, Measure> = {
+      rankPlusOne: { name: 'rankPlusOne', type: 'calculated', calculatedSql: '{own_rank} + 1' },
+      rankPlusTwo: { name: 'rankPlusTwo', type: 'calculated', calculatedSql: '{rankPlusOne} + 1' },
+      doubled: { name: 'doubled', type: 'calculated', calculatedSql: '{total} * 2' }
+    }
+    const withFormulas = new Map([...cubes, ['Staff', { ...staff, measures: { ...staff.measures, ...formulas } }]])
+    const read = async (query: SemanticQuery, from = withFormulas) => (await executor.execute(from, query, testSecurityContexts.org1)).data
+    const atMost = (member: string, value: number) => [{ member, operator: 'lte' as const, values: [value] }]
+    const byDepartment = { dimensions: ['Staff.department'] }
+    const merged = { dimensions: ['Departments.id'], measures: ['Staff.total', 'Entries.count'] }
+
+    it.each<[string, SemanticQuery, Map<string, Cube>?]>([
+      ['with the window selected', { ...byDepartment, measures: ['Staff.total', 'Staff.own_rank'], filters: atMost('Staff.own_rank', 2) }],
+      ['without the window selected', { ...byDepartment, measures: ['Staff.total'], filters: atMost('Staff.own_rank', 2) }],
+      ['on a running total', { ...byDepartment, measures: ['Staff.total'], filters: atMost('Staff.own_running', 100000) }],
+      ['in a merged report', { ...merged, measures: [...merged.measures, 'Staff.rank'], filters: atMost('Staff.rank', 2) }, twoFacts]
+    ])('a filter on a window, %s', async (_name, query, from) => {
+      const member = (query.filters![0] as { member: string }).member
+      await expect(read(query, from)).rejects.toThrow(t('server.validation.query.windowFilterNotSupported', { member }))
+    })
+
+    it.each<[string, SemanticQuery]>([
+      ['selected', { ...byDepartment, measures: ['Staff.total', 'Staff.rankPlusOne'] }],
+      ['through another formula', { ...byDepartment, measures: ['Staff.total', 'Staff.rankPlusTwo'] }],
+      ['filtered by', { ...byDepartment, measures: ['Staff.total'], filters: atMost('Staff.rankPlusOne', 3) }]
+    ])('a formula over a window, %s', async (_name, query) => {
+      await expect(read(query)).rejects.toThrow(t('server.validation.query.windowFormulaNotSupported', { measure: 'Staff.rankPlusOne', window: 'Staff.own_rank' }))
+    })
+
+    it('in the language of the request', async ({ onTestFinished }) => {
+      const locale = getLocale()
+      onTestFinished(() => loadLocale(locale))
+      const messages = async (language: string) => {
+        await loadLocale(language)
+        return [
+          t('server.validation.query.windowFilterNotSupported', { member: 'Staff.own_rank' }),
+          t('server.validation.query.windowFormulaNotSupported', { measure: 'Staff.rankPlusOne', window: 'Staff.own_rank' })
+        ]
+      }
+      const english = await messages('en')
+      const dutch = await messages('nl-NL')
+      for (const [i, message] of dutch.entries()) {
+        expect(message).not.toBe(english[i])
+        expect(message).toContain('Staff.')
+      }
+      await expect(read({ ...byDepartment, measures: ['Staff.total'], filters: atMost('Staff.own_rank', 2) })).rejects.toThrow(dutch[0])
+    })
+
+    // The windows and formulas themselves still work, and so do filters on their base
+    it('keeps windows, formulas and filters on totals', async () => {
+      const rows = await read({ ...byDepartment, measures: ['Staff.total', 'Staff.own_rank', 'Staff.doubled'], filters: [{ member: 'Staff.total', operator: 'gt', values: [0] }] })
+      const totals = rows.map(row => Number(row['Staff.total']))
+      expect(rows.length).toBeGreaterThan(1)
+      expect(totals.every(total => total > 0)).toBe(true)
+      expect(rows.map(row => Number(row['Staff.doubled']))).toEqual(totals.map(total => total * 2))
+      expect(rows.map(row => Number(row['Staff.own_rank']))).toEqual(totals.map(total => 1 + totals.filter(other => other > total).length))
+    })
   })
 
   it('needs no order for a single row', async () => {

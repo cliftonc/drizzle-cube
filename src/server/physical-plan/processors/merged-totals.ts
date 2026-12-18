@@ -1,7 +1,7 @@
 import { and, sql, type SQL } from 'drizzle-orm'
 
 import { aliasedRelationNames, relationName, resolveCubeBase } from '../../cube-utils.js'
-import { coalesceEmptyCount } from '../../builders/measure-builder.js'
+import { coalesceEmptyCount, windowFilterRefusal } from '../../builders/measure-builder.js'
 import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
 import { isPostAggregationWindow, measureDependencies, measureForFilter, measuresInFilters } from '../../measure-classification.js'
 import { CalculatedMeasureResolver } from '../../resolvers/calculated-measure-resolver.js'
@@ -148,6 +148,8 @@ export function selectMergedTotals(
   let result = context.db.with(...ctes, rows, totals).select(ordered).from(sql`${sql.identifier(alias)}`)
   // A filter on a measure without a merged total was left to the CTEs
   const isMerged = (member: string) => neededTotals({ measures: [member] }, cubes).every(total => columns.has(total))
+  const windowFilter = measuresInFilters(query.filters, cubes).find(member => isPostAggregationWindow(measureOf(member, cubes)))
+  if (windowFilter) throw windowFilterRefusal(windowFilter)
   const conditions = (query.filters ?? []).map(filter => measureCondition(filter, cubes, isMerged, value, presence, deps)).filter(condition => condition !== undefined)
   if (conditions.length > 0) result = result.where(and(...conditions))
   const orderExpressions = new Map([

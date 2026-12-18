@@ -55,6 +55,14 @@ function unknownWindowMember(measure: string, member: string, cube: Cube) {
   return refusal({ key: 'server.validation.query.windowMemberUnknown', params: { measure: name, member, cube: cube.name }, members: [name] })
 }
 
+/**
+ * A filter on a window would run before the window, on the totals. Cube.js filters after
+ * the window, over the windows of all groups. Until that is built, such a filter is refused.
+ */
+export function windowFilterRefusal(member: string) {
+  return refusal({ key: 'server.validation.query.windowFilterNotSupported', params: { member }, members: [member] })
+}
+
 /** A left join can leave a group with no pre-aggregated count to roll up. */
 export function coalesceEmptyCount(measure: Pick<Measure, 'type' | 'sql' | 'filters'>, aggregate: SQL): SQL {
   return isCountMeasure(measure)
@@ -377,6 +385,8 @@ export class MeasureBuilder {
     context: QueryContext,
     queryPlan?: PhysicalQueryPlan
   ): SQL {
+    if (MeasureBuilder.isPostAggregationWindow(measure)) throw windowFilterRefusal(`${cubeName}.${fieldKey}`)
+
     // Check if this measure is from a CTE cube - reference the CTE alias instead of the table
     const cteInfo = queryPlan?.preAggregationCTEs?.find(cte => cte.cube.name === cubeName)
     if (cteInfo && cteInfo.measures.includes(`${cubeName}.${fieldKey}`) && queryPlan) {

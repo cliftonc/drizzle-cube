@@ -28,7 +28,8 @@ import { withServerGroups } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { multiFactFilterDiagnostic } from './logical-plan/multi-fact-merge.js'
-import { measureDependencies, measureForFilter, measuresInFilters } from './measure-classification.js'
+import { categorizeForPostAggregation, measureDependencies, measureForFilter, measuresInFilters } from './measure-classification.js'
+import { getMemberReferences } from './template-substitution.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
@@ -450,6 +451,23 @@ function validateMeasureFeatures(
     } else if (measure?.rollingWindow) {
       errors.push('server.validation.query.rollingWindowNotSupported', { measure: member }, [member])
     }
+  }
+  refuseFormulasOverWindows(query, cubes, errors)
+}
+
+/**
+ * Formulas run on the totals, before the windows. Until they can run after them, a
+ * formula over a window is refused. A filter on a window is refused where it would be
+ * built, after the joins are checked (see MeasureBuilder.buildHavingMeasureExpression).
+ */
+function refuseFormulasOverWindows(query: SemanticQuery, cubes: Map<string, Cube>, errors: ValidationErrors): void {
+  const members = [...measureDependencies(cubes, [...(query.measures ?? []), ...measuresInFilters(query.filters, cubes)])]
+  const windows = new Set(categorizeForPostAggregation(members, cubes).postAggWindowMeasures)
+  for (const member of members) {
+    const [cubeName, field] = member.split('.')
+    const formula = cubes.get(cubeName)?.measures?.[field]?.calculatedSql
+    const window = formula ? getMemberReferences(formula, cubeName).find(ref => windows.has(ref)) : undefined
+    if (window) errors.push('server.validation.query.windowFormulaNotSupported', { measure: member, window }, [member, window])
   }
 }
 
