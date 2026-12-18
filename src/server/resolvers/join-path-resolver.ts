@@ -379,6 +379,9 @@ export class JoinPathResolver {
     const shortest = Math.min(...scored.map(({ path }) => path.length))
     const directFirst = scored.some(({ path, score }) => score === best && path.length === 1 && leadsToOne(path[0]))
     const ranks = new Map(scored.map(({ path, usesProcessed }) => [path, [
+      // Following a product back to the order lines that linked it loses
+      // the order. Prefer the route that keeps the original junction row.
+      !path.some((step, i) => i > 0 && revisitsJunction(path[i - 1], step)),
       measuredCubes.has(path.at(-1)!.fromCube) && (leadsToOne(path.at(-1)!) || !path.at(-1)!.reversed),
       // Prefer fewer expansions through a shared parent. An entry reaches
       // its employee's work directly, even when its department was joined
@@ -606,6 +609,19 @@ function preferredFirst(neighbours: Neighbour[]): Neighbour[] {
     const parallel = neighbours.filter(other => other.nextCube === nextCube && other.step.reversed === step.reversed)
     return [...parallel.filter(isPreferred), ...parallel.filter(other => !isPreferred(other))]
   })
+}
+
+/** A many-to-many hop followed by a join back to its own junction table. */
+export function revisitsJunction(
+  previous: Pick<InternalJoinPathStep, 'joinDef' | 'reversed'>,
+  step: InternalJoinPathStep
+): boolean {
+  const junction = previous.joinDef.through
+  if (!junction) return false
+  const keys = previous.reversed ? junction.sourceKey : junction.targetKey
+  return keys.length > 0 && keys.every(key => step.joinDef.on.some(back =>
+    (previous.reversed ? key.target : key.source) === (step.reversed ? back.source : back.target) &&
+    (previous.reversed ? key.source : key.target) === (step.reversed ? back.target : back.source)))
 }
 
 /** True when each record has at most one record at the end of the step. */

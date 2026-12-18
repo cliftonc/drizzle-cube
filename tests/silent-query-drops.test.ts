@@ -420,7 +420,7 @@ describe('Silent query drops', () => {
       // branches are disjoint: all of Amanda's rows, plus department-1 rows with
       // linesOfCode >= threshold.
       //
-      // Seed data is random per run, so derive the threshold from it: the highest
+      // Derive the threshold from the fixture. The highest
       // per-employee max in department 1 guarantees one employee qualifies while
       // the rest (with lower maxima) are excluded.
       const maxima = await run({
@@ -464,7 +464,8 @@ describe('Silent query drops', () => {
         ]
       })
       // Sanity: some department-1 employees have no qualifying rows and must be excluded
-      expect(branch2.data.some(r => !Number(r['Productivity.recordCount'] ?? 0))).toBe(true)
+      expect(branch2.data.length).toBeLessThan(maxima.data.length)
+      expect(branch2.data.every(r => Number(r['Productivity.recordCount']) > 0)).toBe(true)
 
       const normalise = (rows: Record<string, unknown>[]) => rows
         .map(r => ({
@@ -472,7 +473,6 @@ describe('Silent query drops', () => {
           employees: Number(r['Employees.count']),
           records: Number(r['Productivity.recordCount'] ?? 0)
         }))
-        .filter(r => r.records > 0)
         .sort((a, b) => a.name.localeCompare(b.name))
 
       const expected = normalise([...branch1.data, ...branch2.data])

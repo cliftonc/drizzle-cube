@@ -28,7 +28,7 @@ import type {
 import { buildRegularJoinCondition, conditionInJoin, hasOwnComparison, relationName, resolveSqlExpression, resolveCubeBase } from '../cube-utils.js'
 import type { DrizzleSqlBuilder } from '../physical-plan/drizzle-sql-builder.js'
 import { applyBaseJoins, buildSemiJoinCondition, existenceKeyPairs } from '../physical-plan/semi-join.js'
-import { existenceJoinsForCTE } from '../logical-plan/existence-joins.js'
+import { canPassWithoutRecord, existenceJoinsForCTE } from '../logical-plan/existence-joins.js'
 import { requiresDateMatch } from '../execution/query-normalizer.js'
 import { cubeJoinRelation } from '../physical-plan/join-relation.js'
 import { visibleRows } from '../physical-plan/visible-rows.js'
@@ -89,7 +89,8 @@ export class CTEBuilder {
     const totals = Object.fromEntries((cteInfo.totals ?? []).map(({ name, value }) => [name, sql`${value}`.as(name)]))
     // An outer join can restore rows with no qualifying subtotal. Check
     // the final row, using a constant because even a real key can be NULL.
-    if (requiredMatches && (existenceJoinsForCTE(queryPlan, cteInfo).length || requiresDateMatch(cteInfo.cube, query))) {
+    if (requiredMatches && (existenceJoinsForCTE(queryPlan, cteInfo).length ||
+        requiresDateMatch(cteInfo.cube, query) || !canPassWithoutRecord(cteInfo.cube, query.filters ?? [], context))) {
       let marker = '__matched'
       while (Object.hasOwn(selections, marker) || Object.hasOwn(totals, marker)) marker += '_'
       selections[marker] = sql`1`.as(marker)
@@ -375,7 +376,6 @@ export class CTEBuilder {
     if (cubeBase.where) {
       allCteConditions.push(cubeBase.where)
     }
-    if (cteInfo.groupFilter) allCteConditions.push(cteInfo.groupFilter)
     for (const join of queryPlan.existenceJoins ?? []) {
       if (join.sourceCubeName !== cube.name) continue
       const condition = this.queryBuilder.buildExistenceCondition(join, context)

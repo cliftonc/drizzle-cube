@@ -282,6 +282,25 @@ describe('totals of cubes that repeat each other\'s rows', () => {
     expect(Number(engineering!['Employees.budgetEach'])).toBeCloseTo(100000, 3)
   })
 
+  it.each(['gt', 'equals'] as const)('requires a matching workday for happiness %s 100 even when counting workdays', async operator => {
+    const filters: Filter[] = [{ member: 'Productivity.happinessIndex', operator, values: [100] }]
+    for (const measures of [['Employees.count'], ['Employees.count', 'Productivity.recordCount']]) {
+      const { data } = await executor.executeQuery({ measures, dimensions: ['Departments.name'], filters })
+      expect(data).toEqual([])
+    }
+  })
+
+  it.each(['lt', 'notSet'] as const)('applies %s to the original salary sum when adding hours', async operator => {
+    const filters: Filter[] = [{ member: salary, operator, values: operator === 'lt' ? [10] : [] }]
+    // Quality Assurance has one employee with unknown salary. Other departments
+    // with time entries but no employees have no salary group at all.
+    const totalHours = 'TimeEntries.totalHours'
+    for (const measures of [[salary], [salary, totalHours], [totalHours, salary]]) {
+      const { data } = await executor.executeQuery({ measures, dimensions: ['Departments.name'], filters })
+      expect(data.map(row => [row['Departments.name'], row[salary]])).toEqual(operator === 'lt' ? [] : [['Quality Assurance', null]])
+    }
+  })
+
   it('omits departments and time buckets when no workday falls in the requested range', async () => {
     const measures = ['Employees.count', 'Productivity.totalLinesOfCode']
     const range = { dimension: 'Productivity.date', dateRange: ['2019-01-01', '2019-03-31'] }

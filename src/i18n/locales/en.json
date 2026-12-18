@@ -807,6 +807,7 @@
   "server.errors.calculatedMeasureValidation": "Calculated measure validation failed for cube '{cubeName}':\n{details}",
   "server.errors.queryValidationFailed": "Query validation failed: {errors}",
   "server.errors.queryContainsMultipleModes": "Query contains multiple query modes: {modes}",
+  "server.planner.measuredCube": "Include measured records with no matching related record",
   "server.planner.optionalAssignment": "Include records with no assignment in the total",
   "server.errors.primaryCubeNotFound": "Primary cube '{cubeName}' not found",
   "server.errors.noJoinPath": "No join path found from '{fromCube}' to '{toCube}'",

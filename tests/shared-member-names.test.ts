@@ -161,8 +161,7 @@ describe('Measures that share a name', () => {
 
     // Marketing has two qualifying salaries (72000 and 68000), but their sum exceeds the threshold.
     const counts = data.map(row => [Number(row['Departments.count']), Number(row['Staff.count'])])
-    expect(counts.filter(([, staff]) => staff > 0).sort()).toEqual([[1, 1], [1, 1], [1, 1], [1, 2]])
-    expect(counts).toContainEqual([0, 0])
+    expect(counts.sort()).toEqual([[1, 1], [1, 1], [1, 1], [1, 2]])
   })
 
   it('filters the dimension while selecting its namesake measure and filtering a separate total', async () => {

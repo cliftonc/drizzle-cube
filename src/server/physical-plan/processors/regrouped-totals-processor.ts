@@ -7,7 +7,7 @@ import { categorizeForPostAggregation, isPostAggregationWindow, measureForFilter
 import { getMemberReferences } from '../../template-substitution.js'
 import { flattenFilters, getFilterKey } from '../../filter-cache.js'
 import type { BaseQueryDefinition, Cube, Filter, FilterCondition, Measure, PhysicalQueryPlan, PreAggregationCTEInfo, QueryContext, SemanticQuery } from '../../types/index.js'
-import { canPassWithoutRecord, MISSING_ROW_OPERATORS, resultWithoutRecord } from '../../logical-plan/existence-joins.js'
+import { canPassWithoutRecord, resultWithoutRecord } from '../../logical-plan/existence-joins.js'
 import { sqliteKeyCanMatchSeveralRows } from '../../logical-plan/sqlite-join-keys.js'
 import { refusal } from '../../validation-diagnostic.js'
 import { missingRow, ownsColumn } from '../join-relation.js'
@@ -73,8 +73,7 @@ export function buildRegroupedTotalsQuery(
   const linkedPlan = { ...directPlan, preAggregationCTEs: directPlan.preAggregationCTEs?.map(cte => ({
     ...cte, tests: buildTests(cte, query, context, deps), totals: buildTotalsToAddUp(cte, measured.get(cte.cube.name) ?? [], cubes, context, deps)
   })) }
-  // The CTE builder already requires a match for a date range, including
-  // when restoring empty groups for another cube's optional filter.
+  // The CTE builder already requires a match for a date range.
   const narrowed = new Set([...cubesFilteredApart(queryPlan, query)].filter(name => !requiresDateMatch(cubes.get(name)!, query)))
   const outside = new Set([...narrowed].filter(name => canPassWithoutRecord(cubes.get(name)!, query.filters ?? [], context)))
   const narrowedPlan = narrowed.size === 0 ? linkedPlan : {
@@ -96,51 +95,15 @@ export function buildRegroupedTotalsQuery(
     groups.push(...cubeGroups)
   }
 
-  // Restore optional groups lost to an inner join, but keep the tests that
-  // distinguish a missing record from a present record that failed a filter.
-  let allGroups = groups[0]
-  if (narrowed.size && keyColumns.size && !filtersAcrossCubes(query).length) {
-    const groupCTEs = narrowedPlan.preAggregationCTEs?.map(cte => forOptionalGroups(cte, query, context, deps))
-    if (narrowed.size !== outside.size || groupCTEs?.some(cte => cte.groupFilter)) {
-      const rows = prepareRows({ ...linkedPlan, preAggregationCTEs: groupCTEs })
-      const keysAlias = reserve('all_groups')
-      allGroups = { ...groups[0], keysAlias, ctes: selectGroups(keysAlias, rows, keyColumns, {}, context) }
-    }
-  }
-  // Each cube's keys read the other cubes' pre-aggregations, which are the same for all
-  const ctes = [...new Map([allGroups, ...groups].flatMap(group => group.ctes).map(cte => [cte._.alias, cte])).values()]
+  // Every group comes from the same filtered rows. Re-reading the
+  // original left joins would restore keys that failed a required filter.
+  const ctes = [...new Map(groups.flatMap(group => group.ctes).map(cte => [cte._.alias, cte])).values()]
   // Regrouping must preserve SUM over missing or all-null values. Turning
   // it into zero here would also change which groups pass a measure filter.
   return selectMergedTotals(
-    { ctes, groups, keyColumns, reserve, keysAlias: allGroups.keysAlias, zeroSums: false },
+    { ctes, groups, keyColumns, reserve, keysAlias: groups[0].keysAlias },
     queryPlan, query, context, deps, cubes
   )
-}
-
-/**
- * A computed filter can require a match (coalesce(name, 'none') = 'A') or
- * select missing records (= 'none'). Let the database decide for the whole
- * predicate. In the first case filter before the left join, keeping empty
- * groups. In the second, keep real rows until the outer test rejects them.
- */
-function forOptionalGroups(
-  cte: PreAggregationCTEInfo,
-  query: SemanticQuery,
-  context: QueryContext,
-  deps: PhysicalBuildDependencies
-): PreAggregationCTEInfo {
-  if (!cte.filtersOutside || !cte.tests?.some(test => typeof test.whenMissing !== 'boolean')) return cte
-  const { cube } = cte
-  const filters = query.filters ?? []
-  if (flattenFilters(filters).some(filter => filter.member.startsWith(`${cube.name}.`) &&
-      MISSING_ROW_OPERATORS.has(filter.operator))) return cte
-  const matches = and(...deps.queryBuilder.buildWhereConditions(cube, { filters }, context))
-  if (!matches) return cte
-  const missing = sql`exists (select 1 from ${missingRow(resolveCubeBase(cube, context))} where ${matches})`
-  return {
-    ...cte, cteAlias: `${cte.cteAlias}_groups`, groupFilter: or(matches, missing),
-    tests: cte.tests.map(test => ({ ...test, whenMissing: true }))
-  }
 }
 
 function missingRecordKey(cube: Cube, members: string[]) {

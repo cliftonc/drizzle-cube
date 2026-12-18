@@ -604,8 +604,6 @@ export interface PreAggregationCTEInfo {
   }>
   /** The joined rows apply the cube's own filters, by `tests`, since a row without a record can pass them. */
   filtersOutside?: boolean
-  /** Which records can supply optional group keys before the outer filter runs. */
-  groupFilter?: SQL
   /** Totals of each row's records by column name. They add up over rows, with `min` and `max` for those. */
   totals?: Array<{ name: string; type: MeasureType; value: SQL }>
 }

@@ -320,15 +320,9 @@ describe('Measures past a joined cube, on exact rows', () => {
       ])
     })
 
-    it('keeps a parcel group whose items the query filters out', async () => {
-      expect(await rows({ ...query, filters: [sku('b')] })).toEqual([
-        ['East', 'Air', 0],
-        ['North', 'Air', 1],
-        ['North', 'Sea', 0],
-        ['South', 'Air', 0],
-        ['South', 'Sea', 0],
-        ['West', null, 0]
-      ])
+    it('counts only parcel groups with an item matching the requested SKU', async () => {
+      // Item 101 on parcel 10 is the only visible item with SKU b.
+      expect(await rows({ ...query, filters: [sku('b')] })).toEqual([['North', 'Air', 1]])
     })
 
     it('applies a filter group that names both cubes to the joined rows', async () => {
@@ -338,7 +332,7 @@ describe('Measures past a joined cube, on exact rows', () => {
 
     it('moves each member of an and group to the cube it names', async () => {
       expect(await rows({ measures: ['Items.count'], dimensions: ['Orders.region'], filters: [{ and: [carrier('Air'), sku('b')] }] }))
-        .toEqual([['East', 0], ['North', 1], ['South', 0]])
+        .toEqual([['North', 1]])
     })
 
     it('keeps only parcel groups with items in the requested month', async () => {

@@ -342,3 +342,63 @@ describe.each([
     ])
   })
 })
+
+it.each([false, true])('keeps each order’s own lines when the line cube is registered first: %s', async linesFirst => {
+  const orders = sqliteTable('orders', { ...record(), number: text() })
+  const products = sqliteTable('products', { ...record(), name: text() })
+  const lines = sqliteTable('order_items', { ...record(), orderId: integer('order_id'), productId: integer('product_id'), quantity: integer() })
+  const orderKey = [{ source: orders.id, target: lines.orderId }]
+  const productKey = [{ source: lines.productId, target: products.id }]
+  const order = defineCube('Orders', {
+    sql: forOrganisation(orders),
+    dimensions: { id: id(orders.id), number: { name: 'number', type: 'string', sql: orders.number } },
+    measures: count(orders.id),
+    joins: {
+      Lines: { targetCube: 'Lines', relationship: 'hasMany', on: orderKey },
+      Products: {
+        targetCube: 'Products', relationship: 'belongsToMany', on: [],
+        through: {
+          table: lines, sourceKey: orderKey, targetKey: productKey,
+          securitySql: ctx => eq(lines.organisationId, Number(ctx.organisationId))
+        }
+      }
+    }
+  })
+  const line = defineCube('Lines', {
+    sql: forOrganisation(lines), dimensions: { id: id(lines.id) },
+    measures: { quantity: { name: 'quantity', type: 'sum', sql: lines.quantity } },
+    joins: { Products: { targetCube: 'Products', relationship: 'belongsTo', on: productKey } }
+  })
+  const product = defineCube('Products', {
+    sql: forOrganisation(products),
+    dimensions: { id: id(products.id), name: { name: 'name', type: 'string', sql: products.name } },
+    measures: count(products.id)
+  })
+  const db = new Database(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE orders (id INTEGER PRIMARY KEY, organisation_id INTEGER, number TEXT);
+      CREATE TABLE products (id INTEGER PRIMARY KEY, organisation_id INTEGER, name TEXT);
+      CREATE TABLE order_items (id INTEGER PRIMARY KEY, organisation_id INTEGER, order_id INTEGER, product_id INTEGER, quantity INTEGER);
+      INSERT INTO orders VALUES (1,1,'A-1'),(2,1,'A-2');
+      INSERT INTO products VALUES (10,1,'Bolt');
+      INSERT INTO order_items VALUES (101,1,1,10,2),(102,1,2,10,5),(103,2,1,10,500);
+    `)
+    const layer = new SemanticLayerCompiler({ drizzle: drizzle(db), engineType: 'sqlite' })
+    for (const cube of linesFirst ? [order, line, product] : [order, product, line]) layer.registerCube(cube)
+    const dimensions = ['Orders.number', 'Products.name']
+    const sorted = { 'Orders.number': 'asc' } as const
+    const totals = await layer.execute({ dimensions, measures: ['Lines.quantity'], order: sorted }, org1)
+    expect.soft(totals.data).toEqual([
+      { 'Orders.number': 'A-1', 'Products.name': 'Bolt', 'Lines.quantity': 2 },
+      { 'Orders.number': 'A-2', 'Products.name': 'Bolt', 'Lines.quantity': 5 }
+    ])
+    const detail = await layer.execute({ dimensions: [...dimensions, 'Lines.id'], order: sorted }, org1)
+    expect(detail.data).toEqual([
+      { 'Orders.number': 'A-1', 'Products.name': 'Bolt', 'Lines.id': 101 },
+      { 'Orders.number': 'A-2', 'Products.name': 'Bolt', 'Lines.id': 102 }
+    ])
+  } finally {
+    db.close()
+  }
+})

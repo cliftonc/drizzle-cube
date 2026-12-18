@@ -22,6 +22,26 @@ async function expectRightTotals(generated: GeneratedCase): Promise<void> {
 
 // The cases have a SQLite database of their own, so one engine's run is enough
 describe.skipIf(getTestDatabaseType() !== 'sqlite')('Generated queries', () => {
+  it('checks the measured records when a filter can match a missing link', async () => {
+    await expectRightTotals({ ...generateCase(115), expectedRows: [{ 'Alpha.ratio': 8.5 }] })
+  })
+
+  it('keeps qualifying links even when their optional endpoint is missing', async () => {
+    await expectRightTotals({ ...generateCase(1783), expectedRows: [
+      { 'Delta.id': 3, 'Gamma.id': 7, 'Delta.withOther': 9, 'Delta.max': 0 },
+      ...[1, 4, 5].map(id => ({ 'Delta.id': null, 'Gamma.id': id, 'Delta.withOther': 0, 'Delta.max': null }))
+    ] })
+  })
+
+  it('keeps distinct junctions between three cubes separate', async () => {
+    // Only Beta (3, 1) links to a visible Alpha. Its Alpha (4) links only to
+    // a Gamma in another organisation, so the formula has no visible input.
+    await expectRightTotals({ ...generateCase(1891), expectedRows: [{
+      'Beta.id': 3, 'Gamma.beta_part': null, 'Alpha.custom': 7,
+      'Alpha.count': 1, 'Beta.formula': 4, 'Gamma.formula': 0
+    }] })
+  })
+
   it.each(Object.entries(cases))('%s', async (_name, generated) => {
     await expectRightTotals(generated)
   })

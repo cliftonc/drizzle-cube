@@ -1,4 +1,28 @@
 {
+  "Count a member with no branch when the filter accepts a missing branch": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "g": 5}, {"id": 2, "org": 2, "g": 7}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "alpha_id": 1}, {"id": 2, "org": 1}, {"id": 3, "org": 2}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.count"], "dimensions": [], "filters": [{"member": "Alpha.g", "operator": "notSet", "values": []}]},
+    "expectedRows": [{"Beta.count": 1}]
+  },
+  "A branch with no member has a count of zero, not a missing group": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1}, {"id": 2, "org": 1}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "alpha_id": 1}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.count"], "dimensions": ["Alpha.id"]},
+    "expectedRows": [{"Alpha.id": 1, "Beta.count": 1}, {"Alpha.id": 2, "Beta.count": 0}]
+  },
   "A filter on a linked cube applies to every other total": {
     "seed": 40000933,
     "cubes": [

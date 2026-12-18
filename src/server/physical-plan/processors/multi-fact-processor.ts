@@ -95,7 +95,7 @@ export function buildMultiFactMergeQuery(
   })
 
   return selectMergedTotals(
-    { ctes: groups.map(group => group.cte), groups, keyColumns, reserve, zeroSums: true, mergeStrategy: multiFact.mergeStrategy },
+    { ctes: groups.map(group => group.cte), groups, keyColumns, reserve, mergeStrategy: multiFact.mergeStrategy },
     multiFact.groups[0].queryPlan, query, context, deps, cubes
   )
 }

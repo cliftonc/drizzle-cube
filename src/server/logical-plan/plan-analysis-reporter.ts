@@ -25,6 +25,9 @@ import {
   type PreferredPathCandidateScore,
   type PreferredPathSelection
 } from '../resolvers/join-path-resolver.js'
+import { flattenFilters } from '../filter-cache.js'
+import { MISSING_ROW_OPERATORS } from './existence-joins.js'
+import { measuresInFilters } from '../measure-classification.js'
 import { ResolverCache, analyzeCubeUsage, measuredCubes } from './planner-utils.js'
 import type { PlannedJoin } from './types.js'
 
@@ -59,6 +62,26 @@ export class PlanAnalysisReporter {
     }
 
     const candidates = this.buildPrimaryCubeCandidates(cubeNames, query, cubes)
+
+    // An optional lookup can match a missing record. Reverse a lone
+    // left join to keep the measured rows. A different route back can
+    // impose different access rules, especially across a junction.
+    if (cubeNames.length === 2 && !query.ungrouped && !query.dimensions?.length && !query.timeDimensions?.length) {
+      const facts = measuredCubes({ measures: [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)] })
+      const [fact] = facts
+      const other = cubeNames.find(name => name !== fact)
+      if (facts.size === 1 && other && !candidates.some(c => c.cubeName === fact && c.canReachAll) &&
+          flattenFilters(query.filters ?? []).some(f => f.member.startsWith(`${other}.`) && MISSING_ROW_OPERATORS.has(f.operator))) {
+        const resolver = this.resolverCache.get(cubes)
+        const used = new Set(cubeNames)
+        const forward = resolver.findPathPreferring(other, fact, used)
+        const reverse = resolver.findPathPreferring(fact, other, used, new Set(), facts)
+        if (forward?.length === 1 && reverse?.length === 1 && reverse[0].reversed &&
+            forward[0].joinDef === reverse[0].joinDef && forward[0].joinDef.sqlJoinType === 'left') {
+          return { selectedCube: fact, reason: 'measured_cube', explanation: t('server.planner.measuredCube'), candidates }
+        }
+      }
+    }
 
     // Tier 1: dimension-based selection
     const byDimensions = this.selectByDimensions(query, candidates)

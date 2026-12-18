@@ -858,8 +858,8 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Branches.id', 'Loans.kind'],
       filters: [only('Members.id', 'a')]
     })
-    expect(rows).toHaveLength(4)
-    expect(rows).toContainEqual({ 'Branches.id': 'south', 'Loans.kind': null, 'Branches.budget': null, 'Members.count': 0, 'Loans.count': 0 })
+    expect(rows).toHaveLength(2)
+    expect(rows).toContainEqual({ 'Branches.id': 'north', 'Loans.kind': 'film', 'Branches.budget': 100, 'Members.count': 1, 'Loans.count': 1 })
     expect(rows).toContainEqual({ 'Branches.id': 'north', 'Loans.kind': 'book', 'Branches.budget': 100, 'Members.count': 1, 'Loans.count': 2 })
   })
 
@@ -1047,10 +1047,10 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     ])
   })
 
-  it('keeps the same empty groups for a column and a computed filter that both require a match', async () => {
+  it('requires a match for both a column and the equivalent computed filter', async () => {
     const query = { dimensions: ['Branches.id'], measures: ['Branches.budget', 'Members.count'], order: { 'Branches.id': 'asc' } as const }
     const plain = await run({ ...query, filters: [only('Members.branch', 'north')] })
-    expect(plain.map(row => [row['Branches.id'], row['Members.count']])).toEqual([['empty', 0], ['north', 2], ['south', 0]])
+    expect(plain).toEqual([{ 'Branches.id': 'north', 'Branches.budget': 100, 'Members.count': 2 }])
     expect(await run({ ...query, filters: [only('Members.branchOrNone', 'north')] })).toEqual(plain)
   })
 
@@ -1298,15 +1298,17 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     ])
   })
 
-  it('restores empty card totals only for members with a loan in range', async () => {
+  it('requires both a matching card and a loan in range', async () => {
     layer = newLayer()
     registerLibrary(layer, { shelfLoans: true })
-    const rows = await run({
+    const byCard = (id: string) => run({
       measures: ['Members.count', 'Loans.count', 'Cards.credits'], dimensions: ['Members.branch'],
       timeDimensions: [{ dimension: 'Loans.due', dateRange: ['1970-01-03', '1970-01-05'] }],
-      filters: [{ member: 'Cards.id', operator: 'equals', values: ['absent'] }]
+      filters: [only('Cards.id', id)]
     })
-    expect(rows).toEqual([{ 'Members.branch': 'north', 'Members.count': 0, 'Loans.count': 0, 'Cards.credits': 0 }])
+    expect(await byCard('absent')).toEqual([])
+    expect(await byCard('2')).toEqual([]) // Its only loan falls before the range.
+    expect(await byCard('1')).toEqual([{ 'Members.branch': 'north', 'Members.count': 1, 'Loans.count': 3, 'Cards.credits': 1 }])
   })
 
   it('averages only the loans in the requested month', async () => {
@@ -1543,10 +1545,10 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     }, [[15, 4]], { clubChair: true }],
     ['counts the members and loans of a branch over one path', {
       measures: ['Loans.count', 'Members.count'], dimensions: ['Branches.id'], filters: [only('Loans.kind')]
-    }, [['empty', 0, 0], ['north', 4, 2], ['south', 1, 1]], { clubChair: true }],
-    ['counts only borrowers of film loans while keeping empty groups', {
+    }, [['north', 4, 2], ['south', 1, 1]], { clubChair: true }],
+    ['counts only branches and borrowers with film loans', {
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Branches.id'], filters: [only('Loans.kind', 'film')]
-    }, [['empty', null, 0, 0], ['north', 100, 1, 1], ['south', 100, 1, 1]]],
+    }, [['north', 100, 1, 1], ['south', 100, 1, 1]]],
     ['counts each shelf once when filtering on total loan days', {
       measures: ['Branches.budget', 'Loans.days', 'Shelves.size'], dimensions: ['Branches.id'],
       filters: [{ member: 'Loans.days', operator: 'gt', values: [1] }]
@@ -1560,13 +1562,13 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     }, [['north', 100, 6, 30]]],
     ['applies a member filter to all contributing records', {
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Branches.id'], filters: [only('Members.id', 'a')]
-    }, [['empty', null, 0, 0], ['north', 100, 1, 3], ['south', null, 0, 0]]],
-    ['keeps a branch whose members a filter leaves out, without a kind of loan', {
+    }, [['north', 100, 1, 3]]],
+    ['shows each kind of loan for the selected member’s branch', {
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Branches.id', 'Loans.kind'], filters: [only('Members.id', 'a')]
-    }, [['empty', null, null, 0, 0], ['north', 'book', 100, 1, 2], ['north', 'film', 100, 1, 1], ['south', null, null, 0, 0]]],
-    ['keeps the member group but counts no member without a matching film loan', {
+    }, [['north', 'book', 100, 1, 2], ['north', 'film', 100, 1, 1]]],
+    ['shows only members with a matching film loan', {
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Members.id'], filters: [only('Loans.kind', 'film')]
-    }, [['a', 100, 1, 1], ['b', null, 0, 0], ['c', 100, 1, 1], ['d', null, 0, 0]]],
+    }, [['a', 100, 1, 1], ['c', 100, 1, 1]]],
     ['applies a filter on loans to every total that their kind groups', {
       measures: ['Branches.budget', 'Members.count', 'Loans.count'], dimensions: ['Loans.kind'], filters: [only('Loans.kind', 'film')]
     }, [['film', 200, 2, 2]]],
@@ -1592,7 +1594,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     ['reads each condition of a group on its own', {
       measures: ['Members.dues', 'Loans.shelves'], dimensions: ['Branches.id'],
       filters: [{ and: [only('Branches.id', 'north', 'empty'), only('Loans.kind', 'book')] }]
-    }, [['empty', null, 0], ['north', 20, 1]]],
+    }, [['north', 20, 1]]],
     ['tells members apart by a key part that is a function', {
       measures: ['Loans.avgDays', 'Members.dues'], dimensions: ['Loans.kind'], filters: [only('Loans.id', '3')]
     }, [['film', 4, 10]], { twoPartKey: true }],
@@ -1601,7 +1603,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     }, [['1', 10, 10], ['2', 10, 10], ['3', 10, 10], ['4', 10, 10], ['5', 40, 40]]],
     ['tells the dues of a member from a key with a similar name', {
       measures: ['Members.dues', 'Loans.avgDays'], dimensions: ['Branches.id', 'Loans.kind'], filters: [only('Loans.kind', 'book')]
-    }, [['empty', null, null, 0], ['north', 'book', 20, 2], ['south', null, null, 0]], { memberKey: 'DUES' }],
+    }, [['north', 'book', 20, 2]], { memberKey: 'DUES' }],
     ['keeps two uses of one table apart', {
       measures: ['Branches.avgBudget', 'Cards.credits']
     }, [[80, 2]], { onlyCardHolders: true }],
@@ -1624,9 +1626,7 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
       measures: ['Members.dues', 'Loans.avgDays'], dimensions: ['Branches.id', 'Loans.kind'],
       filters: [only('Loans.kind', 'book')], order: { 'Branches.id': 'asc' }
     })).toEqual([
-      { 'Branches.id': 'empty', 'Loans.kind': null, 'Members.dues': null, 'Loans.avgDays': 0 },
-      { 'Branches.id': 'north', 'Loans.kind': 'book', 'Members.dues': 10, 'Loans.avgDays': 2.5 },
-      { 'Branches.id': 'south', 'Loans.kind': null, 'Members.dues': null, 'Loans.avgDays': 0 }
+      { 'Branches.id': 'north', 'Loans.kind': 'book', 'Members.dues': 10, 'Loans.avgDays': 2.5 }
     ])
   })
 

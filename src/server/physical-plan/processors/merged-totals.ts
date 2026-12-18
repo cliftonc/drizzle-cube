@@ -85,17 +85,15 @@ function isMeasureFilter(filter: Extract<Filter, { member: string }>, cubes: Map
  * @param keyColumns - Each key's column in every totals CTE
  * @param keysAlias - A CTE that has every group, when the totals may lack some
  * @param mergeStrategy - Which fact groups must supply a row for a key to appear
- * @param zeroSums - Whether a group without any record of a cube shows its sums as 0
  */
 export function selectMergedTotals(
-  { ctes, groups, keyColumns, keysAlias, zeroSums, reserve, mergeStrategy }: {
+  { ctes, groups, keyColumns, keysAlias, reserve, mergeStrategy }: {
     reserve: ReturnType<typeof totalsNames>
     mergeStrategy?: MergeStrategy
     ctes: any[]
     groups: TotalsGroup[]
     keyColumns: Map<string, string>
     keysAlias?: string
-    zeroSums: boolean
   },
   queryPlan: PhysicalQueryPlan,
   query: SemanticQuery,
@@ -104,11 +102,22 @@ export function selectMergedTotals(
   cubes: Map<string, Cube>
 ): any {
   const alias = reserve('merged')
-  const { rows, totals, columns } = mergeGroups(context, deps, alias, reserve('merged_rows'), groups, keyColumns, keysAlias, mergeStrategy)
+  const filteredSums = new Set(mergeStrategy
+    ? measuresInFilters(query.filters, cubes).filter(member => measureOf(member, cubes)?.type === 'sum')
+    : [])
+  const { rows, totals, columns, presence } = mergeGroups(
+    context, deps, alias, reserve('merged_rows'), groups, keyColumns, filteredSums, keysAlias, mergeStrategy
+  )
   const merged = (member: string) => column(alias, columns.get(member)!)
-  const filled = (member: string, measure: Measure) => (zeroSums && measure.type === 'sum') || measure.type === 'avg'
-    ? sql`coalesce(${merged(member)}, 0)`
-    : coalesceEmptyCount(measure, merged(member))
+  const filled = (member: string, measure: Measure) => {
+    const total = merged(member)
+    // Preserve the zero display for sparse reports. A filtered sum must
+    // keep its original value, including NULL when all inputs were unknown.
+    if (measure.type === 'avg' || (mergeStrategy && measure.type === 'sum' && !filteredSums.has(member))) {
+      return sql`coalesce(${total}, 0)`
+    }
+    return coalesceEmptyCount(measure, total)
+  }
 
   const value = (member: string): SQL => {
     const measure = measureOf(member, cubes)!
@@ -136,7 +145,7 @@ export function selectMergedTotals(
   let result = context.db.with(...ctes, rows, totals).select(ordered).from(sql`${sql.identifier(alias)}`)
   // A filter on a measure without a merged total was left to the CTEs
   const isMerged = (member: string) => neededTotals({ measures: [member] }, cubes).every(total => columns.has(total))
-  const conditions = (query.filters ?? []).map(filter => measureCondition(filter, cubes, isMerged, value, deps)).filter(condition => condition !== undefined)
+  const conditions = (query.filters ?? []).map(filter => measureCondition(filter, cubes, isMerged, value, presence, deps)).filter(condition => condition !== undefined)
   if (conditions.length > 0) result = result.where(and(...conditions))
   const orderExpressions = new Map([
     ...keys.map(key => [key, merged(key)] as const),
@@ -167,6 +176,7 @@ function mergeGroups(
   rowsAlias: string,
   groups: TotalsGroup[],
   keyColumns: Map<string, string>,
+  filteredSums: Set<string>,
   keysAlias?: string,
   strategy: MergeStrategy = 'fullJoin'
 ) {
@@ -180,12 +190,25 @@ function mergeGroups(
   // sources independently of the values of the measures.
   const trackSource = strategy !== 'fullJoin' || groups.some(group => group.onlyFilters)
   const untyped = databaseAdapter.getEngineType() === 'databend'
+  // A sum filter, including notSet, needs a row from its own fact. An
+  // unrelated fact can supply the same key with no row from this one.
+  const presence = new Map<string, SQL>()
+  const markers = !filteredSums.size ? [] : groups.flatMap((group, i) => {
+    const sums = [...group.totals.keys()].filter(member => filteredSums.has(member))
+    if (!sums.length) return []
+    const name = `present_${i}`
+    for (const member of sums) presence.set(member, sql`${column(alias, name)} = 1`)
+    return [{ source: group.alias, marker: sql.identifier(name) }]
+  })
   const rowsOf = (source: string, index: number): SQL => {
     const others = untyped ? [] : groups.filter(group => group.alias !== source).map(group => sql` left join ${sql.identifier(group.alias)} on 1 = 0`)
     const selected = [
       ...[...keyColumns].map(([key, name]) => sql`${column(source, name)} as ${named(key)}`),
       ...members.map(({ member, alias: own, total }) => sql`${untyped && own !== source ? sql`null` : total} as ${named(member)}`),
     ]
+    for (const { source: owner, marker } of markers) {
+      selected.push(sql`${source === owner ? sql`1` : sql`0`} as ${marker}`)
+    }
     if (trackSource) {
       const shown = strategy === 'leftJoin' ? source === groups[0].alias : !groups.some(group => group.alias === source && group.onlyFilters)
       const marker = strategy === 'innerJoin' ? index : Number(shown)
@@ -196,11 +219,12 @@ function mergeGroups(
   const sources = [...new Set([...(keysAlias && keyColumns.size > 0 ? [keysAlias] : []), ...groups.map(group => group.alias)])]
   const keys = [...keyColumns.keys()].map(named)
   const selected = [...keys.map(key => sql`${key}`), ...members.map(({ member }) => sql`max(${named(member)}) as ${named(member)}`)]
+  for (const { marker } of markers) selected.push(sql`max(${marker}) as ${marker}`)
   const groupBy = keys.length > 0 ? sql` group by ${sql.join(keys, sql`, `)}` : sql``
   const having = strategy === 'innerJoin' ? sql` having count(distinct shown) = ${groups.length}`
     : trackSource ? sql` having max(shown) = 1` : sql``
   return {
-    columns,
+    columns, presence,
     rows: context.db.$with(rowsAlias).as(sql`${sql.join(sources.map(rowsOf), sql` union all `)}`),
     totals: context.db.$with(alias).as(sql`select ${sql.join(selected, sql`, `)} from ${sql.identifier(rowsAlias)}${groupBy}${having}`)
   }
@@ -212,15 +236,17 @@ function measureCondition(
   cubes: Map<string, Cube>,
   isMerged: (member: string) => boolean,
   value: (member: string) => SQL,
+  presence: Map<string, SQL>,
   deps: PhysicalBuildDependencies
 ): SQL | undefined {
   if ('member' in filter) {
     if (!isMeasureFilter(filter, cubes) || !isMerged(filter.member)) return undefined
-    return deps.queryBuilder.buildFilterConditionPublic(
+    const test = deps.queryBuilder.buildFilterConditionPublic(
       value(filter.member), filter.operator, filter.values, measureOf(filter.member, cubes), filter.dateRange
-    ) ?? undefined
+    )
+    return test ? and(presence.get(filter.member), test) : undefined
   }
-  const parts = (list: Filter[] | undefined) => (list ?? []).map(each => measureCondition(each, cubes, isMerged, value, deps)).filter(condition => condition !== undefined)
+  const parts = (list: Filter[] | undefined) => (list ?? []).map(each => measureCondition(each, cubes, isMerged, value, presence, deps)).filter(condition => condition !== undefined)
   if ('or' in filter && filter.or) {
     const conditions = parts(filter.or)
     return conditions.length > 0 ? sql`(${sql.join(conditions, sql` or `)})` : undefined

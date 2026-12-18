@@ -41,7 +41,7 @@ describe('Filters on cubes used only for filtering', () => {
     return measure(name, [{ member: idMember, operator: 'in', values: ids }])
   }
 
-  it('should return zero team and membership counts when a department has no matching team', async () => {
+  it('should omit a department when no team matches the required name', async () => {
     const {
       testDepartmentsCube: departmentsCube, testEmployeesCube: employeesCube,
       testTeamsCube: teamsCube, testEmployeeTeamsCube: membershipsCube
@@ -65,7 +65,7 @@ describe('Filters on cubes used only for filtering', () => {
         { member: 'Teams.name', operator: 'equals', values: ['No such team'] }
       ]
     }, testSecurityContexts.org1)
-    expect(result.data).toEqual([{ 'Departments.id': 1, 'EmployeeTeams.count': 0, 'Teams.count': 0 }])
+    expect(result.data).toEqual([])
   })
 
   it('should keep both team roles when filtering the employee before joining productivity totals', async () => {
@@ -88,7 +88,7 @@ describe('Filters on cubes used only for filtering', () => {
     ])
   })
 
-  it('should count an employee’s productivity once per team role and keep roles with no matching records', async () => {
+  it('should count an employee’s productivity once per matching team role', async () => {
     const selected: Filter = { member: 'Productivity.employeeId', operator: 'in', values: [7, 8] }
     const count = await measureForIds('Productivity.recordCount', 'Productivity.employeeId', [8])
     expect(await measureForIds('Productivity.recordCount', 'Productivity.employeeId', [7])).toBe(count)
@@ -101,7 +101,6 @@ describe('Filters on cubes used only for filtering', () => {
       order: { 'EmployeeTeams.role': 'asc' }
     })
     expect(result.data).toEqual([
-      { 'EmployeeTeams.role': 'lead', 'Productivity.recordCount': 0 },
       { 'EmployeeTeams.role': 'member', 'Productivity.recordCount': count * 2 }
     ])
   })
@@ -726,7 +725,7 @@ describe('Filters on cubes used only for filtering', () => {
     expect(await salesCount(cubes, [inTerritory, worked])).toBe(joined)
   })
 
-  it('should keep the row-level plan when it declares the junction join on the filter-only cube', async () => {
+  it.each([false, true])('keeps the leads-only junction for equivalent filters (alternative left join: %s)', async alternative => {
     const { employees, teams, employeeTeams } = await getTestSchema()
     const squads: Cube = defineCube('Squads', {
       sql: (ctx: QueryContext): BaseQueryDefinition => ({
@@ -734,7 +733,14 @@ describe('Filters on cubes used only for filtering', () => {
         where: eq(teams.organisationId, ctx.securityContext.organisationId as number)
       }),
       joins: {
+        ...alternative && {
+          DepartmentStaff: {
+            targetCube: () => staff, relationship: 'hasMany' as const, sqlJoinType: 'left' as const,
+            on: [{ source: teams.id, target: employees.departmentId }]
+          }
+        },
         Staff: {
+          preferredFor: alternative ? ['Staff'] : undefined,
           targetCube: () => staff,
           relationship: 'belongsToMany',
           on: [],
@@ -757,7 +763,7 @@ describe('Filters on cubes used only for filtering', () => {
         from: employees,
         where: eq(employees.organisationId, ctx.securityContext.organisationId as number)
       }),
-      joins: {
+      joins: alternative ? {} : {
         Squads: {
           targetCube: () => squads,
           relationship: 'belongsToMany',

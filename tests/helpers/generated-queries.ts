@@ -2,9 +2,9 @@
  * Random cubes, records and queries, each checked against totals worked out from the records.
  *
  * A case is plain data: `generateCase(seed)` makes it, `findProblem(case)` runs it in an
- * in-memory SQLite database, and `shrink(case)` makes a failing one small. The expected
- * totals use the query plan only for the cube it starts from and the routes it takes,
- * because a query does not say which of several routes it means.
+ * in-memory SQLite database, and `shrink(case)` makes a failing one small. The query and fixture
+ * determine the start and routes. The plan breaks ties between equally direct routes and tells
+ * us when to calculate each fact separately. Fixed examples can also specify exact rows.
  */
 import Database from 'better-sqlite3'
 import { and, eq, isNotNull, sql } from 'drizzle-orm'
@@ -62,6 +62,7 @@ interface Link {
 
 export interface GeneratedCase {
   seed: number
+  expectedRows?: Row[]
   cubes: GeneratedCube[]
   links: Link[]
   query: SemanticQuery
@@ -393,23 +394,95 @@ function createLayer(generated: GeneratedCase) {
 
 // The expected totals -----------------------------------------------------------
 
-/** Every combination of linked, visible records along the plan's routes. */
-function joinRecords({ cubes, links }: GeneratedCase, analysis: QueryAnalysis): Tuple[] {
-  const named = (name: string) => cubes.find(cube => cube.name === name)!
+type Step = { fromCube: string, toCube: string, link: Link }
+
+function memberCubes({ cubes }: GeneratedCase, members: string[]): string[] {
+  return [...new Set(members.flatMap(member => {
+    const [name, field] = split(member)
+    return field === 'withOther' ? [name, cubes.find(cube => cube.name === name)!.other!] : [name]
+  }))]
+}
+
+function cubesInQuery(generated: GeneratedCase) {
+  const { query } = generated
+  return memberCubes(generated, [
+    ...query.measures!, ...query.dimensions!, ...(query.timeDimensions ?? []).map(time => time.dimension),
+    ...(query.filters ?? []).flatMap(leaves).map(({ member }) => member)
+  ])
+}
+
+/** Enumerate paths in the small fixture graph, independently of the planner. */
+function referenceRoute(generated: GeneratedCase, analysis: QueryAnalysis) {
+  const { query, cubes, links } = generated
+  const measured = memberCubes(generated, query.measures!)
+  const used = cubesInQuery(generated).sort()
+  const edges = links.filter(link => !link.undeclared)
+  const paths = (fromCube: string, target: string, seen: string[] = []): Step[][] => {
+    if (fromCube === target) return [[]]
+    if (seen.includes(fromCube)) return []
+    return edges.flatMap(link => {
+      // The generated junctions are optional, so only the declaring end owns the relationship.
+      if (link.kind === 'belongsToMany' && link[link.declaredOn] !== fromCube) return []
+      const toCube = link.parent === fromCube ? link.child : link.child === fromCube ? link.parent : undefined
+      return !toCube ? [] : paths(toCube, target, [...seen, fromCube]).map(rest => [{ fromCube, toCube, link }, ...rest])
+    })
+  }
+
+  // A directed left join preserves the declaring cube's groups even when only its
+  // child is measured. Among possible roots use the requested dimensions, the
+  // number of declared links and finally the sorted names.
+  const forward = ({ fromCube, link }: Step) => fromCube === link[link.declaredOn]
+  const roots = used.filter(name => used.every(target => paths(name, target).some(path => path.every(forward))))
+  const dimensions = (name: string) => query.dimensions!.filter(field => split(field)[0] === name).length
+  const degree = (name: string) => edges.filter(link => link[link.declaredOn] === name).length
+  // For a single total the measured side owns the records. A filter
+  // on an optional lookup can match when the lookup has no record.
+  const facts = memberCubes(generated, [...query.measures!, ...(query.filters ?? []).filter(filtersTotal).flatMap(leaves).map(f => f.member)])
+  const oneFact = facts.length === 1 && !query.dimensions!.length && !query.timeDimensions?.length &&
+    used.every(name => paths(facts[0], name).length > 0) && roots.length <= 1
+  const start = oneFact ? facts[0] : roots.sort((a, b) => dimensions(b) - dimensions(a) || degree(b) - degree(a))[0] ?? used[0]
+
+  const steps = used.filter(target => target !== start).flatMap(target => {
+    const options = paths(start, target)
+    // A junction row is already specific to the source. Joining back from its
+    // other end matches unrelated rows that happen to share that end.
+    const cost = (path: Step[]) => path.filter((step, i) =>
+      !used.includes(step.toCube) || path[i - 1]?.link.through === step.toCube).length
+    if (!options.length) throw new Error(`Missing fixture route from ${start} to ${target}`)
+    const best = Math.min(...options.map(cost))
+    const tied = options.filter(path => cost(path) === best)
+    if (tied.length === 1) return tied[0]
+    const hint = analysis.joinPaths.find(route => route.targetCube === target)?.path
+    if (!hint) return tied[0]
+    return tied.find(path => path.length === hint.length && path.every(({ fromCube, toCube, link }, i) => {
+      const step = hint[i]
+      if (step.fromCube !== fromCube || step.toCube !== toCube) return false
+      if (link.kind === 'belongsToMany') return step.junctionTable?.tableName === junctionName(link)
+      const keys = step.joinColumns.flatMap(pair => [pair.sourceColumn, pair.targetColumn])
+      return !step.junctionTable && [fromCube, toCube].some(name => keys.includes(Object.keys(foreignKey(cubes.find(c => c.name === name)!, link.prefix))[0]))
+    })) ?? tied[0]
+  })
+  // An optional bridge to a single subtotal preserves the requested parent
+  // groups, even when no visible link can supply a value for that subtotal.
+  const optional = dimensions(start) > 0 && measured.length === 1 && measured[0] !== start &&
+    steps.some(step => (step.fromCube !== start && step.toCube === measured[0]) ||
+      (step.fromCube === measured[0] && step.link.kind === 'belongsToMany'))
+  return { start, steps, optional }
+}
+
+/** Every combination of linked, visible records on the chosen routes. */
+function joinRecords(generated: GeneratedCase, analysis: QueryAnalysis): Tuple[] {
+  const named = (name: string) => generated.cubes.find(cube => cube.name === name)!
   const visible = (name: string) => visibleRows(named(name))
-  const start = analysis.primaryCube.selectedCube
+  const { start, steps, optional } = referenceRoute(generated, analysis)
   let tuples: Tuple[] = visible(start).map(row => ({ [start]: row }))
   const joined = new Set([start])
-  const steps = analysis.joinPaths.flatMap(({ path }) => path ?? [])
   // A cube that is the junction of another step from the same cube gives that step its record
-  const giveRecord = steps.filter(({ fromCube, toCube, junctionTable }) => !junctionTable && steps.some(step => step.fromCube === fromCube && step.junctionTable?.tableName === toCube.toLowerCase()))
-  const stepsBefore = (cube: string): typeof steps => steps.filter(step => step.toCube === cube).slice(0, 1).flatMap(step => [...stepsBefore(step.fromCube), step])
-  for (const { fromCube, toCube, joinColumns, junctionTable } of [...giveRecord.flatMap(step => [...stepsBefore(step.fromCube), step]), ...steps]) {
+  const giveRecord = steps.filter(({ fromCube, toCube, link }) => link.kind !== 'belongsToMany' && steps.some(step => step.fromCube === fromCube && step.link.through === toCube))
+  const stepsBefore = (cube: string): Step[] => steps.filter(step => step.toCube === cube).slice(0, 1).flatMap(step => [...stepsBefore(step.fromCube), step])
+  for (const { fromCube, toCube, link } of [...giveRecord.flatMap(step => [...stepsBefore(step.fromCube), step]), ...steps]) {
     if (joined.has(toCube)) continue
     joined.add(toCube)
-    const keys = joinColumns.flatMap(({ sourceColumn, targetColumn }) => [sourceColumn, targetColumn])
-    const link = links.filter(({ parent, child }) => (parent === fromCube && child === toCube) || (child === fromCube && parent === toCube)).find(each =>
-      each.kind === 'belongsToMany' ? junctionTable?.tableName === junctionName(each) : !junctionTable && [fromCube, toCube].some(name => keys.includes(Object.keys(foreignKey(named(name), each.prefix))[0])))!
     const unmatched = link.join === 'left' && link.kind !== 'belongsToMany' ? [null] : []
     // A junction that is also a cube's table gives the link's own record of that cube, when both are linked the same way
     const junctionOf = (cube: string, end: string) => `${cube} between ${end} and others`
@@ -423,14 +496,15 @@ function joinRecords({ cubes, links }: GeneratedCase, analysis: QueryAnalysis): 
         const records = shared ? [shared] : visible(toCube).filter(to => fromHolds ? pointsTo(from, named(toCube), to, link.prefix) : pointsTo(to, named(fromCube), from, link.prefix))
         return (records.length > 0 ? records : unmatched).map(record => ({ [toCube]: record, ...(isJunction && { [junctionOf(holder, pointedTo)]: fromHolds ? from : record }) }))
       }
-      // A junction's own rule is in WHERE, so a record without a visible junction row leaves the result
+      const missing = optional ? [{ [toCube]: null }] : []
       const shared = link.through && tuple[junctionOf(link.through, fromCube)]
-      if (!from && !shared) return []
+      if (!from && !shared) return missing
       const rows = link.through ? shared ? [shared] : shared === null ? [] : named(link.through).rows : link.junction
-      return rows.filter(row => row.org === ORGANISATION && (!link.strict || row.g !== null) && (shared || pointsTo(row, named(fromCube), from!, link.prefix))).map(row => ({
+      const matches = rows.filter(row => row.org === ORGANISATION && (!link.strict || row.g !== null) && (shared || pointsTo(row, named(fromCube), from!, link.prefix))).map(row => ({
         [toCube]: visible(toCube).find(to => pointsTo(row, named(toCube), to, link.prefix)) ?? null,
         ...(link.through && { [junctionOf(link.through, fromCube)]: row })
       }))
+      return matches.length ? matches : missing
     }
     tuples = tuples.flatMap(tuple => linked(tuple[fromCube] ?? null, tuple).map(records => ({ ...tuple, ...records })))
   }
@@ -470,6 +544,8 @@ type Totals = Map<string, (member: string) => Value>
 function expectedTotals(generated: GeneratedCase, analysis: QueryAnalysis): Totals {
   const { query } = generated
   const groups = new Map<string, Tuple[]>()
+  // An aggregate without a GROUP BY has one result even with no input rows.
+  if (!query.dimensions!.length && !query.timeDimensions?.some(time => time.granularity)) groups.set('[]', [])
   const misleading = new Set(generated.cubes.filter(cube => cube.misleadingNames).flatMap(cube => hiddenKeysOf(generated, cube).map(name => `${cube.name}.${name}`)))
   for (const tuple of joinRecords(generated, analysis)) {
     const valueOf = (member: string) => { const [cube, field] = split(member); return tuple[cube]?.[misleading.has(member) ? 'v' : field] ?? null }
@@ -497,10 +573,13 @@ export interface Problem {
 }
 
 const roundNumber = (value: number) => Number(value.toPrecision(9))
-const rounded = (value: unknown) => value === null || value === undefined || Number(value) === 0 ? null : roundNumber(Number(value))
+const rounded = (value: unknown) => value === null || value === undefined ? null : roundNumber(Number(value))
+const countLike = (member: string) => ['count', 'distinct', 'large'].includes(split(member)[1])
+// Some execution paths present an empty non-count measure as zero.
+const comparable = (member: string, value: unknown) => !countLike(member) && value === 0 ? null : rounded(value)
 
 /**
- * The reference calculation allows plans to differ on groups without totals.
+ * Compare every group, even one whose measures are all null or zero.
  * Reordering members must preserve every returned group and value.
  *
  * @returns What went wrong, or undefined. `refused` problems are queries that the layer says it cannot answer.
@@ -518,7 +597,7 @@ export async function findProblem(generated: GeneratedCase): Promise<Problem | u
     ])
     const measures = query.measures!
     const withTotals = (totals: [string, (number | null)[]][]) =>
-      Object.fromEntries(totals.filter(([, values]) => values.some(value => value !== null)).sort(([a], [b]) => a < b ? -1 : 1))
+      Object.fromEntries(totals.sort(([a], [b]) => a < b ? -1 : 1))
 
     const analysis = layer.analyzeQuery(unlimited, context)
     const strategy = analysis.querySummary.measureStrategy
@@ -538,7 +617,7 @@ export async function findProblem(generated: GeneratedCase): Promise<Problem | u
         const fact = { ...unlimited, timeDimensions: query.timeDimensions?.filter(time => reads(time.dimension)), measures: totals.filter(member => isFact(member, cube)), filters: query.filters?.filter(filter => !filtersTotal(filter) && leaves(filter).every(({ member }) => reads(member))) }
         for (const [key, total] of expectedTotals({ ...generated, query: fact }, layer.analyzeQuery(fact, context))) {
           const others = expected.get(key)
-          expected.set(key, member => isFact(member, cube) ? total(member) : others?.(member) ?? null)
+          expected.set(key, member => isFact(member, cube) ? total(member) : others?.(member) ?? (countLike(member) ? 0 : null))
         }
       }
       for (const [key, total] of expected) {
@@ -551,11 +630,11 @@ export async function findProblem(generated: GeneratedCase): Promise<Problem | u
     const windowTotal = (member: string, summed: string, total: (member: string) => Value) => {
       const own = total(summed)
       // Some plans show a sum over nothing as 0
-      return own === null || rounded(own) === null ? null : windowKinds[split(member)[1]].total(own, groups.flatMap(([, other]) => other(summed) ?? []))
+      return own === null || own === 0 ? null : windowKinds[split(member)[1]].total(own, groups.flatMap(([, other]) => other(summed) ?? []))
     }
     const want = withTotals(groups.map(([key, total]) => [key, measures.map(member => {
       const summed = sumBehind(member)
-      return rounded(summed ? windowTotal(member, summed, total) : total(member))
+      return comparable(member, summed ? windowTotal(member, summed, total) : total(member))
     })]))
 
     const fields = [...measures, ...query.dimensions!, ...(query.timeDimensions ?? []).filter(time => time.granularity).map(time => time.dimension)]
@@ -569,9 +648,13 @@ export async function findProblem(generated: GeneratedCase): Promise<Problem | u
     const { data } = await layer.execute(unlimited, context)
     const problem = checkRows(data)
     if (problem) return problem
-    const got = withTotals(data.map(row => [keyOf(row), measures.map(member => rounded(rounded(row[sumBehind(member) ?? member]) === null ? null : row[member]))]))
-    if (JSON.stringify(got) !== JSON.stringify(want)) {
-      return { kind: 'wrong totals', detail: `${strategy} from ${analysis.primaryCube.selectedCube}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}` }
+    const got = withTotals(data.map(row => [keyOf(row), measures.map(member => {
+      const summed = sumBehind(member)
+      return comparable(member, summed && comparable(summed, row[summed]) === null ? null : row[member])
+    })]))
+    const sameGroups = JSON.stringify(Object.keys(got)) === JSON.stringify(Object.keys(want))
+    if (!sameGroups || JSON.stringify(got) !== JSON.stringify(want)) {
+      return { kind: sameGroups ? 'wrong totals' : 'wrong groups', detail: `${strategy} from ${analysis.primaryCube.selectedCube}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}` }
     }
 
     // The same query with its members in another order
@@ -588,6 +671,9 @@ export async function findProblem(generated: GeneratedCase): Promise<Problem | u
       return measures.includes(member) ? roundNumber(value) : value
     }))).sort()
     const originalRows = rowsInFieldOrder(data)
+    if (generated.expectedRows && JSON.stringify(originalRows) !== JSON.stringify(rowsInFieldOrder(generated.expectedRows))) {
+      return { kind: 'wrong fixed rows', detail: `got ${JSON.stringify(data)}\n  want ${JSON.stringify(generated.expectedRows)}` }
+    }
     const reversedRows = rowsInFieldOrder(reversed)
     if (originalRows.length !== reversedRows.length || originalRows.some((row, index) => row !== reversedRows[index])) {
       const routeOf = ({ primaryCube, joinPaths }: typeof analysis) => `${primaryCube.selectedCube}: ${(joinPaths ?? []).map(({ path }) => (path ?? []).map(step => `${step.fromCube}>${step.toCube}`).join(' ')).sort().join(', ')}`
@@ -623,13 +709,7 @@ export async function shrink(generated: GeneratedCase, kind: string): Promise<Ge
   const without = <T>(values: T[], index: number) => values.filter((_, each) => each !== index)
   const smaller = function* (from: GeneratedCase): Generator<GeneratedCase> {
     const { query } = from
-    const usedCubes = new Set([
-      ...query.measures!, ...query.dimensions!, ...(query.timeDimensions ?? []).map(time => time.dimension),
-      ...(query.filters ?? []).flatMap(leaves).map(({ member }) => member)
-    ].flatMap(member => {
-      const [name, field] = split(member)
-      return field === 'withOther' ? [name, from.cubes.find(cube => cube.name === name)!.other] : [name]
-    }))
+    const usedCubes = new Set(cubesInQuery(from))
     for (const cube of from.cubes) {
       const touching = from.links.filter(link => link.parent === cube.name || link.child === cube.name)
       if (usedCubes.has(cube.name) || touching.length > 1) continue
