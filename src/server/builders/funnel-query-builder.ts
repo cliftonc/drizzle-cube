@@ -400,25 +400,7 @@ export class FunnelQueryBuilder {
       const bindingKeyExpr = this.resolveBindingKey(config, cube, context)
       const timeExpr = this.resolveTimeDimension(config, cube, context)
       const filterConditions = this.buildStepFilters(step, cube, cubes, context)
-
-      // Find cubes that need to be JOINed for cross-cube filters
-      const filterCubeNames = this.extractFilterCubeNames(step)
-      const joinedCubes: JoinedCubeInfo[] = []
-
-      for (const filterCubeName of filterCubeNames) {
-        if (filterCubeName !== cube.name) {
-          const filterCube = cubes.get(filterCubeName)
-          if (filterCube) {
-            // Filters on two cubes can share the first joins of their paths
-            for (const { toCube, joinDef, reversed } of resolver.findPath(cube.name, filterCubeName) ?? []) {
-              const joinedCube = cubes.get(toCube)
-              if (joinedCube && !joinedCubes.some(joined => joined.cube === joinedCube)) {
-                joinedCubes.push({ cube: joinedCube, joinDef, reversed })
-              }
-            }
-          }
-        }
-      }
+      const joinedCubes = this.resolveFilterJoins(step, cube, cubes, resolver)
 
       return {
         name: step.name,
@@ -431,6 +413,29 @@ export class FunnelQueryBuilder {
         joinedCubes
       }
     })
+  }
+
+  /** Find cubes that need to be JOINed for cross-cube filters */
+  private resolveFilterJoins(
+    step: FunnelStep,
+    cube: Cube,
+    cubes: Map<string, Cube>,
+    resolver: JoinPathResolver
+  ): JoinedCubeInfo[] {
+    const joinedCubes: JoinedCubeInfo[] = []
+
+    for (const filterCubeName of this.extractFilterCubeNames(step)) {
+      if (filterCubeName === cube.name || !cubes.get(filterCubeName)) continue
+      // Filters on two cubes can share the first joins of their paths
+      for (const { toCube, joinDef, reversed } of resolver.findPath(cube.name, filterCubeName) ?? []) {
+        const joinedCube = cubes.get(toCube)
+        if (joinedCube && !joinedCubes.some(joined => joined.cube === joinedCube)) {
+          joinedCubes.push({ cube: joinedCube, joinDef, reversed })
+        }
+      }
+    }
+
+    return joinedCubes
   }
 
   /**
