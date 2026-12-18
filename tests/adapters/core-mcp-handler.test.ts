@@ -133,6 +133,41 @@ describe('createCubeHttpHandler — MCP POST core', () => {
     expect((out.body as any).error.message).toContain('Accept header')
   })
 
+  it('error path: an unsupported MCP-Protocol-Version header returns a 400 that lists the supported versions', async () => {
+    const handler = createCubeHttpHandler({ semanticLayer: createStubSemanticLayer(), onError: vi.fn() })
+    const port = createFakeMcpPort({
+      headers: { accept: ACCEPT_BOTH, 'mcp-protocol-version': '2026-07-28' },
+      body: jsonRpc('server/discover')
+    })
+
+    await handler.handleMcpPost(port, getBaseSC)
+
+    expect(port.sent).toEqual([
+      {
+        kind: 'json',
+        status: 400,
+        body: {
+          error: 'Unsupported MCP protocol version',
+          supported: ['2025-11-25', '2025-06-18', '2025-03-26']
+        }
+      }
+    ])
+  })
+
+  it('negotiates `initialize` from its params even when the MCP-Protocol-Version header is unsupported', async () => {
+    const handler = createCubeHttpHandler({ semanticLayer: createStubSemanticLayer(), onError: vi.fn() })
+    const port = createFakeMcpPort({
+      headers: { accept: ACCEPT_BOTH, 'mcp-protocol-version': '2026-07-28' },
+      body: jsonRpc('initialize', { protocolVersion: '2026-07-28' })
+    })
+
+    await handler.handleMcpPost(port, getBaseSC)
+
+    const out = port.sent[0] as SentJson
+    expect(out.status).toBe(200)
+    expect((out.body as any).result.protocolVersion).toBe('2025-11-25')
+  })
+
   it('error path: an invalid JSON-RPC body returns a 400', async () => {
     const handler = createCubeHttpHandler({ semanticLayer: createStubSemanticLayer(), onError: vi.fn() })
     const port = createFakeMcpPort({

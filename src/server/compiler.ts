@@ -15,7 +15,9 @@ import type {
   ExplainOptions,
   ExplainResult,
   ExecutionOptions,
-  RLSSetupFn
+  RLSSetupFn,
+  UsageEventsOptions,
+  UsageEventsLifecycle
 } from './types/index.js'
 import { createDatabaseExecutor } from './executors/index.js'
 import { QueryExecutor } from './executor.js'
@@ -34,6 +36,7 @@ import type { PlanOptimiser } from './logical-plan/index.js'
 import type { DatabaseCapabilities } from './adapters/base-adapter.js'
 import { t } from '../i18n/runtime.js'
 import { warnInvalidDimensionCategories } from './dimension-category-meta.js'
+import { UsageEventRegistry, usageEventRegistryKey } from './usage-events/registry.js'
 
 // Re-exported for backward compatibility — the implementation now lives in
 // query-validator.ts so the executor can import it without depending on the
@@ -128,6 +131,12 @@ export class SemanticLayerCompiler {
   private rlsSetup?: RLSSetupFn
   private planOptimiser?: PlanOptimiser
   private capabilityOverrides?: Partial<DatabaseCapabilities>
+  /**
+   * The status of usage-event delivery and its shutdown control.
+   */
+  readonly usageEvents: UsageEventsLifecycle
+  /** @internal Usage-event delivery for the framework adapters. */
+  readonly [usageEventRegistryKey]: UsageEventRegistry
 
   // Database ingredients — stored so we can create a fresh executor per request.
   // This avoids sharing mutable state between concurrent requests, which is
@@ -183,6 +192,13 @@ export class SemanticLayerCompiler {
      * it to your own logger or metrics.
      */
     onCubeSetRegistered?: (info: CubeSetRegistrationInfo) => void
+    /**
+     * Sinks that receive drizzle-cube's usage events, such as dashboard views,
+     * and how to identify the person and tenant behind a request. With no
+     * sinks, drizzle-cube emits nothing. Invalid sinks or hooks are skipped
+     * with a warning here, at construction.
+     */
+    usageEvents?: UsageEventsOptions
   }) {
     if (options?.databaseExecutor) {
       // Extract ingredients from pre-built executor
@@ -201,6 +217,9 @@ export class SemanticLayerCompiler {
     this.contextToCubeSetId = options?.contextToCubeSetId
     this.missingCubeSet = options?.missingCubeSet ?? 'base'
     this.onCubeSetRegistered = options?.onCubeSetRegistered
+    const usageEventRegistry = new UsageEventRegistry(options?.usageEvents)
+    this[usageEventRegistryKey] = usageEventRegistry
+    this.usageEvents = { enabled: usageEventRegistry.enabled, drain: () => usageEventRegistry.drain() }
   }
 
   /**

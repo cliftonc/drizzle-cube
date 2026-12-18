@@ -137,6 +137,19 @@ describe('renderCellValue', () => {
     } as any)).toMatchObject({ kind: 'progress', colorIndex: 0 })
   })
 
+  it('skips a band with a fixed colour, which this table cannot show', () => {
+    const format = {
+      kind: 'progress' as const,
+      progressBands: [{ value: 0, colorIndex: 3 }, { value: 50, color: 'red' }]
+    }
+    expect(renderCellValue(60, format)).toMatchObject({ kind: 'progress', colorIndex: 3 })
+  })
+
+  it('colours progress with the palette index of a band that also has a fixed colour', () => {
+    const format = { kind: 'progress' as const, progressBands: [{ value: 0, colorIndex: 2, color: 'red' }] }
+    expect(renderCellValue(60, format)).toMatchObject({ kind: 'progress', colorIndex: 2 })
+  })
+
   it('falls back to text for an unparseable progress value', () => {
     expect(renderCellValue('n/a', { kind: 'progress' })).toEqual({ kind: 'text', text: 'n/a' })
   })

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
 import { CubeClient } from '../../src/client/client/CubeClient'
-import type { CubeQuery, CubeResultSet } from '../../src/client/types'
+import type { CubeQuery, CubeResultSet, UsageEventPayload } from '../../src/client/types'
 import { server } from '../client-setup/msw-server'
 import { BatchCoordinator } from '../../src/client/client/BatchCoordinator'
 
@@ -273,6 +273,69 @@ describe('CubeClient', () => {
       )
 
       expect(result).toEqual(mockResponse)
+    })
+  })
+
+  describe('sendEvents method', () => {
+    const events: UsageEventPayload[] = [{
+      name: 'dashboard.view',
+      id: '6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60',
+      timestamp: '2026-12-08T10:00:00.000Z',
+      schemaVersion: 1,
+      attributes: { 'drizzle_cube.dashboard.id': 'dash-1' }
+    }]
+
+    it('posts the events to /events with the client headers, token and credentials', async () => {
+      const tokenClient = new CubeClient('token-a', {
+        apiUrl: 'http://localhost:4000/cubejs-api/v1',
+        headers: { 'X-Workspace': 'w1' },
+        credentials: 'same-origin'
+      })
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 202 })
+
+      await tokenClient.sendEvents(events)
+
+      expect(mockFetch).toHaveBeenCalledWith('http://localhost:4000/cubejs-api/v1/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Workspace': 'w1', Authorization: 'token-a' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ events })
+      })
+    })
+
+    it('rejects with the status of a refused batch', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        text: () => Promise.resolve(JSON.stringify({ error: 'Too many usage-event requests' }))
+      })
+
+      await expect(client.sendEvents(events)).rejects.toMatchObject({
+        name: 'CubeQueryError',
+        status: 429,
+        message: 'Too many usage-event requests'
+      })
+    })
+  })
+
+  describe('hasSameCredentials method', () => {
+    const apiUrl = 'http://localhost:4000/cubejs-api/v1'
+
+    it('matches a client built with the same URL, headers, token and credentials', () => {
+      const a = new CubeClient('token-a', { apiUrl, headers: { 'X-Workspace': 'w1', 'X-DC-Locale': 'en-GB' } })
+      const b = new CubeClient('token-a', { apiUrl, headers: { 'X-DC-Locale': 'en-GB', 'X-Workspace': 'w1' } })
+
+      expect(a.hasSameCredentials(b)).toBe(true)
+    })
+
+    it('tells apart clients that differ in token, header, URL or credentials', () => {
+      const base = new CubeClient('token-a', { apiUrl, headers: { 'X-Workspace': 'w1' } })
+
+      expect(base.hasSameCredentials(new CubeClient('token-b', { apiUrl, headers: { 'X-Workspace': 'w1' } }))).toBe(false)
+      expect(base.hasSameCredentials(new CubeClient('token-a', { apiUrl, headers: { 'X-Workspace': 'w2' } }))).toBe(false)
+      expect(base.hasSameCredentials(new CubeClient('token-a', { apiUrl, headers: { 'X-Workspace': 'w1', 'X-Extra': '1' } }))).toBe(false)
+      expect(base.hasSameCredentials(new CubeClient('token-a', { apiUrl: '/other', headers: { 'X-Workspace': 'w1' } }))).toBe(false)
+      expect(base.hasSameCredentials(new CubeClient('token-a', { apiUrl, headers: { 'X-Workspace': 'w1' }, credentials: 'omit' }))).toBe(false)
     })
   })
 

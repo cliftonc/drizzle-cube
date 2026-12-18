@@ -11,7 +11,7 @@
  * This hook wraps the existing CubeClient.meta() method.
  */
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCubeApi } from '../../providers/CubeApiProvider.js'
 import type { CubeMeta, FieldLabelMap } from '../../types.js'
 
@@ -43,6 +43,24 @@ function buildLabelMap(meta: CubeMeta): FieldLabelMap {
   })
 
   return labelMap
+}
+
+interface CubeMetaData {
+  meta: CubeMeta
+  labelMap: FieldLabelMap
+}
+
+async function loadCubeMeta(cubeApi: ReturnType<typeof useCubeApi>['cubeApi']): Promise<CubeMetaData> {
+  const meta: CubeMeta = await cubeApi.meta()
+  return { meta, labelMap: buildLabelMap(meta) }
+}
+
+/** Read this client's metadata without starting a request or resuming a paused one. */
+export function loadedOrPendingCubeMeta(client: QueryClient): Promise<CubeMeta> | undefined {
+  const { queryHash } = client.defaultQueryOptions({ queryKey: CUBE_META_QUERY_KEY })
+  const query = client.getQueryCache().get<CubeMetaData>(queryHash)
+  if (query?.state.data) return Promise.resolve(query.state.data.meta)
+  if (query?.state.fetchStatus === 'fetching') return query.promise?.then(data => data.meta)
 }
 
 export interface UseCubeMetaQueryOptions {
@@ -92,11 +110,7 @@ export function useCubeMetaQuery(
 
   const query = useQuery({
     queryKey: CUBE_META_QUERY_KEY,
-    queryFn: async () => {
-      const metaData = await cubeApi.meta()
-      const labelMap = buildLabelMap(metaData)
-      return { meta: metaData, labelMap }
-    },
+    queryFn: () => loadCubeMeta(cubeApi),
     enabled,
     staleTime,
     // Keep data in cache for 15 minutes after it becomes unused
@@ -143,10 +157,6 @@ export async function prefetchCubeMeta(
 ): Promise<void> {
   await queryClient.prefetchQuery({
     queryKey: CUBE_META_QUERY_KEY,
-    queryFn: async () => {
-      const metaData = await cubeApi.meta()
-      const labelMap = buildLabelMap(metaData)
-      return { meta: metaData, labelMap }
-    },
+    queryFn: () => loadCubeMeta(cubeApi),
   })
 }

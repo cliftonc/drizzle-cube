@@ -1,0 +1,274 @@
+/**
+ * Wait for metadata before sending usage events. Held events are grouped
+ * by credentials. Later events go out individually with the bound client.
+ */
+
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { CubeQueryError, type CubeClient } from '../client/CubeClient.js'
+import { loadedOrPendingCubeMeta } from '../hooks/queries/useCubeMetaQuery.js'
+import {
+  USAGE_EVENT_LIMITS,
+  usageEventBodyBytes,
+  usageEventSchemas,
+  type UsageEventInput,
+  type UsageEventName
+} from '../../shared/usage-events/catalog.js'
+import { isRecord, parseClientContextEntry, validateUsageEvent } from '../../shared/usage-events/validate.js'
+import { randomUuid } from '../usage-events/randomUuid.js'
+import type { UsageEventPayload, UsageEventsClientOptions } from '../types.js'
+import { useCubeApi } from './CubeApiProvider.js'
+import { useCubeMeta } from './CubeMetaContext.js'
+
+/** An event's attributes, keyed by the catalog's attribute names. */
+export type UsageEventAttributes = UsageEventPayload['attributes']
+
+/** How components report usage events. */
+export interface UsageEventEmitter {
+  /**
+   * Report one usage event. The emitter adds the event's ID, timestamp, schema
+   * version and the host's client context, and keeps the credentials in effect
+   * now. An event the catalog would refuse is dropped. Never throws.
+   */
+  emit(name: UsageEventName, attributes: UsageEventAttributes): void
+  /**
+   * Returns a sender that keeps the credentials in effect now, for an event
+   * that goes out after the viewer acted, such as a filter change that waits
+   * to settle or an export whose file is still being written. The event's ID,
+   * timestamp and client context are taken when it is sent.
+   */
+  bind(): UsageEventSend
+}
+
+/** Sends one usage event with the credentials its sender was bound to. */
+export type UsageEventSend = (name: UsageEventName, attributes: UsageEventAttributes) => void
+
+// Outside a UsageEventsProvider, events go nowhere.
+const UsageEventsContext = createContext<UsageEventEmitter>({ emit: () => {}, bind: () => () => {} })
+
+export function useUsageEvents(): UsageEventEmitter {
+  return useContext(UsageEventsContext)
+}
+
+/** Event names with the schema versions of each that the server accepts. */
+type SupportedEvents = ReadonlyMap<string, ReadonlySet<number>>
+
+interface CapturedEvent {
+  /** The client in effect when the event happened. It holds the API URL, headers and token. */
+  client: CubeClient
+  event: UsageEventInput
+}
+
+type EmitterState =
+  // `/meta` hasn't loaded: events wait, up to one batch of them.
+  | { kind: 'waiting'; held: readonly CapturedEvent[] }
+  // `/meta` reports a sink: events go out at once.
+  | { kind: 'sending'; supported: SupportedEvents }
+  // `/meta` reports no sink.
+  | { kind: 'inert' }
+  // The server answered 404, so it has no sink after all: off for this queue.
+  | { kind: 'off' }
+
+/** Reads `/meta`'s usage-event field. `null` means the server has no sink. */
+function parseSupportedEvents(field: unknown): SupportedEvents | null {
+  if (!isRecord(field) || !isRecord(field.events)) return null
+  return new Map(Object.entries(field.events).map(([name, versions]) => [
+    name,
+    new Set(Array.isArray(versions) ? versions.filter((version: unknown) => typeof version === 'number') : [])
+  ]))
+}
+
+function isSupported(supported: SupportedEvents, event: UsageEventInput): boolean {
+  return supported.get(event.name)?.has(event.schemaVersion) ?? false
+}
+
+/** Whether the events fit in one request the event endpoint accepts. */
+function fitsOneBatch(held: readonly CapturedEvent[]): boolean {
+  if (held.length > USAGE_EVENT_LIMITS.maxEventsPerBatch) return false
+  return usageEventBodyBytes({ events: held.map(({ event }) => event) }) <= USAGE_EVENT_LIMITS.maxBatchBytes
+}
+
+/** One batch per set of credentials, each in capture order. */
+function batchesByCredentials(held: readonly CapturedEvent[]): { client: CubeClient; events: UsageEventInput[] }[] {
+  const batches: { client: CubeClient; events: UsageEventInput[] }[] = []
+  for (const { client, event } of held) {
+    const batch = batches.find(candidate => candidate.client.hasSameCredentials(client))
+    if (batch) batch.events.push(event)
+    else batches.push({ client, events: [event] })
+  }
+  return batches
+}
+
+/** The host's client context for one event, kept within the endpoint's bounds, or undefined when none is left. */
+function readClientContext(getClientContext: UsageEventsClientOptions['getClientContext']): Record<string, string> | undefined {
+  try {
+    const context: unknown = getClientContext?.()
+    if (!isRecord(context)) return undefined
+
+    const entries: [string, string][] = []
+    for (const [key, value] of Object.entries(context)) {
+      const result = parseClientContextEntry(key, value)
+      if (!result.ok || result.value === '') continue
+      entries.push([key, result.value])
+      if (entries.length === USAGE_EVENT_LIMITS.maxClientContextEntries) break
+    }
+    return entries.length > 0 ? Object.fromEntries(entries) : undefined
+  } catch {
+    // A failing host hook, or a context that throws when read, costs the event its context, not the event.
+    return undefined
+  }
+}
+
+function latestSchemaVersion(name: UsageEventName): number {
+  return Math.max(...Object.keys(usageEventSchemas(name)).map(Number))
+}
+
+/** The event as the endpoint expects it, or null when the catalog would refuse it. */
+function captureEvent(
+  name: UsageEventName,
+  attributes: UsageEventAttributes,
+  getClientContext: UsageEventsClientOptions['getClientContext']
+): UsageEventInput | null {
+  const clientContext = readClientContext(getClientContext)
+  const result = validateUsageEvent({
+    name,
+    id: randomUuid(),
+    timestamp: new Date().toISOString(),
+    schemaVersion: latestSchemaVersion(name),
+    attributes,
+    ...(clientContext && { clientContext })
+  })
+  return result.ok ? result.event : null
+}
+
+class UsageEventQueue {
+  private state: EmitterState = { kind: 'waiting', held: [] }
+
+  get awaitingMetadata(): boolean {
+    return this.state.kind === 'waiting'
+  }
+
+  /** Whether an event captured now could still be sent. */
+  get accepting(): boolean {
+    return this.state.kind === 'waiting' || this.state.kind === 'sending'
+  }
+
+  /** Applies what `/meta` says: `undefined` while it hasn't loaded, `null` when it reports no sink. */
+  setSupportedEvents(supported: SupportedEvents | null | undefined): void {
+    const previous = this.state
+    if (previous.kind === 'off') return
+    if (supported === undefined) {
+      if (previous.kind !== 'waiting') this.state = { kind: 'waiting', held: [] }
+      return
+    }
+    if (supported === null) {
+      this.state = { kind: 'inert' }
+      return
+    }
+
+    this.state = { kind: 'sending', supported }
+    if (previous.kind !== 'waiting') return
+    const held = previous.held.filter(({ event }) => isSupported(supported, event))
+    for (const batch of batchesByCredentials(held)) {
+      void this.deliver(batch.client, batch.events)
+    }
+  }
+
+  capture(captured: CapturedEvent): void {
+    const { state } = this
+    if (state.kind === 'waiting') {
+      // Held events stay within one request's bounds, so the request for each set of
+      // credentials fits too; an event that would overflow them is dropped.
+      const held = [...state.held, captured]
+      if (fitsOneBatch(held)) this.state = { kind: 'waiting', held }
+    } else if (state.kind === 'sending' && isSupported(state.supported, captured.event)) {
+      void this.deliver(captured.client, [captured.event])
+    }
+  }
+
+  /**
+   * Sends one batch. A 404 disables this queue. A network
+   * error or 5xx retries once with the same event IDs so sinks can deduplicate.
+   * Server failures wait briefly so clients don't immediately retry a full queue.
+   * Any other refusal, such as 401, 403 or 429, drops the batch: it is never
+   * resent with newer credentials, because its events belong to the caller who
+   * was refused.
+   */
+  private async deliver(client: CubeClient, events: UsageEventInput[], isRetry = false): Promise<void> {
+    try {
+      await client.sendEvents(events)
+    } catch (error) {
+      const status = error instanceof CubeQueryError ? error.status : undefined
+      if (status === 404) {
+        this.state = { kind: 'off' }
+      } else if (!isRetry && (status === undefined || status >= 500)) {
+        if (status !== undefined) {
+          await new Promise(resolve => setTimeout(resolve, 1000 + Math.random() * 1000))
+        }
+        if (this.state.kind !== 'off') await this.deliver(client, events, true)
+      }
+    }
+  }
+}
+
+interface UsageEventsProviderProps extends UsageEventsClientOptions {
+  children: ReactNode
+}
+
+/** Mounted inside the meta provider, because whether it sends anything depends on `/meta`. */
+export function UsageEventsProvider({ getClientContext, children }: UsageEventsProviderProps) {
+  const { cubeApi } = useCubeApi()
+  const { meta } = useCubeMeta()
+  const queryClient = useQueryClient()
+  const [queue] = useState(() => new UsageEventQueue())
+
+  // Read through refs: a sender takes the client of the moment it is bound,
+  // and each event the host hook of the moment it is sent.
+  const cubeApiRef = useRef(cubeApi)
+  cubeApiRef.current = cubeApi
+  const getClientContextRef = useRef(getClientContext)
+  getClientContextRef.current = getClientContext
+
+  useEffect(() => {
+    queue.setSupportedEvents(meta ? parseSupportedEvents(meta.usageEvents) : undefined)
+  }, [queue, meta])
+
+  const generation = useRef(0)
+  useEffect(() => {
+    // After a StrictMode replay, the live observer must decide the queue.
+    // Its cache may already have superseded the first cleanup's response.
+    const current = generation.current + 1
+    generation.current = current
+    return () => {
+      // A workspace switch may unmount us before /meta resolves. Even an
+      // empty queue may receive a filter change during child cleanup.
+      if (!queue.awaitingMetadata) return
+      void loadedOrPendingCubeMeta(queryClient)?.then(
+        resolved => {
+          if (generation.current === current && queue.awaitingMetadata) {
+            queue.setSupportedEvents(parseSupportedEvents(resolved?.usageEvents))
+          }
+        },
+        () => {} // A failed or cancelled request never confirms a sink.
+      )
+    }
+  }, [queryClient, queue])
+
+  const [emitter] = useState<UsageEventEmitter>(() => {
+    const bind = (): UsageEventSend => {
+      const client = cubeApiRef.current
+      return (name, attributes) => {
+        if (!queue.accepting) return
+        const event = captureEvent(name, attributes, getClientContextRef.current)
+        if (event) queue.capture({ client, event })
+      }
+    }
+    return { emit: (name, attributes) => bind()(name, attributes), bind }
+  })
+
+  return (
+    <UsageEventsContext.Provider value={emitter}>
+      {children}
+    </UsageEventsContext.Provider>
+  )
+}

@@ -259,11 +259,17 @@ export type {
   ChartAxisConfig,
   ChartDisplayConfig,
   ChartProps,
+  ChartDataState,
   ChartExportHandler,
   ColorPalette,
   CubeQuery,
   CubeQueryOptions,
   CubeApiOptions,
+  // Usage-event types
+  UsageEventsClientOptions,
+  UsageEventClientContext,
+  UsageEventPayload,
+  DashboardEntryType,
   CubeValidationIssue,
   CubeValidationReason,
   ChartPagination,
@@ -360,6 +366,10 @@ export { chartPluginRegistry } from './charts/chartPlugin.js'
 
 // Color palettes
 export { registerColorPalettes } from './utils/colorPalettes.js'
+
+// Dimension value labels and colours
+export { getDimensionCategories, getCategory, createCategoryLabeler } from './utils/dimensionCategories.js'
+export type { CategoryPresentation } from './utils/dimensionCategories.js'
 
 // Utilities
 export { createDashboardLayout, formatChartData, highlightCodeBlocks } from './utils/index.js'

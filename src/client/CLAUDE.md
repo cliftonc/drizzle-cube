@@ -169,6 +169,7 @@ src/client/
 │   ├── CubeProvider.tsx           Root provider (API + QueryClient + features)
 │   ├── CubeApiProvider.tsx, CubeMetaProvider.tsx, CubeMetaContext.tsx
 │   ├── CubeFeaturesProvider.tsx, ScrollContainerContext.tsx
+│   ├── UsageEventsProvider.tsx    Usage-event emitter (`useUsageEvents`); sends only when /meta lists usageEvents
 │
 ├── shared/                        Shared utilities
 │   ├── chartDefaults.ts, queryKey.ts, types.ts, utils.ts, index.ts
@@ -192,6 +193,13 @@ src/client/
 ├── theme/                         Theming
 │   ├── variables.css              CSS variables + Tailwind config (dc: prefix)
 │   └── index.ts
+│
+├── usage-events/                  Dashboard usage events (docs/usage-events.md)
+│   ├── useDashboardVisit.ts       Visit lifecycle; sends dashboard.view
+│   ├── DashboardUsageContext.tsx  Visit context for cards and the filter bar; null outside dashboards and in modals
+│   ├── useDashboardResultReport.ts  A card's usable result → the visit; a self-loading chart's onDataStateChange
+│   ├── usePortletExported.ts      A card's onExported → portlet.export
+│   └── randomUuid.ts              Event and visit IDs
 │
 ├── types/                         Extended type definitions
 │   ├── analysisConfig.ts          AnalysisConfig, ChartConfig, AnalysisType

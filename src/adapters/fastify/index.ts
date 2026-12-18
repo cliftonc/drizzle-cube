@@ -19,13 +19,15 @@ import type {
   DrizzleDatabase,
   Cube,
   CacheConfig,
-  RLSSetupFn
+  RLSSetupFn,
+  UsageEventsOptions
 } from '../../server/index.js'
 import type { AgentConfig } from '../../server/agent/types.js'
 import { SemanticLayerCompiler } from '../../server/compiler.js'
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js'
 import type { MySql2Database } from 'drizzle-orm/mysql2'
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
+import { USAGE_EVENT_LIMITS } from '../../shared/usage-events/catalog.js'
 import {
   formatErrorResponse,
   type MCPOptions
@@ -35,7 +37,8 @@ import {
   serializeSseEvent
 } from '../mcp-transport.js'
 import { ensureClientRequestHeaders } from '../cors-headers.js'
-import { createCubeHttpHandler, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
+import { warnIfUsageEventsIgnored } from '../usage-events-option.js'
+import { createCubeHttpHandler, REST_CACHE_CONTROL, withLocaleFromHeaders, type McpHttpPort } from '../core/index.js'
 
 /** Read a Fastify request header as a single string (first value when an array). */
 function readFastifyHeader(request: FastifyRequest, name: string): string | undefined {
@@ -163,6 +166,16 @@ export interface FastifyAdapterOptions {
    * to configure RLS (e.g., set JWT claims and switch Postgres roles), then runs the query.
    */
   rlsSetup?: RLSSetupFn
+
+  /**
+   * Sinks for drizzle-cube's usage events, such as dashboard views, and how to
+   * identify the person and tenant behind a request. With a sink registered,
+   * `/meta` lists the supported events and `POST {basePath}/events` accepts
+   * them; with none, that endpoint answers 404 and the browser sends nothing.
+   * Ignored, with a warning, when `semanticLayer` is provided: pass it to that
+   * compiler instead.
+   */
+  usageEvents?: UsageEventsOptions
 }
 
 /**
@@ -209,12 +222,14 @@ export const cubePlugin: FastifyPluginCallback<FastifyAdapterOptions> = function
   })
 
   // Create semantic layer and register all cubes
+  warnIfUsageEventsIgnored(options)
   const semanticLayer = options.semanticLayer ?? new SemanticLayerCompiler({
     drizzle,
     schema,
     engineType,
     cache,
-    rlsSetup: options.rlsSetup
+    rlsSetup: options.rlsSetup,
+    usageEvents: options.usageEvents
   })
 
   // Register cubes only when we created the compiler (not caller-managed)
@@ -299,6 +314,32 @@ export const cubePlugin: FastifyPluginCallback<FastifyAdapterOptions> = function
   fastify.post(`${basePath}/explain`, postOptions, (request, reply) =>
     httpHandler.handleExplainPost(createFastifyPort(request, reply), baseContext(request))
   )
+
+  // Registered only with a sink, so a host's own route at this path keeps working.
+  if (semanticLayer.usageEvents.enabled) {
+    const admitted = new WeakMap<FastifyRequest, () => Promise<FastifyReply>>()
+    fastify.post(`${basePath}/events`, {
+      bodyLimit: Math.min(bodyLimit, USAGE_EVENT_LIMITS.maxBatchBytes),
+      errorHandler: (error, _request, reply) => {
+        // Fastify sends rethrown non-Error values as successful replies.
+        if (!(error instanceof Error)) throw new Error(String(error))
+        const status = error.statusCode
+        if (status === undefined || status < 400 || status >= 500) throw error
+        reply.status(status).send(formatErrorResponse(error, status))
+      },
+      onRequest: async (request, reply) => {
+        // Fastify's own parser can respond before the route handler runs.
+        reply.header('Cache-Control', REST_CACHE_CONTROL)
+        const admission = await httpHandler.prepareEventsPost(createFastifyPort(request, reply), baseContext(request))
+        if (admission.kind === 'rejected') return admission.response
+        admitted.set(request, admission.handle)
+      }
+    }, (request) => {
+      const handle = admitted.get(request)
+      if (!handle) throw new Error('Usage-event request did not pass admission')
+      return handle()
+    })
+  }
 
   // ============================================
   // Agent (Agentic AI Notebook) Endpoint

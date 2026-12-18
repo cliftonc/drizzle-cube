@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { FastifyInstance } from 'fastify'
 import { cubePlugin, createCubeApp } from '../../src/adapters/fastify'
@@ -11,6 +12,14 @@ import {
 } from '../helpers/test-database'
 import { testSecurityContexts } from '../helpers/enhanced-test-data'
 import { createTestCubesForCurrentDatabase } from '../helpers/test-cubes'
+import {
+  batchClaimingUser,
+  invalidEventBatches,
+  paddedEventBody,
+  recordedUserIds,
+  recordingUsageEvents,
+  viewEvent
+} from '../helpers/usage-events'
 
 describe('Fastify Adapter', () => {
   let app: FastifyInstance
@@ -572,6 +581,163 @@ describe('Fastify Adapter', () => {
       })
       expect(response.statusCode).toBe(200)
       expect(JSON.parse(response.payload).result.tools).toBeDefined()
+    })
+  })
+
+  describe('usage events', () => {
+    async function withEventsApp(
+      customOptions: Record<string, unknown>,
+      run: (eventsApp: FastifyInstance) => Promise<void>
+    ) {
+      const eventsApp = Fastify({ logger: false })
+      await eventsApp.register(cubePlugin, createPluginOptions(customOptions))
+      await eventsApp.ready()
+      try {
+        await run(eventsApp)
+      } finally {
+        await eventsApp.close()
+      }
+    }
+
+    it('authenticates before Fastify parses JSON', async () => {
+      const extractSecurityContext = vi.fn(() => { throw new Error('Authentication failed') })
+      const { options } = recordingUsageEvents()
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await withEventsApp({ usageEvents: options, extractSecurityContext }, async (eventsApp) => {
+          const response = await eventsApp.inject({
+            method: 'POST',
+            url: '/cubejs-api/v1/events',
+            headers: { 'Content-Type': 'application/json' },
+            payload: '{"events":'
+          })
+
+          expect(response.statusCode).toBe(500)
+          expect(JSON.parse(response.payload).error).toBe('Authentication failed')
+          expect(response.headers['cache-control']).toBe('private, no-store')
+          expect(extractSecurityContext).toHaveBeenCalledOnce()
+        })
+      } finally {
+        log.mockRestore()
+      }
+    })
+
+    it('routes POST /events under the base path and delivers with identity from the security context', async () => {
+      const { options, batches } = recordingUsageEvents()
+      await withEventsApp({ usageEvents: options, basePath: '/api/analytics' }, async (eventsApp) => {
+        const meta = await eventsApp.inject({ method: 'GET', url: '/api/analytics/meta' })
+        expect(meta.statusCode).toBe(200)
+        expect(JSON.parse(meta.payload).usageEvents.events).toHaveProperty('dashboard.view', [1])
+
+        const response = await eventsApp.inject({
+          method: 'POST',
+          url: '/api/analytics/events',
+          payload: batchClaimingUser('someone-else')
+        })
+        expect(response.statusCode).toBe(202)
+        expect(response.headers['cache-control']).toBe('private, no-store')
+        await vi.waitFor(() => expect(recordedUserIds(batches)).toEqual(['1']))
+      })
+    })
+
+    it.each(invalidEventBatches)('refuses %s with %i and dispatches nothing', async (_label, status, body) => {
+      const { options, batches } = recordingUsageEvents()
+      await withEventsApp({ usageEvents: options }, async (eventsApp) => {
+        const response = await eventsApp.inject({ method: 'POST', url: '/cubejs-api/v1/events', payload: body })
+        expect(response.statusCode).toBe(status)
+        expect(batches).toEqual([])
+      })
+    })
+
+    it.each([
+      ['malformed JSON', 400, (): string => '{"events":'],
+      ['an oversized streamed body', 413, (): Readable => Readable.from([Buffer.from(paddedEventBody)])]
+    ] as const)('preserves the parser status for %s', async (_label, status, payload) => {
+      const { options, batches } = recordingUsageEvents()
+      await withEventsApp({ usageEvents: options }, async (eventsApp) => {
+        const response = await eventsApp.inject({
+          method: 'POST',
+          url: '/cubejs-api/v1/events',
+          headers: { 'Content-Type': 'application/json' },
+          payload: payload()
+        })
+
+        expect(response.statusCode).toBe(status)
+        expect(response.headers['cache-control']).toBe('private, no-store')
+        expect(response.json()).toHaveProperty('error', expect.any(String))
+        expect(batches).toEqual([])
+      })
+    })
+
+    it('returns 500 when a host parsing hook throws a non-Error value', async () => {
+      const { options, batches } = recordingUsageEvents()
+      const host = Fastify({ logger: false })
+      host.addHook('preParsing', async () => {
+        throw 'Host parsing hook failed'
+      })
+      try {
+        await host.register(cubePlugin, createPluginOptions({ usageEvents: options }))
+        const response = await host.inject({
+          method: 'POST',
+          url: '/cubejs-api/v1/events',
+          payload: { events: [viewEvent()] }
+        })
+
+        expect(response.statusCode).toBe(500)
+        expect(response.json()).toEqual({ error: 'Host parsing hook failed', status: 500 })
+        expect(batches).toEqual([])
+      } finally {
+        await host.close()
+      }
+    })
+
+    it("leaves a host's own POST at the events path to the host when no sink is registered", async () => {
+      const host = Fastify({ logger: false })
+      host.post('/cubejs-api/v1/events', async () => ({ host: true }))
+      await host.register(cubePlugin, createPluginOptions())
+      await host.ready()
+      try {
+        const response = await host.inject({ method: 'POST', url: '/cubejs-api/v1/events', payload: { events: [] } })
+
+        expect(response.statusCode).toBe(200)
+        expect(JSON.parse(response.payload)).toEqual({ host: true })
+      } finally {
+        await host.close()
+      }
+    })
+
+    it('answers 404 and leaves /meta without usageEvents when no sink is registered', async () => {
+      const response = await app.inject({ method: 'POST', url: '/cubejs-api/v1/events', payload: { events: [viewEvent()] } })
+      expect(response.statusCode).toBe(404)
+      const meta = await app.inject({ method: 'GET', url: '/cubejs-api/v1/meta' })
+      expect(JSON.parse(meta.payload)).not.toHaveProperty('usageEvents')
+    })
+
+    it("uses an injected compiler's registry and warns once about its own usageEvents option", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const injected = recordingUsageEvents()
+        const ignored = recordingUsageEvents()
+        const semanticLayer = new SemanticLayerCompiler({
+          drizzle: drizzleDb,
+          schema: currentSchema,
+          engineType: getTestDatabaseType() as 'postgres' | 'mysql' | 'sqlite',
+          usageEvents: injected.options
+        })
+        semanticLayer.registerCube(dynamicEmployeesCube)
+        await withEventsApp({ semanticLayer, usageEvents: ignored.options }, async (eventsApp) => {
+          const response = await eventsApp.inject({ method: 'POST', url: '/cubejs-api/v1/events', payload: { events: [viewEvent()] } })
+          expect(response.statusCode).toBe(202)
+        })
+        await semanticLayer.usageEvents.drain()
+
+        expect(injected.batches).toHaveLength(1)
+        expect(ignored.batches).toEqual([])
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(String(warn.mock.calls[0][0])).toContain('usageEvents')
+      } finally {
+        warn.mockRestore()
+      }
     })
   })
 

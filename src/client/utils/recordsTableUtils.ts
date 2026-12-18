@@ -212,7 +212,8 @@ function renderProgress(value: unknown, format: ColumnFormatConfig | undefined):
  *
  * Like `badgeColors`, the bands can arrive from an agent tool call or a
  * hand-edited portlet in another shape, so an entry without a finite `value`
- * and a whole, non-negative `colorIndex` is skipped. On a tied value, the band
+ * and a whole, non-negative `colorIndex` is skipped. A band with a fixed
+ * `color` has no index, so this table skips it too. On a tied value, the band
  * written last wins.
  */
 function progressBandColorIndex(value: number, format: ColumnFormatConfig | undefined): number | undefined {
@@ -221,8 +222,9 @@ function progressBandColorIndex(value: number, format: ColumnFormatConfig | unde
   let match: { value: number; colorIndex: number } | undefined
   for (const band of format.progressBands) {
     if (!band || typeof band.value !== 'number' || !Number.isFinite(band.value)) continue
-    if (!Number.isInteger(band.colorIndex) || band.colorIndex < 0) continue
-    if (band.value <= value && (!match || band.value >= match.value)) match = band
+    const { value: from, colorIndex } = band
+    if (typeof colorIndex !== 'number' || !Number.isInteger(colorIndex) || colorIndex < 0) continue
+    if (from <= value && (!match || from >= match.value)) match = { value: from, colorIndex }
   }
   return match?.colorIndex
 }

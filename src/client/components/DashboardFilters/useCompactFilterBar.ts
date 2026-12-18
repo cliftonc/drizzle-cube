@@ -7,9 +7,10 @@
  */
 
 import { useState, useCallback, useMemo, useRef } from 'react'
-import type { DashboardFilter, SimpleFilter } from '../../types.js'
+import type { DashboardFilter, PortletConfig, SimpleFilter } from '../../types.js'
 import { stableStringify } from '../../shared/queryKey.js'
 import { settlePendingChanges, type PendingChanges } from '../../shared/pendingChanges.js'
+import { useFilterChangeReport } from '../../usage-events/useFilterChangeReport.js'
 import {
   detectPresetFromDateRange,
   calculateDateRange,
@@ -27,11 +28,24 @@ export function findDateControlFilter(filters: DashboardFilter[]): DashboardFilt
   )
 }
 
+const NO_PORTLETS: readonly PortletConfig[] = []
+
+interface CompactFilterBarOptions {
+  /** Whether the date control may create a universal time filter when the dashboard has none (default true) */
+  allowDateFilterCreation?: boolean
+  /** In edit mode, requests send no usage event (default false) */
+  isEditMode?: boolean
+  /** The dashboard's portlets, whose filter mappings say which ones a filter reaches */
+  portlets?: readonly PortletConfig[]
+}
+
 export function useCompactFilterBar(
   dashboardFilters: DashboardFilter[],
   onDashboardFiltersChange: (filters: DashboardFilter[], changedFilterId: string) => void,
-  allowDateFilterCreation = true
+  { allowDateFilterCreation = true, isEditMode = false, portlets = NO_PORTLETS }: CompactFilterBarOptions = {}
 ) {
+  const startReport = useFilterChangeReport(isEditMode, portlets)
+
   // Dropdown state
   const [showCustomDropdown, setShowCustomDropdown] = useState(false)
   const [showXTDDropdown, setShowXTDDropdown] = useState(false)
@@ -105,8 +119,10 @@ export function useCompactFilterBar(
     const key = stableStringify(updatedFilters)
     if (key === stableStringify(base)) return
     requested.current = { source: accepted, pending: [...(pending?.pending ?? []), key], filters: updatedFilters }
+    const report = startReport(changed)
     onDashboardFiltersChange(updatedFilters, changed.id)
-  }, [dashboardFilters, onDashboardFiltersChange])
+    report?.()
+  }, [dashboardFilters, onDashboardFiltersChange, startReport])
 
   // Handle date range change (preset, custom, or XTD)
   const handleDateRangeChange = useCallback((newDateRange: string | string[]) => {

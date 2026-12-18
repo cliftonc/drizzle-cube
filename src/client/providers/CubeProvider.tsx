@@ -17,7 +17,8 @@ import { CubeApiProvider, useCubeApi } from './CubeApiProvider.js'
 import { CubeMetaProvider } from './CubeMetaProvider.js'
 import { useCubeMeta } from './CubeMetaContext.js'
 import { CubeFeaturesProvider, useCubeFeatures } from './CubeFeaturesProvider.js'
-import type { CubeQueryOptions, CubeApiOptions, FeaturesConfig, DashboardLayoutMode, CubeMeta, FieldLabelMap } from '../types.js'
+import { UsageEventsProvider } from './UsageEventsProvider.js'
+import type { CubeQueryOptions, CubeApiOptions, FeaturesConfig, DashboardLayoutMode, CubeMeta, FieldLabelMap, UsageEventsClientOptions } from '../types.js'
 import type { CubeClient } from '../client/CubeClient.js'
 import type { BatchCoordinator } from '../client/BatchCoordinator.js'
 import type { ChartDefinition } from '../charts/chartPlugin.js'
@@ -85,6 +86,11 @@ interface CubeProviderProps {
   dashboardModes?: DashboardLayoutMode[]
   enableBatching?: boolean
   batchDelayMs?: number  // Delay in ms to collect queries before batching (default: 100)
+  /**
+   * Keep this instance stable within a workspace. Replacing it remounts the
+   * children and clears updateApiConfig overrides. Pass the current apiOptions
+   * and token with the new client.
+   */
   queryClient?: QueryClient
   /** Custom chart definitions to register. Overrides built-in charts when `type` matches. */
   customCharts?: ChartDefinition[]
@@ -94,6 +100,11 @@ interface CubeProviderProps {
   translations?: Record<string, string>
   /** Enable i18n debug mode — logs console warnings for missing translation keys. */
   debugI18n?: boolean
+  /**
+   * Usage-event options. The dashboard components emit usage events whenever
+   * the server's `/meta` reports a usage-event sink; without one they send nothing.
+   */
+  usageEvents?: UsageEventsClientOptions
   children: ReactNode
 }
 
@@ -119,6 +130,7 @@ export function CubeProvider({
   locale,
   translations,
   debugI18n,
+  usageEvents,
   children
 }: CubeProviderProps) {
   // Enable/disable i18n debug mode (warns on missing keys)
@@ -128,6 +140,13 @@ export function CubeProvider({
 
   const [internalQueryClient] = useState(() => createCubeQueryClient())
   const queryClient = providedQueryClient ?? internalQueryClient
+
+  // TanStack Query observers keep the client they mounted with. Reset them
+  // and the usage-event queue together before children see the next client.
+  const [scope, setScope] = useState({ client: queryClient, key: 0 })
+  if (scope.client !== queryClient) {
+    setScope({ client: queryClient, key: scope.key + 1 })
+  }
 
   // Register only the chart definitions that changed. A new registration gives
   // the chart a new lazy component, so React mounts it again and the chart
@@ -162,7 +181,7 @@ export function CubeProvider({
 
   return (
     <I18nProvider locale={locale} translations={translations}>
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider key={scope.key} client={queryClient}>
         <CubeApiProvider
           apiOptions={apiOptions || DEFAULT_API_OPTIONS}
           token={token}
@@ -172,9 +191,11 @@ export function CubeProvider({
           batchDelayMs={batchDelayMs}
         >
           <CubeMetaProvider>
-            <CubeFeaturesProvider features={features} dashboardModes={dashboardModes}>
-              {children}
-            </CubeFeaturesProvider>
+            <UsageEventsProvider getClientContext={usageEvents?.getClientContext}>
+              <CubeFeaturesProvider features={features} dashboardModes={dashboardModes}>
+                {children}
+              </CubeFeaturesProvider>
+            </UsageEventsProvider>
           </CubeMetaProvider>
         </CubeApiProvider>
       </QueryClientProvider>

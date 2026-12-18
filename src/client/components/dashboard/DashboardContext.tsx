@@ -37,6 +37,7 @@ import type {
   FeaturesConfig,
   DashboardMeta,
   DateRangeHint,
+  DashboardEntryType,
   PortletExpandPayload
 } from '../../types.js'
 import type { MaxAgeOptions } from '../../client/maxAge.js'
@@ -85,6 +86,13 @@ export interface DashboardProviderProps {
    * whose query has no date range pick their granularity from it.
    */
   dateRangeHint?: DateRangeHint
+  /**
+   * The host's ID for this dashboard. With it, the dashboard sends one
+   * `dashboard.view` usage event per visit; see `AnalyticsDashboardProps.dashboardId`.
+   */
+  dashboardId?: string
+  /** How the viewer reached this dashboard, read when a visit starts (default `navigated`) */
+  entryType?: DashboardEntryType
   children: ReactNode
 }
 

@@ -83,6 +83,16 @@ export interface DisplayOptionConfig {
   progressBands?: boolean
 
   /**
+   * Fixed colours that a progress band can take, shown after the palette
+   * swatches. A choice saves `{ value, color }` without `colorIndex`, and a
+   * palette swatch saves `{ value, colorIndex }` without `color`. `label` is a
+   * translation key, like the option `label`. `swatch` is the CSS colour of the
+   * button. Give each choice its own `color`. Set it only when the chart's
+   * renderer reads a band `color`.
+   */
+  progressBandColors?: Array<{ color: string; label: string; swatch: string }>
+
+  /**
    * Lists a Plain kind after Text in a `columnFormats` option. Choosing Plain
    * saves `{ kind: 'plain' }`. Set it only when the chart's renderer shows a
    * `plain` column as written, unlike a `text` column.

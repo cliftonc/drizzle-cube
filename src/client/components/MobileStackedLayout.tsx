@@ -13,7 +13,8 @@ import { ScrollContainerProvider } from '../providers/ScrollContainerContext.js'
 import { useCubeFeatures } from '../providers/CubeFeaturesProvider.js'
 import { resolveEffectiveRefresh } from '../utils/freshness.js'
 import { useTranslation } from '../hooks/useTranslation.js'
-import type { AnalyticsPortletRef, DashboardFilter, DashboardConfig, PortletConfig, PortletGroup } from '../types.js'
+import type { AnalyticsPortletProps, AnalyticsPortletRef, DashboardFilter, DashboardConfig, PortletConfig, PortletGroup } from '../types.js'
+import { usePortletExported } from '../usage-events/usePortletExported.js'
 import type { ColorPalette } from '../utils/colorPalettes.js'
 import { resolveMobilePortletDisplay } from './mobileStackedLayout/memberDisplay.js'
 import { headerHasBottomRule, isAutoHeightMarkdownPortlet } from './rowManagedLayout/sections.js'
@@ -41,6 +42,16 @@ interface MobileStackedLayoutProps {
    * refresh button leaves refreshing to `onPortletRefresh`.
    */
   setPortletComponentRef?: (portletId: string, element: AnalyticsPortletRef | null) => void
+}
+
+interface MobilePortletProps extends AnalyticsPortletProps {
+  portletId: string
+  portletRef: (element: AnalyticsPortletRef | null) => void
+}
+
+function MobilePortlet({ portletId, portletRef, ...props }: MobilePortletProps) {
+  const exportReporting = usePortletExported(portletId)
+  return <AnalyticsPortlet {...props} ref={portletRef} onExported={exportReporting?.onExported} />
 }
 
 /**
@@ -226,8 +237,9 @@ export default function MobileStackedLayout({
           className={`dc-portlet-card-body dc:overflow-visible dc:flex dc:flex-col${isTransparent && !inSection ? '' : ' dc:px-2 dc:py-3'}`}
           style={{ height: isAutoHeight ? 'auto' : contentHeight }}
         >
-          <AnalyticsPortlet
-            ref={getPortletRefCallback(portlet.id)}
+          <MobilePortlet
+            portletId={portlet.id}
+            portletRef={getPortletRefCallback(portlet.id)}
             query={display.query}
             chartType={display.chartType}
             chartConfig={display.chartConfig}

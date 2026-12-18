@@ -483,12 +483,20 @@ function sqlParamsForJson(params: unknown[] = []): unknown[] {
   return params.map(value => typeof value === 'bigint' ? value.toString() : value)
 }
 
+/** The `/meta` field that tells the browser a usage-event sink is registered. */
+export interface UsageEventsMeta {
+  /** Every event name with the schema versions the server accepts. */
+  events: Record<string, number[]>
+}
+
 /**
  * Format metadata response with query guidance for AI consumers
  */
-export function formatMetaResponse(metadata: any) {
+export function formatMetaResponse(metadata: any, usageEvents?: UsageEventsMeta) {
   return {
     cubes: metadata,
+    // Present only when a sink is registered: the browser sends no events without it.
+    ...(usageEvents && { usageEvents }),
     // Query guidance for AI agents - helps prevent common mistakes
     queryGuidance: {
       dateHandling: {
