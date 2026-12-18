@@ -80,32 +80,18 @@ export class PlanAnalysisReporter {
 
     const candidates = this.buildPrimaryCubeCandidates(cubeNames, query, cubes)
 
-    if (cubeNames.length === 2 && !query.ungrouped && !query.dimensions?.length && !query.timeDimensions?.length) {
+    if (!query.ungrouped && !query.dimensions?.length && !query.timeDimensions?.length) {
       const measured = (selectedCube: string): PrimaryCubeAnalysis =>
         ({ selectedCube, reason: 'measured_cube', explanation: t('server.planner.measuredCube'), candidates })
       const facts = measuredCubes({ measures: [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)] })
-      if (facts.size === 2) {
+      if (cubeNames.length === 2 && facts.size === 2) {
         const parent = this.optionalCollectionParentForCounts(facts, query, cubes)
         if (parent) return measured(parent)
       }
 
-      // Filters on an optional lookup can pass for a measured row without a
-      // record of it. Reverse a lone left join to keep those rows. A different
-      // route back can impose different access rules, especially across a junction.
       const [fact] = facts
-      const other = cubeNames.find(name => name !== fact)
-      const otherCube = other ? cubes.get(other) : undefined
-      if (facts.size === 1 && otherCube && context && !candidates.some(c => c.cubeName === fact && c.canReachAll) &&
-          flattenFilters(query.filters ?? []).some(f => f.member.startsWith(`${otherCube.name}.`)) &&
-          canPassWithoutRecord(otherCube, query.filters ?? [], context)) {
-        const resolver = this.resolverCache.get(cubes)
-        const used = new Set(cubeNames)
-        const forward = resolver.findPathPreferring(otherCube.name, fact, used)
-        const reverse = resolver.findPathPreferring(fact, otherCube.name, used, new Set(), facts)
-        if (forward?.length === 1 && reverse?.length === 1 && reverse[0].reversed &&
-            forward[0].joinDef === reverse[0].joinDef && forward[0].joinDef.sqlJoinType === 'left') {
-          return measured(fact)
-        }
+      if (facts.size === 1 && context && this.keepsRowsWithoutLookups(fact, cubeNames, query, cubes, context)) {
+        return measured(fact)
       }
     }
 
@@ -124,6 +110,34 @@ export class PlanAnalysisReporter {
       explanation: 'Selected alphabetically as fallback (no cube could reach all others)',
       candidates
     }
+  }
+
+  /**
+   * Filters on optional lookups can pass for a measured row without a record of
+   * them. Starting from the measured cube keeps those rows when each cube it
+   * cannot reach forward hangs from it by declared left joins, read backwards,
+   * and the filters can pass without a record of every cube past such a join.
+   * A different route back can impose different access rules, especially across
+   * a junction, so each cube must be reached by the same joins both ways.
+   */
+  private keepsRowsWithoutLookups(fact: string, cubeNames: string[], query: SemanticQuery, cubes: Map<string, Cube>, context: QueryContext): boolean {
+    const resolver = this.resolverCache.get(cubes)
+    const used = new Set(cubeNames)
+    const optional = new Set<string>()
+    for (const name of cubeNames.filter(each => each !== fact)) {
+      const route = resolver.findPathPreferring(fact, name, used, new Set(), new Set([fact]))
+      const back = resolver.findPathPreferring(name, fact, used)
+      if (!route || route.length !== back?.length || route.some((step, at) => step.joinDef !== back[back.length - 1 - at].joinDef)) return false
+      const firstReversed = route.findIndex(step => step.reversed)
+      if (firstReversed < 0) continue
+      if (route.some(step => step.reversed && step.joinDef.sqlJoinType !== 'left')) return false
+      for (const step of route.slice(firstReversed)) optional.add(step.toCube)
+    }
+    const filtered = new Set(flattenFilters(query.filters ?? []).map(filter => filter.member.split('.')[0]))
+    return [...optional].some(name => filtered.has(name)) && [...optional].every(name => {
+      const cube = cubes.get(name)
+      return cube !== undefined && canPassWithoutRecord(cube, query.filters ?? [], context)
+    })
   }
 
   /**

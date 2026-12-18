@@ -71,6 +71,34 @@
     "query": {"measures": ["Beta.count", "Beta.sum"], "dimensions": [], "timeDimensions": [{"dimension": "Beta.t", "dateRange": ["2020-01-01", "2030-12-31"]}], "filters": [{"or": [{"member": "Alpha.g", "operator": "set", "values": []}, {"member": "Beta.g", "operator": "notEquals", "values": [0]}]}]},
     "expectedRows": [{"Beta.count": 3, "Beta.sum": 98}]
   },
+  "A filter that every member's own items pass keeps members without a visible branch, beside an or-filter": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": null}, {"id": 2, "org": 2, "v": 5, "g": 1}, {"id": 3, "org": 1, "v": 7, "g": null}, {"id": 4, "org": 1, "v": 10, "g": 1}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": 0, "alpha_id": 2}, {"id": 2, "org": 1, "v": 2, "g": 1, "alpha_id": null}, {"id": 3, "org": 1, "v": 4, "g": 0, "alpha_id": 1}, {"id": 4, "org": 2, "v": 8, "g": 1, "alpha_id": 4}, {"id": 5, "org": 1, "v": 16, "g": 0, "alpha_id": 3}, {"id": 6, "org": 1, "v": 32, "g": 0, "alpha_id": 4}, {"id": 7, "org": 1, "v": 64, "g": 0, "alpha_id": 4}, {"id": 8, "org": 1, "v": 128, "g": 0, "alpha_id": null}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": 0, "beta_id": 1}, {"id": 2, "org": 1, "v": 1, "g": 0, "beta_id": 2}, {"id": 3, "org": 1, "v": 1, "g": 0, "beta_id": 3}, {"id": 4, "org": 1, "v": 1, "g": 0, "beta_id": 5}, {"id": 5, "org": 1, "v": 1, "g": 0, "beta_id": 6}, {"id": 6, "org": 1, "v": 1, "g": 0, "beta_id": 7}, {"id": 7, "org": 1, "v": 1, "g": 0, "beta_id": 8}, {"id": 8, "org": 1, "v": 1, "g": 0, "beta_id": 6}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.count", "Beta.sum"], "dimensions": [], "filters": [{"or": [{"member": "Alpha.g", "operator": "set", "values": []}, {"member": "Beta.g", "operator": "notEquals", "values": [0]}]}, {"member": "Gamma.v", "operator": "gt", "values": [0]}]},
+    "expectedRows": [{"Beta.count": 3, "Beta.sum": 98}]
+  },
+  "A filter that every member's own items pass keeps members without a visible branch, beside notSet": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": null}, {"id": 2, "org": 2, "v": 5, "g": 1}, {"id": 3, "org": 1, "v": 7, "g": null}, {"id": 4, "org": 1, "v": 10, "g": 1}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": 0, "alpha_id": 2}, {"id": 2, "org": 1, "v": 2, "g": 1, "alpha_id": null}, {"id": 3, "org": 1, "v": 4, "g": 0, "alpha_id": 1}, {"id": 4, "org": 2, "v": 8, "g": 1, "alpha_id": 4}, {"id": 5, "org": 1, "v": 16, "g": 0, "alpha_id": 3}, {"id": 6, "org": 1, "v": 32, "g": 0, "alpha_id": 4}, {"id": 7, "org": 1, "v": 64, "g": 0, "alpha_id": 4}, {"id": 8, "org": 1, "v": 128, "g": 0, "alpha_id": null}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": 0, "beta_id": 1}, {"id": 2, "org": 1, "v": 1, "g": 0, "beta_id": 2}, {"id": 3, "org": 1, "v": 1, "g": 0, "beta_id": 3}, {"id": 4, "org": 1, "v": 1, "g": 0, "beta_id": 5}, {"id": 5, "org": 1, "v": 1, "g": 0, "beta_id": 6}, {"id": 6, "org": 1, "v": 1, "g": 0, "beta_id": 7}, {"id": 7, "org": 1, "v": 1, "g": 0, "beta_id": 8}, {"id": 8, "org": 1, "v": 1, "g": 0, "beta_id": 6}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""},
+      {"parent": "Beta", "child": "Gamma", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.count", "Beta.sum"], "dimensions": [], "filters": [{"member": "Alpha.g", "operator": "notSet", "values": []}, {"member": "Gamma.v", "operator": "gt", "values": [0]}]},
+    "expectedRows": [{"Beta.count": 5, "Beta.sum": 151}]
+  },
   "Count each branch once, with or without members, when its own column passes an or-filter": {
     "seed": 0,
     "cubes": [
