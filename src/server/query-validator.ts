@@ -122,24 +122,7 @@ export function validateQueryAgainstCubes(
   validateAnalysisConfigs(query, activeModes, errors)
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
-    const mode = activeModes[0]
-    validateSpecialMode(mode, query, cubes, errors)
-    for (const member of analysisConfigMembers(query[mode])) {
-      if (member.split('.').length > 2) errors.push('server.validation.query.memberPathTooLong', { member })
-    }
-    if (Array.isArray(query.filters) && query.filters.length > 0) {
-      errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode },
-        flattenFilters(query.filters).map(filter => filter.member))
-    }
-    const dated = query.timeDimensions?.filter(td => td.dateRange || td.compareDateRange) ?? []
-    if (dated.length > 0) {
-      errors.push('server.validation.query.topLevelDateRangeInAnalysisMode', { mode }, dated.map(td => td.dimension))
-    }
-    const stepFilters = stepFiltersOf(query, mode).map(withServerGroups)
-    validateFilters(stepFilters, cubes, engineType, errors, new Set())
-    if (errors.isEmpty) {
-      validateStepFilterMembers(query, mode, stepFilters, cubes, errors)
-    }
+    validateAnalysisModeQuery(activeModes[0], query, cubes, engineType, errors)
     return errors.result()
   }
 
@@ -174,6 +157,36 @@ export function validateQueryAgainstCubes(
   }
 
   return errors.result()
+}
+
+/**
+ * Validate a funnel, flow or retention query: its configuration, its step
+ * filters, and none of the filters or date ranges such a query does not apply.
+ */
+function validateAnalysisModeQuery(
+  mode: AnalysisMode,
+  query: SemanticQuery,
+  cubes: Map<string, Cube>,
+  engineType: EngineType | undefined,
+  errors: ValidationErrors
+): void {
+  validateSpecialMode(mode, query, cubes, errors)
+  for (const member of analysisConfigMembers(query[mode])) {
+    if (member.split('.').length > 2) errors.push('server.validation.query.memberPathTooLong', { member })
+  }
+  if (Array.isArray(query.filters) && query.filters.length > 0) {
+    errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode },
+      flattenFilters(query.filters).map(filter => filter.member))
+  }
+  const dated = query.timeDimensions?.filter(td => td.dateRange || td.compareDateRange) ?? []
+  if (dated.length > 0) {
+    errors.push('server.validation.query.topLevelDateRangeInAnalysisMode', { mode }, dated.map(td => td.dimension))
+  }
+  const stepFilters = stepFiltersOf(query, mode).map(withServerGroups)
+  validateFilters(stepFilters, cubes, engineType, errors, new Set())
+  if (errors.isEmpty) {
+    validateStepFilterMembers(query, mode, stepFilters, cubes, errors)
+  }
 }
 
 /**
