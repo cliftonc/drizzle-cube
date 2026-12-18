@@ -44,6 +44,21 @@ function FillAndSendButton({ onChange, onSend }: ChatInputActionProps) {
   )
 }
 
+function FillAndSendTwiceButton({ onChange, onSend }: ChatInputActionProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        onChange('Show expiring COIs')
+        onSend()
+        onSend()
+      }}
+    >
+      Fill and send twice
+    </button>
+  )
+}
+
 describe('AgenticNotebook renderInputAction', () => {
   it('fills the composer through onChange and sends it with the Send button', async () => {
     const user = userEvent.setup()
@@ -67,5 +82,15 @@ describe('AgenticNotebook renderInputAction', () => {
     await user.click(screen.getByRole('button', { name: 'Fill and send' }))
 
     await waitFor(() => expect(sentMessages).toEqual(['Show expiring COIs']))
+  })
+
+  it('sends one message when the host control calls onSend twice in the same tick', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<AgenticNotebook renderInputAction={(props) => <FillAndSendTwiceButton {...props} />} />)
+
+    await user.click(screen.getByRole('button', { name: 'Fill and send twice' }))
+
+    await waitFor(() => expect(sentMessages).toEqual(['Show expiring COIs']))
+    expect(screen.getAllByText('Show expiring COIs')).toHaveLength(1)
   })
 })

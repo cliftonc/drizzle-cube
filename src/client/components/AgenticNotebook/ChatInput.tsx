@@ -8,15 +8,22 @@ import { useTranslation } from '../../hooks/useTranslation.js'
 /**
  * Props that `renderInputAction` receives. A host uses them to put its own
  * control, such as a dictation button, in the chat composer bar.
+ *
+ * ChatInput calls `renderInputAction` as a plain function during its render, so the function must not call hooks.
+ * Return an element, and keep hooks in that element's component. Wrap the function in `useCallback` to keep the chat panel memoized.
  */
 export interface ChatInputActionProps {
-  /** Current text in the composer textarea. */
+  /**
+   * Current text in the composer textarea, at the time of this render.
+   * A callback that runs later, such as a dictation result, can see old text. Do not build the new text from it there.
+   */
   value: string
   /** Replaces the composer text. The textarea resizes to fit it. */
   onChange: (value: string) => void
   /**
    * Sends the composer text as a chat message, like the Send button.
-   * Text set with `onChange` in the same tick is sent. It does nothing while the agent streams or when the text is empty.
+   * Text set with `onChange` in the same tick is sent. It does nothing while the agent streams or when the text is empty,
+   * so a second call in the same tick sends nothing.
    */
   onSend: () => void
   /** True when the composer is disabled. */
