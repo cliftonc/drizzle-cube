@@ -8,8 +8,6 @@ import {
   and,
   or,
   count,
-  asc,
-  desc,
   SQL,
   type AnyColumn
 } from 'drizzle-orm'
@@ -46,7 +44,7 @@ export class DrizzleSqlBuilder {
   private groupByBuilder: GroupByBuilder
   private measureBuilder: MeasureBuilder
 
-  constructor(databaseAdapter: DatabaseAdapter) {
+  constructor(private databaseAdapter: DatabaseAdapter) {
     this.dateTimeBuilder = new DateTimeBuilder(databaseAdapter)
     this.filterBuilder = new FilterBuilder(databaseAdapter, this.dateTimeBuilder)
     this.groupByBuilder = new GroupByBuilder(this.dateTimeBuilder)
@@ -635,7 +633,8 @@ export class DrizzleSqlBuilder {
   }
 
   /**
-   * Build ORDER BY clause with automatic time dimension sorting
+   * Build ORDER BY clause with automatic time dimension sorting. The adapter writes each
+   * key, so a descending one puts empty values last on every database.
    */
   buildOrderBy(query: SemanticQuery, selectedFields?: string[], orderExpressions?: ReadonlyMap<string, SQL>): SQL[] {
     const orderClauses: SQL[] = []
@@ -655,10 +654,8 @@ export class DrizzleSqlBuilder {
           throw new Error(`Cannot order by '${field}': field is not selected in the query`)
         }
         
-        // Use Drizzle's built-in asc/desc functions for proper ordering
-        const expression = orderExpressions?.get(field) ?? sql.identifier(field)
-        const orderClause = direction === 'desc' ? desc(expression) : asc(expression)
-        orderClauses.push(orderClause)
+        const expression = orderExpressions?.get(field) ?? sql`${sql.identifier(field)}`
+        orderClauses.push(this.databaseAdapter.buildSortKey({ field: expression, direction: direction === 'desc' ? 'desc' : 'asc' }))
       }
     }
     
@@ -674,7 +671,7 @@ export class DrizzleSqlBuilder {
       for (const timeDim of sortedTimeDimensions) {
         if (!explicitlyOrderedFields.has(timeDim.dimension)) {
           // Automatically sort time dimensions in ascending order (earliest to latest)
-          orderClauses.push(asc(sql.identifier(timeDim.dimension)))
+          orderClauses.push(this.databaseAdapter.buildSortKey({ field: sql`${sql.identifier(timeDim.dimension)}`, direction: 'asc' }))
         }
       }
     }

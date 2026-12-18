@@ -7,7 +7,7 @@
 import { is, sql, SQL, StringChunk, type AnyColumn } from 'drizzle-orm'
 import { parseIsoDuration } from '../../shared/iso-duration.js'
 import type { TimeGranularity } from '../types/index.js'
-import { buildWindowOverClause, buildWindowExpression, standardSortKey, type WindowSortKey } from './window-function-builder.js'
+import { buildWindowOverClause, buildWindowExpression, standardSortKey, type WindowOrder, type WindowSortKey } from './window-function-builder.js'
 
 /**
  * An expression as the operand of `::type`. The cast binds to the last word before it, so
@@ -295,6 +295,12 @@ export interface DatabaseAdapter {
     orderBy?: Array<{ field: AnyColumn | SQL; direction: 'asc' | 'desc' }>,
     config?: WindowFunctionConfig
   ): SQL | null
+
+  /**
+   * A sort key of the query's ORDER BY. Empty values go last when descending, so a top N
+   * is the same on every database. Ascending keeps the database's own place for them.
+   */
+  buildSortKey(order: WindowOrder): SQL
 }
 
 /**
@@ -582,6 +588,10 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
   ): SQL | null {
     const over = buildWindowOverClause(partitionBy, orderBy, config, this.windowSortKey)
     return buildWindowExpression(type, fieldExpr, over, config)
+  }
+
+  buildSortKey({ field, direction }: WindowOrder): SQL {
+    return direction === 'desc' ? sql`${field} DESC NULLS LAST` : sql`${field} ASC`
   }
 
   /**

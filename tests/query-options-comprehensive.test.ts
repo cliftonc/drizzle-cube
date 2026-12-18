@@ -4,8 +4,10 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { eq, sql } from 'drizzle-orm'
 import {
   createTestDatabaseExecutor,
+  getTestSchema,
   skipIfDuckDB,
   skipIfDatabend,
   skipIfSnowflake
@@ -13,8 +15,9 @@ import {
 
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
+import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
-import type { Cube } from '../src/server/types'
+import type { Cube, QueryContext, SemanticQuery } from '../src/server/types'
 
 import { 
   TestQueryBuilder, 
@@ -24,8 +27,45 @@ import {
 } from './helpers/test-utilities'
 import { getTestCubes } from './helpers/test-cubes'
 
+const { departments, employees } = await getTestSchema()
+const org = (ctx: QueryContext) => ctx.securityContext.organisationId
+const toDepartments = (key: typeof employees.departmentId | typeof departments.id) => ({
+  Departments: { targetCube: 'Departments', relationship: 'belongsTo' as const, on: [{ source: key, target: departments.id }] }
+})
+
+/**
+ * Org 1's departments with two facts each: their staff's balance, salaries as money going
+ * out, below 0, and their budgets. A query with both merges the totals of each fact by
+ * department.
+ */
+const mergedCubes = new Map<string, Cube>([
+  defineCube('Departments', {
+    sql: ctx => ({ from: departments, where: eq(departments.organisationId, org(ctx)) }),
+    dimensions: {
+      id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true },
+      name: { name: 'name', type: 'string', sql: departments.name }
+    },
+    measures: {}
+  }),
+  defineCube('Staff', {
+    sql: ctx => ({ from: employees, where: eq(employees.organisationId, org(ctx)) }),
+    joins: toDepartments(employees.departmentId),
+    dimensions: { id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true } },
+    measures: { balance: { name: 'balance', type: 'sum', sql: sql`0 - ${employees.salary}` } }
+  }),
+  defineCube('Budgets', {
+    sql: ctx => ({ from: departments, where: eq(departments.organisationId, org(ctx)) }),
+    joins: toDepartments(departments.id),
+    dimensions: { id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true } },
+    measures: { total: { name: 'total', type: 'sum', sql: departments.budget } }
+  })
+].map(cube => [cube.name, cube]))
+
+const numberOrNull = (value: unknown) => value === null ? null : Number(value)
+
 describe('Comprehensive Query Options', () => {
   let testExecutor: TestExecutor
+  let mergedExecutor: TestExecutor
   let performanceMeasurer: PerformanceMeasurer
   let cubes: Map<string, Cube>
   let close: () => void
@@ -39,6 +79,7 @@ describe('Comprehensive Query Options', () => {
     close = cleanup
     cubes = await getTestCubes()
     testExecutor = new TestExecutor(executor, cubes, testSecurityContexts.org1)
+    mergedExecutor = new TestExecutor(executor, mergedCubes, testSecurityContexts.org1)
     performanceMeasurer = new PerformanceMeasurer()
   })
   
@@ -361,6 +402,60 @@ describe('Comprehensive Query Options', () => {
         }
         lastLinesOfCode = linesOfCode
       }
+    })
+
+    /**
+     * Empty values go last in a descending order on every database, as they do in window
+     * orders. Org 1's salaries by department, added up by hand from enhancedEmployees:
+     * 1: 490000, 7: 232000, 2: 225000, 5: 193000, 3: 168000, 4: 160000, 6: 82000, the
+     * employee without a department: 50000, and department 8, whose one employee has no
+     * salary: empty.
+     */
+    describe('empty values last when descending', () => {
+      const salaries = async (order: SemanticQuery['order'], options: Partial<SemanticQuery> = {}) => {
+        const result = await testExecutor.executeQuery({
+          measures: ['Employees.totalSalary'], dimensions: ['Employees.departmentId'], order, ...options
+        })
+        return result.data.map(row => [numberOrNull(row['Employees.departmentId']), numberOrNull(row['Employees.totalSalary'])])
+      }
+
+      it('ranks a department without a salary total below every total', async () => {
+        expect(await salaries({ 'Employees.totalSalary': 'desc' }, { limit: 3 })).toEqual([[1, 490000], [7, 232000], [2, 225000]])
+        expect(await salaries({ 'Employees.totalSalary': 'desc' })).toEqual([
+          [1, 490000], [7, 232000], [2, 225000], [5, 193000], [3, 168000], [4, 160000], [6, 82000], [null, 50000], [8, null]
+        ])
+      })
+
+      it('puts the employee without a department after every department', async () => {
+        const byDepartment = await salaries({ 'Employees.departmentId': 'desc' })
+
+        expect(byDepartment.map(([department]) => department)).toEqual([8, 7, 6, 5, 4, 3, 2, 1, null])
+      })
+
+      it('keeps the order of totals that are not empty', async () => {
+        const firstThree = { filters: [{ member: 'Employees.departmentId', operator: 'equals' as const, values: [1, 2, 3] }] }
+
+        expect(await salaries({ 'Employees.totalSalary': 'asc' }, firstThree)).toEqual([[3, 168000], [2, 225000], [1, 490000]])
+        expect(await salaries({ 'Employees.totalSalary': 'desc' }, firstThree)).toEqual([[1, 490000], [2, 225000], [3, 168000]])
+      })
+
+      it('ranks a merged report by its totals, not by the 0 it shows for an empty one', async () => {
+        // All 12 departments of org 1, through their budgets. The balances are the salary
+        // totals above, below 0. Quality Assurance has no salary, and the last four
+        // departments have no staff, so their balance is empty and shows as 0.
+        const result = await mergedExecutor.executeQuery({
+          measures: ['Staff.balance', 'Budgets.total'], dimensions: ['Departments.name'],
+          order: { 'Staff.balance': 'desc', 'Departments.name': 'asc' }
+        })
+
+        expect(result.data.map(row => row['Departments.name'])).toEqual([
+          'Operations', 'HR', 'Sales', 'Finance', 'Marketing', 'R&D', 'Engineering',
+          'Consulting', 'Customer Success', 'Legal & Compliance', 'Quality Assurance', 'Temporary Projects'
+        ])
+        expect(result.data.slice(0, 7).map(row => Number(row['Staff.balance']))).toEqual([
+          -82000, -160000, -168000, -193000, -225000, -232000, -490000
+        ])
+      })
     })
   })
 
