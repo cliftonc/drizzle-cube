@@ -9,6 +9,7 @@ import { t } from '../../i18n/runtime.js'
 import type {
   Cube,
   PhysicalQueryPlan,
+  QueryContext,
   SemanticQuery,
   PrimaryCubeAnalysis,
   PrimaryCubeCandidate,
@@ -26,7 +27,7 @@ import {
   type PreferredPathSelection
 } from '../resolvers/join-path-resolver.js'
 import { flattenFilters } from '../filter-cache.js'
-import { MISSING_ROW_OPERATORS } from './existence-joins.js'
+import { canPassWithoutRecord } from './existence-joins.js'
 import { measuresInFilters } from '../measure-classification.js'
 import { ResolverCache, analyzeCubeUsage, measuredCubes, optionalCountCollection } from './planner-utils.js'
 import type { PlannedJoin } from './types.js'
@@ -58,11 +59,15 @@ export class PlanAnalysisReporter {
 
   /**
    * Analyze why a particular cube was chosen as primary
+   *
+   * @param context - The request, to tell which filters pass without a record.
+   *   Ungrouped validation has none, and an ungrouped query never starts from a measured cube.
    */
   analyzePrimaryCubeSelection(
     cubeNames: string[],
     query: SemanticQuery,
-    cubes: Map<string, Cube>
+    cubes: Map<string, Cube>,
+    context?: QueryContext
   ): PrimaryCubeAnalysis {
     // Single cube case
     if (cubeNames.length === 1) {
@@ -84,17 +89,19 @@ export class PlanAnalysisReporter {
         if (parent) return measured(parent)
       }
 
-      // An optional lookup can match a missing record. Reverse a lone
-      // left join to keep the measured rows. A different route back can
-      // impose different access rules, especially across a junction.
+      // Filters on an optional lookup can pass for a measured row without a
+      // record of it. Reverse a lone left join to keep those rows. A different
+      // route back can impose different access rules, especially across a junction.
       const [fact] = facts
       const other = cubeNames.find(name => name !== fact)
-      if (facts.size === 1 && other && !candidates.some(c => c.cubeName === fact && c.canReachAll) &&
-          flattenFilters(query.filters ?? []).some(f => f.member.startsWith(`${other}.`) && MISSING_ROW_OPERATORS.has(f.operator))) {
+      const otherCube = other ? cubes.get(other) : undefined
+      if (facts.size === 1 && otherCube && context && !candidates.some(c => c.cubeName === fact && c.canReachAll) &&
+          flattenFilters(query.filters ?? []).some(f => f.member.startsWith(`${otherCube.name}.`)) &&
+          canPassWithoutRecord(otherCube, query.filters ?? [], context)) {
         const resolver = this.resolverCache.get(cubes)
         const used = new Set(cubeNames)
-        const forward = resolver.findPathPreferring(other, fact, used)
-        const reverse = resolver.findPathPreferring(fact, other, used, new Set(), facts)
+        const forward = resolver.findPathPreferring(otherCube.name, fact, used)
+        const reverse = resolver.findPathPreferring(fact, otherCube.name, used, new Set(), facts)
         if (forward?.length === 1 && reverse?.length === 1 && reverse[0].reversed &&
             forward[0].joinDef === reverse[0].joinDef && forward[0].joinDef.sqlJoinType === 'left') {
           return measured(fact)

@@ -190,7 +190,7 @@ export class LogicalPlanBuilder {
       throw new Error(t('server.errors.noCubesInQuery'))
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
+    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes, ctx)
     let primaryCube = cubes.get(primaryCubeSelection.selectedCube)
     if (!primaryCube) {
       throw new Error(t('server.errors.primaryCubeNotFound', { cubeName: primaryCubeSelection.selectedCube }))
@@ -247,7 +247,7 @@ export class LogicalPlanBuilder {
       return null
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(usedCubes, split.query, cubes)
+    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(usedCubes, split.query, cubes, ctx)
     const primaryCubeName = primaryCubeSelection.selectedCube
     const primaryCube = cubes.get(primaryCubeName)
     if (!primaryCube) {
@@ -255,7 +255,7 @@ export class LogicalPlanBuilder {
     }
 
     const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(requestedQuery))
-    const rowLevelPrimary = this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes)
+    const rowLevelPrimary = this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes, ctx)
     if (rowLevelPrimary.selectedCube !== primaryCubeName) {
       return null
     }
@@ -636,7 +636,7 @@ export class LogicalPlanBuilder {
       return null
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
+    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes, ctx)
     const primaryCube = cubes.get(primaryCubeSelection.selectedCube)
     if (!primaryCube) {
       return null

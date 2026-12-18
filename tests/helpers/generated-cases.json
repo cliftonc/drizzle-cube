@@ -11,6 +11,30 @@
     "query": {"measures": ["Beta.count"], "dimensions": [], "filters": [{"member": "Alpha.g", "operator": "notSet", "values": []}]},
     "expectedRows": [{"Beta.count": 1}]
   },
+  "Count members without a visible branch when either side of an or-filter accepts them": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 3, "org": 1, "v": 2, "g": null}, {"id": 4, "org": 1, "v": 9, "g": 1}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 3, "org": 1, "v": 0, "g": 1, "alpha_id": 4}, {"id": 4, "org": 1, "v": 3, "g": 1, "alpha_id": 1}, {"id": 5, "org": 1, "v": 5, "g": 1, "alpha_id": null}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.count", "Beta.sum"], "dimensions": [], "filters": [{"or": [{"member": "Alpha.g", "operator": "set", "values": []}, {"member": "Beta.g", "operator": "notEquals", "values": [0]}]}]},
+    "expectedRows": [{"Beta.count": 3, "Beta.sum": 8}]
+  },
+  "Count each branch once, with or without members, when its own column passes an or-filter": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": 1}, {"id": 2, "org": 1, "v": 2, "g": 1}, {"id": 3, "org": 1, "v": 4, "g": 1}]},
+      {"name": "Gamma", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 5, "g": 0, "beta_id": 1}, {"id": 2, "org": 1, "v": 0, "g": 0, "beta_id": 2}, {"id": 3, "org": 1, "v": 6, "g": 0, "beta_id": 1}]}
+    ],
+    "links": [
+      {"parent": "Beta", "child": "Gamma", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.count", "Beta.sum"], "dimensions": [], "filters": [{"or": [{"member": "Beta.g", "operator": "set", "values": []}, {"member": "Gamma.v", "operator": "gt", "values": [1]}]}]},
+    "expectedRows": [{"Beta.count": 3, "Beta.sum": 7}]
+  },
   "A branch with no member has a count of zero, not a missing group": {
     "seed": 0,
     "cubes": [

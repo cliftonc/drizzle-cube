@@ -53,9 +53,10 @@ export class LogicalPlanner {
   analyzePrimaryCube(
     cubeNames: string[],
     query: SemanticQuery,
-    cubes: Map<string, Cube>
+    cubes: Map<string, Cube>,
+    context?: QueryContext
   ): PrimaryCubeAnalysis {
-    return this.reporter.analyzePrimaryCubeSelection(cubeNames, query, cubes)
+    return this.reporter.analyzePrimaryCubeSelection(cubeNames, query, cubes, context)
   }
 
   /**
