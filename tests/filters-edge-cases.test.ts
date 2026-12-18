@@ -15,7 +15,9 @@ import { testSecurityContexts } from './helpers/enhanced-test-data'
 
 import { QueryExecutor } from '../src/server/executor'
 import type {
-  Cube
+  Cube,
+  Filter,
+  FilterOperator
 } from '../src/server/types'
 
 import {
@@ -27,14 +29,15 @@ import { getTestCubes } from './helpers/test-cubes'
 
 describe('Filter Edge Cases', () => {
   let testExecutor: TestExecutor
+  let executor: QueryExecutor
   let performanceMeasurer: PerformanceMeasurer
   let cubes: Map<string, Cube>
   let close: () => void
 
   beforeAll(async () => {
     const { executor: dbExecutor, close: cleanup } = await createTestDatabaseExecutor()
-    
-    const executor = new QueryExecutor(dbExecutor)
+
+    executor = new QueryExecutor(dbExecutor)
     close = cleanup
     cubes = await getTestCubes(['Employees', 'Departments', 'Productivity'])
     testExecutor = new TestExecutor(executor, cubes, testSecurityContexts.org1)
@@ -106,6 +109,84 @@ describe('Filter Edge Cases', () => {
         .build()
 
       await expect(testExecutor.executeQuery(query)).rejects.toThrow('isEmpty')
+    })
+
+    // Cube.js builds each negative operator as `<condition> OR <member> IS NULL`, so an empty value passes
+    describe('negative operators and empty values', () => {
+      const sortedNames = (names: string[]) => [...new Set(names)].sort()
+      // A belongsTo join is an INNER JOIN by default. As a LEFT JOIN it keeps the employee without a department, with an empty department name.
+      let leftJoinedDepartments: TestExecutor
+
+      beforeAll(async () => {
+        const leftJoined = await getTestCubes(['Employees', 'Departments'])
+        const departmentsJoin = leftJoined.get('Employees')?.joins?.Departments
+        if (!departmentsJoin) throw new Error('Missing the Employees to Departments join')
+        departmentsJoin.sqlJoinType = 'left'
+        leftJoinedDepartments = new TestExecutor(executor, leftJoined, testSecurityContexts.org1)
+      })
+
+      async function employeeNames(filters: Filter[], through: TestExecutor = testExecutor): Promise<string[]> {
+        const result = await through.executeQuery({ dimensions: ['Employees.name'], filters })
+        return sortedNames(result.data.map(row => String(row['Employees.name'])))
+      }
+
+      /** Each employee with its department, read one cube at a time; the department is null when the employee has none. */
+      async function employeesWithDepartment(): Promise<Array<{ name: string; departmentId: number | null; departmentName: string | null }>> {
+        const departments = (await testExecutor.executeQuery({ dimensions: ['Departments.id', 'Departments.name'] })).data
+        const departmentNames = new Map(departments.map(row => [Number(row['Departments.id']), String(row['Departments.name'])]))
+        const employees = (await testExecutor.executeQuery({ dimensions: ['Employees.name', 'Employees.departmentId'] })).data
+        return employees.map(row => {
+          const departmentId = row['Employees.departmentId'] === null ? null : Number(row['Employees.departmentId'])
+          return {
+            name: String(row['Employees.name']),
+            departmentId,
+            departmentName: departmentId === null ? null : departmentNames.get(departmentId) ?? null
+          }
+        })
+      }
+
+      it.each<[FilterOperator, number[]]>([
+        ['notEquals', [1]],
+        ['notEquals', [1, 2]],
+        ['notIn', [1, 2]]
+      ])('should keep the employee without a department for %s %j on the department id', async (operator, excluded) => {
+        const expected = (await employeesWithDepartment())
+          .filter(({ departmentId }) => departmentId === null || !excluded.includes(departmentId))
+          .map(({ name }) => name)
+
+        expect(expected).toContain('No Department Employee')
+        expect(await employeeNames([{ member: 'Employees.departmentId', operator, values: excluded }])).toEqual(sortedNames(expected))
+      })
+
+      it.each<[FilterOperator, string, (name: string) => boolean]>([
+        ['notContains', 'ing', name => name.includes('ing')],
+        ['notStartsWith', 'Eng', name => name.startsWith('Eng')],
+        ['notEndsWith', 'ing', name => name.endsWith('ing')]
+      ])('should keep the employee without a department for %s %s on the left-joined department name', async (operator, value, matches) => {
+        const employees = await employeesWithDepartment()
+        const expected = employees
+          .filter(({ departmentName }) => departmentName === null || !matches(departmentName))
+          .map(({ name }) => name)
+        const filters: Filter[] = [{ member: 'Departments.name', operator, values: [value] }]
+
+        expect(expected).toContain('No Department Employee')
+        expect(await employeeNames(filters, leftJoinedDepartments)).toEqual(sortedNames(expected))
+        // The default INNER JOIN has no row for the employee without a department
+        expect(await employeeNames(filters)).toEqual(sortedNames(employees
+          .filter(({ departmentName }) => departmentName !== null && !matches(departmentName))
+          .map(({ name }) => name)))
+      })
+
+      it('should still leave out empty values for the positive operators', async () => {
+        const employees = await employeesWithDepartment()
+
+        expect(await employeeNames([{ member: 'Employees.departmentId', operator: 'equals', values: [1] }]))
+          .toEqual(sortedNames(employees.filter(({ departmentId }) => departmentId === 1).map(({ name }) => name)))
+        expect(await employeeNames([{ member: 'Departments.name', operator: 'contains', values: ['ing'] }], leftJoinedDepartments))
+          .toEqual(sortedNames(employees.filter(({ departmentName }) => departmentName?.includes('ing')).map(({ name }) => name)))
+        expect(await employeeNames([{ member: 'Employees.departmentId', operator: 'notSet', values: [] }]))
+          .toEqual(['No Department Employee'])
+      })
     })
   })
 

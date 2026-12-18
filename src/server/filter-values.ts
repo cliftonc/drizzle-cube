@@ -48,6 +48,16 @@ export const NO_VALUE_FILTER_OPERATORS: ReadonlySet<FilterOperator> = new Set(
 )
 
 /**
+ * Negative operators that also keep a row whose member is empty (NULL), as
+ * Cube.js builds them: `<condition> OR <member> IS NULL`. A related cube's
+ * member is empty on a joined row without a record of that cube, so these
+ * filters pass such a row too.
+ */
+export const NEGATIVE_OPERATORS_KEEPING_EMPTY: ReadonlySet<FilterOperator> = new Set<FilterOperator>([
+  'notEquals', 'notIn', 'notContains', 'notStartsWith', 'notEndsWith'
+])
+
+/**
  * Whether a filter can compare a field against `value`: a string, number,
  * bigint, boolean or Date that the filter does not drop.
  */

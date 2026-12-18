@@ -274,6 +274,39 @@
     ],
     "query": {"measures": ["Beta.withOther"], "dimensions": [], "filters": [{"member": "Alpha.g", "operator": "notSet", "values": []}]}
   },
+  "A negative filter passes records without a link, as in Cube.js": {
+    "seed": 40000628,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [], "detail": "inner"},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "other": "Alpha", "rows": [{"id": 6, "org": 1, "v": 1, "g": 0, "t": 1707463606, "alpha_id": 5}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "child", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Beta.withOther"], "dimensions": [], "filters": [{"member": "Alpha.g", "operator": "notEquals", "values": [1]}]},
+    "expectedRows": [{"Beta.withOther": 1}]
+  },
+  "A negative filter on the items keeps a member without items, as in Cube.js": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": 0}, {"id": 2, "org": 1, "v": 2, "g": 1}]},
+      {"name": "Beta", "compositeKey": false, "declaresKey": true, "rows": [{"id": 3, "org": 1, "v": 4, "g": 0, "alpha_id": 1}]}
+    ],
+    "links": [
+      {"parent": "Alpha", "child": "Beta", "kind": "hasMany", "declaredOn": "parent", "join": "left", "keyIsDimension": true, "junction": [], "prefix": ""}
+    ],
+    "query": {"measures": ["Alpha.count"], "dimensions": [], "filters": [{"member": "Beta.g", "operator": "notEquals", "values": [0]}]},
+    "expectedRows": [{"Alpha.count": 1}]
+  },
+  "A negative filter keeps a record whose own value is empty, as in Cube.js": {
+    "seed": 0,
+    "cubes": [
+      {"name": "Alpha", "compositeKey": false, "declaresKey": true, "rows": [{"id": 1, "org": 1, "v": 1, "g": 0}, {"id": 2, "org": 1, "v": 2, "g": 1}, {"id": 3, "org": 1, "v": 4, "g": null}, {"id": 4, "org": 2, "v": 8, "g": null}]}
+    ],
+    "links": [],
+    "query": {"measures": ["Alpha.count", "Alpha.sum"], "dimensions": [], "filters": [{"member": "Alpha.g", "operator": "notEquals", "values": [0]}]},
+    "expectedRows": [{"Alpha.count": 2, "Alpha.sum": 6}]
+  },
   "A date range leaves out records without a link": {
     "seed": 40000515,
     "cubes": [

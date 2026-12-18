@@ -31,6 +31,7 @@ import type { DateTimeBuilder } from './date-time-builder.js'
 import { toValidDate } from './date-time-helpers.js'
 import { validateInDateRange, dateRangeInputDiagnostic } from './in-date-range-validation.js'
 import { refusal } from '../validation-diagnostic.js'
+import { NEGATIVE_OPERATORS_KEEPING_EMPTY } from '../filter-values.js'
 
 /**
  * Context passed to every operator handler. Carries the resolved field
@@ -288,12 +289,15 @@ export const POSTGRES_ONLY_FILTER_OPERATORS: ReadonlySet<FilterOperator> = new S
 
 /**
  * Dispatch a single filter operator to its handler. Returns null for any
- * unknown operator (validation rejects those before SQL is built).
+ * unknown operator (validation rejects those before SQL is built). A negative
+ * operator also keeps a row whose member is empty, as in Cube.js.
  */
 export function applyFilterOperator(
   operator: FilterOperator,
   ctx: FilterOperatorContext
 ): SQL | null {
   if (!isSupportedFilterOperator(operator)) return null
-  return OPERATOR_HANDLERS[operator](ctx)
+  const condition = OPERATOR_HANDLERS[operator](ctx)
+  if (condition === null || !NEGATIVE_OPERATORS_KEEPING_EMPTY.has(operator)) return condition
+  return or(condition, isNull(ctx.fieldExpr as AnyColumn)) as SQL
 }
