@@ -359,7 +359,12 @@ describe('A cube that limits its rows in its own sql', () => {
 
   for (const { name, limits, query, aliased, skip } of CASES) {
     it.skipIf(skip)(`applies the rule for ${name}`, async () => {
-      const [joined, joinedSubquery, subquery, filtered, open] = await Promise.all(RULES.map(rule => rows(rule, limits, query, aliased)))
+      // These queries share one connection. DuckDB can fail if they run at the same time.
+      const results: unknown[][] = []
+      for (const rule of RULES) {
+        results.push(await rows(rule, limits, query, aliased))
+      }
+      const [joined, joinedSubquery, subquery, filtered, open] = results
       expect(filtered.length).toBeGreaterThan(0)
       expect(open).not.toEqual(filtered)
       expect(joined).toEqual(filtered)
