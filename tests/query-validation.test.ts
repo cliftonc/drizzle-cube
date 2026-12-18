@@ -200,7 +200,8 @@ describe('Query Validation', () => {
 
   it('rejects a date range beside a funnel, which would not apply it', () => {
     const funnel = { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [{ name: 'A' }, { name: 'B' }] }
-    const errors = (range: object) => errorsOf({ funnel, timeDimensions: [{ dimension: 'Employees.createdAt', ...range }] })
+    // A funnel reads no top-level measures, so this one asks for none.
+    const errors = (range: object) => errorsOf({ funnel, measures: [], timeDimensions: [{ dimension: 'Employees.createdAt', ...range }] })
 
     expect(errors({})).toEqual([])
     expect(errors({ dateRange: ['2030-01-01', '2030-12-31'] }))

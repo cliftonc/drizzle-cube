@@ -121,6 +121,18 @@ const REFUSED: Refused[] = [
       { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
     ] }, filters: [named] } as unknown as SemanticQuery,
     [{ code: query('topLevelFiltersInAnalysisMode'), members: ['Employees.name'] }]],
+  ['top-level measures beside a funnel, which reads only its steps',
+    { funnel: { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [
+      { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },
+      { name: 'b', filter: { member: 'Employees.name', operator: 'set', values: [] } }
+    ] }, measures: ['Employees.count'] },
+    [{ code: query('keyIgnoredInAnalysisMode'), members: ['Employees.count'] }]],
+  ['a query key the query does not define',
+    { measures: ['Employees.count'], filter: [named] } as unknown as SemanticQuery,
+    [{ code: query('unknownQueryKey'), members: [] }]],
+  ['a time zone other than UTC',
+    { measures: ['Employees.count'], timezone: 'America/New_York' } as unknown as SemanticQuery,
+    [{ code: query('timeZoneNotSupported'), members: [] }]],
   ['analysis members named with more than two parts',
     { funnel: { bindingKey: [{ cube: 'Employees', dimension: 'Employees.id.extra' }], timeDimension: 'Employees.createdAt.month', steps: [
       { name: 'a', filter: { member: 'Employees.name', operator: 'set', values: [] } },

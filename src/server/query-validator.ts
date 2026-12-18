@@ -116,6 +116,7 @@ export function validateQueryAgainstCubes(
     return errors.result()
   }
 
+  validateQueryKeys(query, errors)
   validateAnalysisConfigs(query, activeModes, errors)
 
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
@@ -132,6 +133,7 @@ export function validateQueryAgainstCubes(
     if (dated.length > 0) {
       errors.push('server.validation.query.topLevelDateRangeInAnalysisMode', { mode }, dated.map(td => td.dimension))
     }
+    refuseKeysAnalysesIgnore(query, mode, errors)
     const stepFilters = stepFiltersOf(query, mode).map(withServerGroups)
     validateFilters(stepFilters, cubes, engineType, errors, new Set())
     if (errors.isEmpty) {
@@ -610,6 +612,52 @@ function validateAnalysisConfigs(query: SemanticQuery, activeModes: string[], er
     if (!query[mode]) continue
     if (!runsAnalysis) errors.push('server.validation.query.incompleteAnalysisConfig', { mode, fields })
     if (query.ungrouped) errors.push(ungroupedError)
+  }
+}
+
+/** Typed by `SemanticQuery`, so a key added to it must be added here. */
+const SEMANTIC_QUERY_KEYS: Record<keyof SemanticQuery, true> = {
+  measures: true, dimensions: true, filters: true, timeDimensions: true, order: true, limit: true, offset: true,
+  total: true, ungrouped: true, fillMissingDatesValue: true, funnel: true, flow: true, retention: true
+}
+
+/**
+ * The keys a query may carry: its own, and two of Cube.js's. The planner warns
+ * that `segments` is unsupported, and a `timezone` must be UTC.
+ */
+const QUERY_KEYS = new Set([...Object.keys(SEMANTIC_QUERY_KEYS), 'segments', 'timezone'])
+
+/** The zone every date is bucketed and compared in. */
+const UTC_TIME_ZONES = new Set(['UTC', 'Etc/UTC'])
+
+/** Refuse a key nothing reads, so a misspelt or unsupported one cannot leave the result wrong. */
+function validateQueryKeys(query: SemanticQuery, errors: ValidationErrors): void {
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue
+    if (!QUERY_KEYS.has(key)) {
+      errors.push('server.validation.query.unknownQueryKey', { key, keys: [...QUERY_KEYS].join(', ') })
+    } else if (key === 'timezone' && !UTC_TIME_ZONES.has(value)) {
+      errors.push('server.validation.query.timeZoneNotSupported', { timezone: JSON.stringify(value) })
+    }
+  }
+}
+
+/** Top-level keys a funnel, flow or retention query does not read. */
+const KEYS_ANALYSES_IGNORE = new Set(['measures', 'dimensions', 'segments', 'order', 'limit', 'offset', 'total'])
+
+/** An empty list or order, `total: false` and null ask for nothing, so they can stay. */
+function asksForSomething(value: unknown): boolean {
+  if (value === undefined || value === null || value === false) return false
+  if (Array.isArray(value)) return value.length > 0
+  return typeof value !== 'object' || Object.keys(value).length > 0
+}
+
+function refuseKeysAnalysesIgnore(query: SemanticQuery, mode: AnalysisMode, errors: ValidationErrors): void {
+  for (const [key, value] of Object.entries(query)) {
+    if (!KEYS_ANALYSES_IGNORE.has(key) || !asksForSomething(value)) continue
+    const named: unknown[] = Array.isArray(value) ? value : typeof value === 'object' ? Object.keys(value) : []
+    errors.push('server.validation.query.keyIgnoredInAnalysisMode', { key, mode },
+      named.filter((member): member is string => typeof member === 'string'))
   }
 }
 

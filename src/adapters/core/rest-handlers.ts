@@ -48,6 +48,15 @@ function dryRunFailure(error: unknown) {
   }
 }
 
+/**
+ * The query and options of an explain body, sent as `{ query, options }` or as
+ * the query itself. A direct query's `options` are not a query key.
+ */
+function explainRequest(body: unknown): { query: SemanticQuery; options: ExplainOptions } {
+  const { query, options, ...direct } = (body ?? {}) as { query?: SemanticQuery; options?: ExplainOptions }
+  return { query: (query || direct) as SemanticQuery, options: options || {} }
+}
+
 export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHandlers {
   /** Shared SQL-generation tail: validate, require a referenced cube, generate, format. */
   async function runSql<TRes>(
@@ -222,10 +231,7 @@ export function createRestHandlers(semanticLayer: SemanticLayerCompiler): RestHa
     getBaseSecurityContext: BaseSecurityContextThunk
   ): Promise<TRes> {
     try {
-      const body = (await port.getBody()) as { query?: SemanticQuery; options?: ExplainOptions }
-      // Handle both direct query and nested query formats
-      const query = (body?.query || body) as SemanticQuery
-      const options = (body?.options || {}) as ExplainOptions
+      const { query, options } = explainRequest(await port.getBody())
       const securityContext = await resolveSecurityContext(getBaseSecurityContext, (n) => port.getHeader(n))
 
       const validation = semanticLayer.validateQuery(query, securityContext, { buildSQL: false })

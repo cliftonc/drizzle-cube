@@ -989,6 +989,86 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 23: query keys that nothing reads', () => {
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+    const loose = (query: object) => query as unknown as SemanticQuery
+    const refusedFor = async (query: SemanticQuery, named: string) => {
+      const result = validate(query)
+      expect(result.isValid, JSON.stringify(query)).toBe(false)
+      expect(result.errors.join(' '), JSON.stringify(query)).toContain(named)
+      await expect(run(query), JSON.stringify(query)).rejects.toThrow(named)
+    }
+
+    it('refuses a key a query does not define instead of ignoring it', async () => {
+      // A misspelt `filter` ran unfiltered and counted every employee.
+      await refusedFor(loose({ measures: ['Employees.count'], filter: [nobody] }), "'filter'")
+      await refusedFor(loose({ measures: ['Employees.count'], foo: 1 }), "'foo'")
+      await refusedFor(loose({ measures: ['Employees.count'], renewQuery: true }), "'renewQuery'")
+    })
+
+    it('still applies the filters under their own key', async () => {
+      expect(await countOf(employeeCount([nobody]), 'Employees.count')).toBe(0)
+    })
+
+    it('refuses a time zone other than UTC, which it would not apply', async () => {
+      const daily = { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }] }
+      await refusedFor(loose({ ...daily, timezone: 'America/New_York' }), 'America/New_York')
+      await refusedFor(loose({ ...daily, timezone: 'Not/AZone' }), 'Not/AZone')
+    })
+
+    it('accepts UTC, the time zone every result is in', async () => {
+      const daily: SemanticQuery = { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }] }
+      for (const timezone of ['UTC', 'Etc/UTC']) {
+        expect(validate(loose({ ...daily, timezone })).errors).toEqual([])
+        expect((await run(loose({ ...daily, timezone }))).data).toEqual((await run(daily)).data)
+      }
+    })
+
+    const events = { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' }
+    const busy: Filter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [100] }
+    const funnel: SemanticQuery = { funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter: busy }] } }
+    const analyses: Array<[string, SemanticQuery]> = [
+      ['funnel', funnel],
+      ['flow', { flow: { ...events, eventDimension: 'Productivity.happinessLevel',
+        startingStep: { name: 'Start', filter: busy }, stepsBefore: 0, stepsAfter: 1 } }],
+      ['retention', { retention: { ...events, dateRange: { start: '2023-01-01', end: '2025-12-31' },
+        granularity: 'month', periods: 1, retentionType: 'classic' } }]
+    ]
+    const ignored: Array<[string, Record<string, unknown>]> = [
+      ['measures', { measures: ['Productivity.recordCount'] }],
+      ['dimensions', { dimensions: ['Employees.name'] }],
+      ['segments', { segments: ['Productivity.busy'] }],
+      ['order', { order: { 'Nope.member': 'asc' } }],
+      ['limit', { limit: 1 }],
+      ['offset', { offset: 1 }],
+      ['total', { total: true }]
+    ]
+
+    it('refuses a top-level key that a funnel, flow or retention does not read', async () => {
+      for (const [mode, analysis] of analyses) {
+        for (const [key, extra] of ignored) {
+          const result = validate(loose({ ...analysis, ...extra }))
+          const label = `${mode} ${key}`
+          expect(result.isValid, label).toBe(false)
+          expect(result.errors.join(' '), label).toContain(`'${key}'`)
+        }
+      }
+      // A limit of 1 returned both steps of the funnel.
+      await refusedFor(loose({ ...funnel, limit: 1 }), "'limit'")
+      await refusedFor(loose({ ...funnel, measures: ['Productivity.recordCount'] }), "'measures'")
+    })
+
+    it('still runs an analysis beside empty keys that ask for nothing', async () => {
+      const empty = { measures: [], dimensions: [], segments: [], order: {}, total: false }
+      for (const [mode, analysis] of analyses) {
+        expect(validate(loose({ ...analysis, ...empty })).errors, mode).toEqual([])
+      }
+      const alone = await run(funnel)
+      expect(alone.data.map(row => row.step)).toEqual(['Any', 'Busy'])
+      expect((await run(loose({ ...funnel, ...empty }))).data).toEqual(alone.data)
+    })
+  })
+
   describe('bug 19: a filter on a third cube in a query that merges two fact cubes', () => {
     const merged: SemanticQuery = {
       measures: ['Productivity.recordCount', 'TimeEntries.totalHours'],
