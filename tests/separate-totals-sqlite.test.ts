@@ -786,6 +786,36 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     expect(await run({ measures, filters: [only('Badges.id', 'silver')] })).toEqual([{ 'Members.count': 1, 'Badges.members': 1 }])
   })
 
+  it('keeps members and their loans when adding the number of members with badges', async () => {
+    const m = 'Members.count', b = 'Badges.members', l = 'Loans.count'
+    // Member b has one loan and no badge. Member d has neither.
+    for (const measures of [[m, b, l], [m, l, b], [b, m, l], [b, l, m], [l, m, b], [l, b, m]]) {
+      expect(await run({ measures })).toEqual([{ [m]: 4, [b]: 2, [l]: 5 }])
+    }
+    const measures = [m, b, l]
+    expect(await run({ measures, filters: [only('Members.id', 'b')] })).toEqual([{ [m]: 1, [b]: 0, [l]: 1 }])
+    expect(await run({ measures, filters: [only('Loans.member', 'b')] })).toEqual([{ [m]: 1, [b]: 0, [l]: 1 }])
+    expect(await run({ measures, filters: [{ member: l, operator: 'gte', values: [5] }] })).toEqual([{ [m]: 4, [b]: 2, [l]: 5 }])
+    expect(await run({ measures, filters: [only('Badges.id', 'silver')] })).toEqual([{ [m]: 1, [b]: 1, [l]: 3 }])
+    expect(await run({ measures }, 2)).toEqual([{ [m]: 1, [b]: 1, [l]: 1 }])
+
+    layer = newLayer()
+    registerLibrary(layer, { requireLoan: true })
+    expect(await run({ measures })).toEqual([{ [m]: 3, [b]: 2, [l]: 5 }])
+  })
+
+  it('uses the registered member joins when a badge references the original cube', async () => {
+    const { Members, Badges } = Object.fromEntries(layer.getAllCubes({ org: 1 }).map(cube => [cube.name, cube]))
+    if (!Badges.joins) throw new Error('Missing badge joins')
+    const original = { ...Members, joins: {} }
+    layer.registerCube({ ...Badges, joins: {
+      Members: { ...Badges.joins.Members, targetCube: () => original }
+    } })
+    expect(await run({ measures: ['Members.count', 'Badges.members', 'Loans.count'] })).toEqual([
+      { 'Members.count': 4, 'Badges.members': 2, 'Loans.count': 5 }
+    ])
+  })
+
   it('requires a visible loan only when the join explicitly requires one', async () => {
     const query = { measures: ['Members.dues', 'Loans.avgDays'], dimensions: ['Members.branch'], order: { 'Members.branch': 'asc' } } satisfies SemanticQuery
     const north = { 'Members.branch': 'north', 'Members.dues': 20, 'Loans.avgDays': 2.5 }

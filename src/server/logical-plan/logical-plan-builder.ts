@@ -56,6 +56,35 @@ function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
   )
 }
 
+/**
+ * For totals over records, optional assignments and other collections of
+ * those records, start from the records so an absent assignment loses
+ * neither the record nor its other children.
+ */
+function optionalAssignmentParent(source: Cube, used: Set<string>, cubes: Map<string, Cube>, query: SemanticQuery, ctx: QueryContext): string | undefined {
+  if (used.size < 2 || query.ungrouped || query.dimensions?.length ||
+      query.timeDimensions?.length || measuredCubes(query).size !== used.size) return
+
+  const links = Object.values(source.joins ?? {}).flatMap(link => {
+    const name = resolveCubeReference(link.targetCube, cubes)?.name
+    return name && name !== source.name && used.has(name) ? [{ link, name }] : []
+  })
+  if (links.length !== 1) return
+  const [{ link, name }] = links
+  if (link.relationship !== 'belongsTo' || link.sqlJoinType ||
+      flattenFilters(query.filters ?? []).some(filter => filter.member.startsWith(`${source.name}.`))) return
+
+  const parent = cubes.get(name)
+  if (!parent) return
+  for (const other of used) {
+    if (other === name || other === source.name) continue
+    if (!Object.values(parent.joins ?? {}).some(join => join.relationship === 'hasMany' &&
+        resolveCubeReference(join.targetCube, cubes)?.name === other)) return
+  }
+  if (resolveCubeBase(source, ctx).joins?.some(join => (join.type ?? 'left') === 'left' &&
+      link.on.some(key => key.source.table === join.table))) return name
+}
+
 export interface LogicalPlanWithAnalysis {
   plan: QueryNode
   analysis: QueryAnalysis
@@ -143,30 +172,19 @@ export class LogicalPlanBuilder {
     query: SemanticQuery,
     ctx: QueryContext
   ): LogicalPlanWithAnalysis {
-    const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(query))
+    const used = this.queryPlanner.analyzeCubeUsage(query)
+    const cubeNames = Array.from(used)
     if (cubeNames.length === 0) {
       throw new Error(t('server.errors.noCubesInQuery'))
     }
 
     const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
-    // For a total beside a count of optional assignments, start with the
-    // assigned records. The reverse hasMany keeps those with no assignment.
-    // Filtering those records still permits unassigned ones. A filter on
-    // assignments or an explicit join type controls membership as usual.
-    if (cubeNames.length === 2 && !query.ungrouped && !query.dimensions?.length &&
-        !query.timeDimensions?.length && measuredCubes(query).size === 2) {
-      const source = cubes.get(primaryCubeSelection.selectedCube)
-      const target = cubeNames.find(name => name !== source?.name)!
-      const links = Object.values(source?.joins ?? {}).filter(join => resolveCubeReference(join.targetCube, cubes)?.name === target)
-      const link = links[0]
-      if (source && links.length === 1 && link.relationship === 'belongsTo' && !link.sqlJoinType &&
-          flattenFilters(query.filters ?? []).every(filter => filter.member.startsWith(`${target}.`)) &&
-          resolveCubeBase(source, ctx).joins?.some(join => (join.type ?? 'left') === 'left' &&
-            link.on.some(key => key.source.table === join.table))) {
-        primaryCubeSelection.selectedCube = target
-        primaryCubeSelection.reason = 'optional_assignment'
-        primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
-      }
+    const source = cubes.get(primaryCubeSelection.selectedCube)
+    const parent = source && optionalAssignmentParent(source, used, cubes, query, ctx)
+    if (parent) {
+      primaryCubeSelection.selectedCube = parent
+      primaryCubeSelection.reason = 'optional_assignment'
+      primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
     }
     const primaryCubeName = primaryCubeSelection.selectedCube
     const primaryCube = cubes.get(primaryCubeName)
