@@ -43,7 +43,7 @@ export function buildRegroupedTotalsQuery(
   prepareRows: (plan: PhysicalQueryPlan) => PreparedRows
 ): any | null {
   const cubes = getCubesFromPlan(queryPlan)
-  const measured = measuresToRegroup(queryPlan, query, cubes, context, deps.cteBuilder)
+  const measured = measuresToRegroup(queryPlan, query, cubes, context, deps.cteBuilder, prepareRows)
   if (!measured) return null
   // A custom comparison needs the intermediate cube's key to join its records directly.
   const unlinked = queryPlan.preAggregationCTEs?.find(cte => !cte.directLink)
@@ -161,7 +161,8 @@ function measuresToRegroup(
   query: SemanticQuery,
   cubes: Map<string, Cube>,
   context: QueryContext,
-  cteBuilder: PhysicalBuildDependencies['cteBuilder']
+  cteBuilder: PhysicalBuildDependencies['cteBuilder'],
+  prepareRows: (plan: PhysicalQueryPlan) => PreparedRows
 ): Map<string, string[]> | undefined {
   const timeJoins = cteBuilder.findTimeJoins(queryPlan)
   const totalled = query.ungrouped ? [] : neededTotals(query, cubes)
@@ -171,6 +172,9 @@ function measuresToRegroup(
     const split = timeJoins.find(join => join.canSplit && !groupsByTimeOrKey(join, query))
     if (split) throw refusal({ key: 'server.errors.unsafeTimeJoin', params: { member: `${split.source.cube.name}.${split.timeColumn}` } })
     if (aggregates.length && needsRegrouping(queryPlan, query, cubes, aggregates, context)) {
+      // Report conflicting links by name before the more general window error.
+      const rows = prepareRows(queryPlan)
+      rows.selectRows(rows.selections)
       throw refusal({ key: 'server.errors.join.unsafeWindowTotals', params: {}, members: aggregates })
     }
     return undefined

@@ -454,7 +454,7 @@ describe('Filters on cubes used only for filtering beside a measure cube joined 
           }]
         }
       },
-      dimensions: {},
+      dimensions: { id: { name: 'id', type: 'number', sql: records.id, primaryKey: true } },
       measures: { count: { name: 'count', type: 'count', sql: records.id } }
     })
     const labelCube: Cube = defineCube('Labels', {
