@@ -240,7 +240,8 @@ export function resultWithoutRecord(cube: Cube, filter: FilterCondition, context
 export function canPassWithoutRecord(cube: Cube, filters: Filter[], context: QueryContext): boolean {
   const canPass = (filter: Filter): boolean => {
     if ('and' in filter && filter.and) return filter.and.every(canPass)
-    if ('or' in filter && filter.or) return filter.or.some(canPass)
+    // An empty group builds no condition (FilterBuilder.combineFilters), so it passes
+    if ('or' in filter && filter.or) return filter.or.length === 0 || filter.or.some(canPass)
     const condition = filter as FilterCondition
     const [cubeName, field] = condition.member.split('.')
     return cubeName !== cube.name || Boolean(measureForFilter(cube, field)) || resultWithoutRecord(cube, condition, context) !== false

@@ -530,7 +530,8 @@ const measureTotal = (tuples: Tuple[], member: string, cubes: GeneratedCube[]): 
 }
 
 function matches(filter: Filter, valueOf: (member: string) => Value): boolean {
-  if ('or' in filter && filter.or) return filter.or.some(each => matches(each, valueOf))
+  // An empty group adds no condition, as in Cube.js
+  if ('or' in filter && filter.or) return filter.or.length === 0 || filter.or.some(each => matches(each, valueOf))
   if ('and' in filter && filter.and) return filter.and.every(each => matches(each, valueOf))
   const { member, operator, values } = filter as FilterCondition
   const value = valueOf(member)
