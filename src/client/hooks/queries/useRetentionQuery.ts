@@ -7,6 +7,7 @@
 
 import { useMemo, useCallback, useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRefetchCurrentQuery } from './useRefetchCurrentQuery.js'
 import { useCubeApi } from '../../providers/CubeApiProvider.js'
 import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 import { useDebounceQuery } from '../useDebounceQuery.js'
@@ -414,7 +415,7 @@ export function useRetentionQuery(
   // Refetch with the requested max-age. While the hook is skipped (an
   // off-screen portlet) the max-age waits until the query is enabled and
   // fetches.
-  const { refetch: refetchQuery } = queryResult
+  const refetchQuery = useRefetchCurrentQuery(queryResult.refetch, queryKey)
   const refetch = useCallback((options?: MaxAgeOptions) => {
     const cancelRefetch = refetchMaxAge.recordMaxAge(options, shownRowsAge())
     // A disabled query (scrolled away) fetches with the max-age once enabled
