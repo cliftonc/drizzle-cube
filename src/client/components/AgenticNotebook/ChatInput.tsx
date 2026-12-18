@@ -5,6 +5,28 @@
 import React, { useCallback, useRef, useEffect } from 'react'
 import { useTranslation } from '../../hooks/useTranslation.js'
 
+/**
+ * Props that `renderInputAction` receives. A host uses them to put its own
+ * control, such as a dictation button, in the chat composer bar.
+ */
+export interface ChatInputActionProps {
+  /** Current text in the composer textarea. */
+  value: string
+  /** Replaces the composer text. The textarea resizes to fit it. */
+  onChange: (value: string) => void
+  /**
+   * Sends the composer text as a chat message, like the Send button.
+   * Text set with `onChange` in the same tick is sent. It does nothing while the agent streams or when the text is empty.
+   */
+  onSend: () => void
+  /** True when the composer is disabled. */
+  disabled: boolean
+  /** True while the agent streams a response. */
+  isStreaming: boolean
+  /** Moves keyboard focus back to the composer textarea. */
+  focusInput: () => void
+}
+
 interface ChatInputProps {
   value: string
   onChange: (value: string) => void
@@ -15,6 +37,8 @@ interface ChatInputProps {
   showContinue?: boolean
   disabled?: boolean
   placeholder?: string
+  /** Optional host control, rendered between the textarea and the Send or Stop button. */
+  renderInputAction?: (props: ChatInputActionProps) => React.ReactNode
 }
 
 const ChatInput = React.memo(function ChatInput({
@@ -27,6 +51,7 @@ const ChatInput = React.memo(function ChatInput({
   showContinue = false,
   disabled = false,
   placeholder,
+  renderInputAction,
 }: ChatInputProps) {
   const { t } = useTranslation()
   const resolvedPlaceholder = placeholder ?? t('notebook.chatInput.placeholder')
@@ -53,6 +78,10 @@ const ChatInput = React.memo(function ChatInput({
     [disabled, value, onSend]
   )
 
+  const focusInput = useCallback(() => {
+    textareaRef.current?.focus()
+  }, [])
+
   return (
     <div className="dc:flex dc:gap-2 dc:items-end dc:p-3 border-dc-border dc:border-t">
       <textarea
@@ -65,6 +94,14 @@ const ChatInput = React.memo(function ChatInput({
         rows={1}
         className="dc:flex-1 dc:resize-none dc:rounded-lg dc:px-3 dc:py-2 dc:text-sm bg-dc-surface-secondary text-dc-text border-dc-border dc:border dc:outline-none dc:focus:ring-1 focus:ring-dc-accent dc:disabled:opacity-50"
       />
+      {renderInputAction?.({
+        value,
+        onChange,
+        onSend,
+        disabled,
+        isStreaming,
+        focusInput,
+      })}
       {isStreaming ? (
         <button
           onClick={onStop}

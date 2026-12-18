@@ -8,6 +8,7 @@ import { useNotebookStore, selectChatState } from '../../stores/notebookStore.js
 import type { ChatMessage as ChatMessageType } from '../../stores/notebookStore.js'
 import ChatMessage from './ChatMessage.js'
 import ChatInput from './ChatInput.js'
+import type { ChatInputActionProps } from './ChatInput.js'
 import { useAgentChatController } from './useAgentChatController.js'
 import { ChatHeader, FeedbackBar, ThinkingBubble, EmptyState, getChatPanelFlags } from './agentChatParts.js'
 import { useTranslation } from '../../hooks/useTranslation.js'
@@ -45,6 +46,8 @@ interface AgentChatPanelProps {
   loadingComponent?: React.ReactNode
   /** Initial prompt to auto-send on mount */
   initialPrompt?: string
+  /** Optional host control, rendered in the chat composer bar */
+  renderInputAction?: (props: ChatInputActionProps) => React.ReactNode
 }
 
 const AgentChatPanel = React.memo(function AgentChatPanel({
@@ -58,6 +61,7 @@ const AgentChatPanel = React.memo(function AgentChatPanel({
   onScore,
   loadingComponent,
   initialPrompt,
+  renderInputAction,
 }: AgentChatPanelProps) {
   const { t } = useTranslation()
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -122,6 +126,12 @@ const AgentChatPanel = React.memo(function AgentChatPanel({
 
   const inputValueRef = useRef(inputValue)
   inputValueRef.current = inputValue
+
+  // Update the ref at once, so a host control that calls onChange then onSend in one tick sends the new text
+  const handleInputChange = useCallback((value: string) => {
+    inputValueRef.current = value
+    setInputValue(value)
+  }, [setInputValue])
 
   const handleSend = useCallback(() => {
     doSend(inputValueRef.current.trim())
@@ -188,12 +198,13 @@ const AgentChatPanel = React.memo(function AgentChatPanel({
       {/* Input */}
       <ChatInput
         value={inputValue}
-        onChange={setInputValue}
+        onChange={handleInputChange}
         onSend={handleSend}
         onStop={handleStop}
         onContinue={handleContinue}
         isStreaming={isStreaming}
         showContinue={!isStreaming && messages.length > 0}
+        renderInputAction={renderInputAction}
       />
     </div>
   )
