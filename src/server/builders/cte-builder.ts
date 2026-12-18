@@ -20,6 +20,7 @@ import { t } from '../../i18n/runtime.js'
 import type {
   BaseQueryDefinition,
   Filter,
+  FilterCondition,
   SemanticQuery,
   QueryContext,
   PhysicalQueryPlan,
@@ -429,7 +430,7 @@ export class CTEBuilder {
       if (!isSimpleFilterCondition(filter)) {
         continue
       }
-      const filterCondition = filter as any
+      const filterCondition = filter
       const [filterCubeName, filterFieldName] = filterCondition.member.split('.')
       if (filterCubeName === cubeName && cube.dimensions?.[filterFieldName] && filterCondition.operator === 'inDateRange') {
         const fieldExpr = this.queryBuilder.buildMeasureExpression({ sql: cube.dimensions[filterFieldName].sql, type: 'number' }, context)
@@ -704,7 +705,7 @@ function findColumnInCTE(cte: CTEInfo, column: AnyColumn | undefined, alias: str
 }
 
 /** A filter with a member and an operator, not a logical AND/OR group. */
-function isSimpleFilterCondition(filter: Filter): boolean {
+function isSimpleFilterCondition(filter: Filter): filter is FilterCondition {
   return !('and' in filter) && !('or' in filter) && 'member' in filter && 'operator' in filter
 }
 
