@@ -236,15 +236,11 @@ export function resultWithoutRecord(cube: Cube, filter: FilterCondition, context
   return is(expression, Column) ? MISSING_ROW_OPERATORS.has(filter.operator) : undefined
 }
 
-/**
- * True when filters can all pass for a joined row without a record of the cube. Conditions on totals or other cubes may.
- *
- * @param unknown - What a condition that only the database can tell for that row counts as
- */
-export function canPassWithoutRecord(cube: Cube, filters: Filter[], context: QueryContext, unknown = true): boolean {
+/** True when filters can all pass for a joined row without a record of the cube. Conditions on totals or other cubes may. */
+export function canPassWithoutRecord(cube: Cube, filters: Filter[], context: QueryContext): boolean {
   const canPass = (condition: FilterCondition): boolean => {
     const [cubeName, field] = condition.member.split('.')
-    return cubeName !== cube.name || Boolean(measureForFilter(cube, field)) || (resultWithoutRecord(cube, condition, context) ?? unknown)
+    return cubeName !== cube.name || Boolean(measureForFilter(cube, field)) || resultWithoutRecord(cube, condition, context) !== false
   }
   return filters.every(filter => evaluateFilter(filter, canPass) !== false)
 }

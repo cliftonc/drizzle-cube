@@ -206,7 +206,7 @@ function needsRegrouping(
   totalled: string[],
   context: QueryContext
 ): boolean {
-  if (crossesPreAggregation(queryPlan, query, cubes, totalled, context)) return true
+  if (crossesPreAggregation(queryPlan, query, cubes, totalled)) return true
   const ctes = queryPlan.preAggregationCTEs ?? []
   const grouped = [...query.dimensions ?? [], ...(query.timeDimensions ?? []).map(td => td.dimension)]
   const linksMany = (join: PhysicalQueryPlan['joinCubes'][number]) => join.relationship === 'hasMany' || join.relationship === 'belongsToMany'
@@ -257,12 +257,9 @@ function needsRegrouping(
  * totals of other cubes in a formula, or a pre-aggregated cube in an `or` group
  * over several cubes.
  */
-function crossesPreAggregation(
-  queryPlan: PhysicalQueryPlan, query: SemanticQuery, cubes: Map<string, Cube>, totalled: string[], context: QueryContext
-): boolean {
+function crossesPreAggregation(queryPlan: PhysicalQueryPlan, query: SemanticQuery, cubes: Map<string, Cube>, totalled: string[]): boolean {
   const narrowed = [...cubesFilteredApart(queryPlan, query)]
-  if (narrowed.some(cubeName => filtersRowsWithoutRecord(cubes.get(cubeName)!, query, context) ||
-    totalled.some(member => member.split('.')[0] !== cubeName))) return true
+  if (narrowed.some(cubeName => totalled.some(member => member.split('.')[0] !== cubeName))) return true
   const ctes = queryPlan.preAggregationCTEs ?? []
   if (ctes.length > 0 && totalsOfOtherCubes(query, cubes).length > 0) return true
   return filtersAcrossCubes(query).some(filter => ctes.some(cte => cte.cube.name === filter.member.split('.')[0]))
@@ -820,17 +817,6 @@ function cubesFilteredApart(queryPlan: PhysicalQueryPlan, query: SemanticQuery):
     .filter(({ cube, joinType }) => (joinType === 'left' || joinType === 'full') && filtersRecordsOf(cube, query) &&
       queryPlan.preAggregationCTEs?.some(cte => cte.cube.name === cube.name))
     .map(({ cube }) => cube.name))
-}
-
-/**
- * True when a joined row without a record of the cube passes its filters. A pre-aggregation of
- * the records that pass then gives a parent whose records all fail the same row as a parent
- * without records, and only the joined rows can tell them apart (see
- * PreAggregationCTEInfo.filtersOutside). The CTE builder already requires a match for a date
- * range, and keeps every parent when only the database can tell what such a row gives.
- */
-function filtersRowsWithoutRecord(cube: Cube, query: SemanticQuery, context: QueryContext): boolean {
-  return !requiresDateMatch(cube, query) && canPassWithoutRecord(cube, query.filters ?? [], context, false)
 }
 
 /** True when a filter on this cube alone leaves out some of its records. */
