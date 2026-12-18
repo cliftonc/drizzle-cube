@@ -242,6 +242,52 @@ describe('Window measures against a reference', () => {
       .toEqual(ordered.map((row, i) => i === 0 ? null : Number(row['Staff.count']) - Number(ordered[i - 1]['Staff.count'])))
   })
 
+  // As in Cube.js, where a rolling window or time shift by month and store runs per store
+  describe('takes its order from the time dimension', () => {
+    const staff = cubes.get('Staff')!
+    const inside: Measure = { name: 'timeRankInside', type: 'rank', windowConfig: { measure: 'count', partitionBy: ['active'] } }
+    const withInside = new Map([...cubes, ['Staff', { ...staff, measures: { ...staff.measures, timeRankInside: inside } }]])
+    const read = async (query: SemanticQuery) => (await executor.execute(withInside, query, testSecurityContexts.org1)).data
+    const month = { dimension: 'Staff.createdAt', granularity: 'month' } as const
+    const time = (row: Row) => Number(new Date(row['Staff.createdAt'] as string))
+
+    /** Each row's rank by time and difference from the previous period, among the rows that `same` puts with it. */
+    function expectedOf(plain: Row[], same: (a: Row, b: Row) => boolean) {
+      return plain.map(row => {
+        const before = plain.filter(other => same(other, row) && time(other) < time(row))
+        const previous = before.reduce<Row | undefined>((latest, other) => latest && time(latest) > time(other) ? latest : other, undefined)
+        return [1 + before.length, previous ? Number(row['Staff.count']) - Number(previous['Staff.count']) : null]
+      })
+    }
+
+    it('within each group of the other dimensions', async () => {
+      const query: SemanticQuery = { dimensions: ['Staff.department'], measures: ['Staff.count'], timeDimensions: [month] }
+      const plain = await read(query)
+      const key = (row: Row) => `${row['Staff.department']}|${time(row)}`
+      const expected = expectedOf(plain, (a, b) => a['Staff.department'] === b['Staff.department'])
+      expect(expected.some(([rank]) => rank! > 1)).toBe(true)
+      expect(plain.some(row => plain.some(other => other['Staff.department'] !== row['Staff.department'] && time(other) < time(row)))).toBe(true)
+
+      const rows = await read({ ...query, measures: ['Staff.count', 'Staff.byTime', 'Staff.timeRank'] })
+      expect(Object.fromEntries(rows.map(row => [key(row), [Number(row['Staff.timeRank']), round(row['Staff.byTime'])]])))
+        .toEqual(Object.fromEntries(plain.map((row, i) => [key(row), expected[i]])))
+    })
+
+    it('within the partition that the window names', async () => {
+      const query: SemanticQuery = { dimensions: ['Staff.department', 'Staff.active'], measures: ['Staff.count'], timeDimensions: [month] }
+      const plain = await read(query)
+      const key = (row: Row) => `${row['Staff.department']}|${truth(row['Staff.active'])}|${time(row)}`
+      const sameActive = (a: Row, b: Row) => truth(a['Staff.active']) === truth(b['Staff.active'])
+      const expected = expectedOf(plain, sameActive).map(([rank]) => rank)
+      expect(plain.some(row => plain.some(other => sameActive(other, row) &&
+        other['Staff.department'] !== row['Staff.department'] && time(other) < time(row)))).toBe(true)
+
+      const rows = await read({ ...query, measures: ['Staff.count', 'Staff.timeRankInside'] })
+      expect(Object.fromEntries(rows.map(row => [key(row), Number(row['Staff.timeRankInside'])])))
+        .toEqual(Object.fromEntries(plain.map((row, i) => [key(row), expected[i]])))
+    })
+  })
+
   it.each([
     ['unknownOrder', 'Staff.nope'],
     ['unknownPartition', 'Staff.nope'],

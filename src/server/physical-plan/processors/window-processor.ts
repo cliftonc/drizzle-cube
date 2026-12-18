@@ -4,7 +4,7 @@ import { t } from '../../../i18n/runtime.js'
 import { resolveSqlExpression } from '../../cube-utils.js'
 import { isFilterOnlyTimeDimension } from '../../execution/query-normalizer.js'
 import { getDefaultWindowOperation, getWindowBaseMeasure, isPostAggregationWindow, windowOrderMember } from '../../measure-classification.js'
-import type { Cube, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery } from '../../types/index.js'
+import type { Cube, Measure, PhysicalQueryPlan, QueryContext, SemanticQuery, TimeDimension } from '../../types/index.js'
 import { refusal } from '../../validation-diagnostic.js'
 import type { PhysicalBuildDependencies, SelectionMap } from './shared.js'
 
@@ -64,6 +64,23 @@ function determinedDimension(
   return determined ? resolveSqlExpression(dimensions[fieldName].sql, context) : undefined
 }
 
+/**
+ * The members that order and partition a window. A window that takes its order from the
+ * time dimension compares each group's own periods, as Cube.js does, unless it names its
+ * partition: it runs within the other members that the query groups by.
+ */
+function orderAndPartition(measure: Measure, cube: Cube, query: SemanticQuery, time: TimeDimension | undefined) {
+  const config = measure.windowConfig!
+  const partition = config.partitionBy?.map(field => field.includes('.') ? field : `${cube.name}.${field}`)
+  if (config.orderBy?.length) {
+    return { partition, order: config.orderBy.map(({ field, direction }) => ({ name: windowOrderMember(field, measure, cube), direction })) }
+  }
+  if (!time) return { partition }
+  const grouped = (query.timeDimensions ?? []).filter(td => !isFilterOnlyTimeDimension(td)).map(td => td.dimension)
+  const others = [...new Set([...query.dimensions ?? [], ...grouped])].filter(member => member !== time.dimension)
+  return { partition: partition ?? others, order: [{ name: time.dimension, direction: 'asc' as const }] }
+}
+
 function buildWindow(
   measure: Measure,
   measureName: string,
@@ -85,12 +102,12 @@ function buildWindow(
   const firstTime = query.timeDimensions?.find(td => !isFilterOnlyTimeDimension(td))
   // In a single row, the window is that row whatever its order, partition and frame
   const oneRow = !query.dimensions?.length && !firstTime
-  const order = windowOrder(config, measure, cube, firstTime)
+  const { order, partition: partitionMembers } = orderAndPartition(measure, cube, query, firstTime)
   if (!order && !oneRow && !isUnorderedAggregate(measure, config.frame)) {
     throw refusal({ key: 'server.validation.query.windowOrderMissing', params: { measure: measureName }, members: [measureName] })
   }
   const { offset, defaultValue, nTile } = config
-  const { partition, orderBy, frame } = windowClauses(config, cube, order, oneRow, resolve)
+  const { partition, orderBy, frame } = windowClauses(config, partitionMembers, order, oneRow, resolve)
   const window = deps.databaseAdapter.buildWindowFunction(
     measure.type as Parameters<typeof deps.databaseAdapter.buildWindowFunction>[0],
     base,
@@ -111,17 +128,6 @@ function buildWindow(
 type WindowConfig = NonNullable<Measure['windowConfig']>
 type WindowOrder = Array<{ name: string; direction: 'asc' | 'desc' }>
 
-/** The members that the window orders by: its own order, or else the query's first time dimension, ascending. */
-function windowOrder(
-  config: WindowConfig,
-  measure: Measure,
-  cube: Cube,
-  firstTime: { dimension: string } | undefined
-): WindowOrder | undefined {
-  return config.orderBy?.length
-    ? config.orderBy.map(({ field, direction }) => ({ name: windowOrderMember(field, measure, cube), direction }))
-    : firstTime && [{ name: firstTime.dimension, direction: 'asc' as const }]
-}
 
 /** True when the window needs no order: a moving sum or average over the whole partition. */
 function isUnorderedAggregate(measure: Measure, frame: WindowConfig['frame']): boolean {
@@ -135,7 +141,7 @@ function isUnorderedAggregate(measure: Measure, frame: WindowConfig['frame']): b
  */
 function windowClauses(
   config: WindowConfig,
-  cube: Cube,
+  partitionMembers: string[] | undefined,
   order: WindowOrder | undefined,
   oneRow: boolean,
   resolve: (name: string) => SQL | AnyColumn
@@ -144,7 +150,7 @@ function windowClauses(
     return { partition: undefined, orderBy: undefined, frame: undefined }
   }
   return {
-    partition: config.partitionBy?.map(field => resolve(field.includes('.') ? field : `${cube.name}.${field}`)),
+    partition: partitionMembers?.map(resolve),
     orderBy: order?.map(({ name, direction }) => ({ field: resolve(name), direction })),
     frame: config.frame
   }
