@@ -18,7 +18,7 @@ import type { Cube, Measure, QueryContext, SemanticQuery } from '../src/server/t
 import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
-const { departments, employees } = await getTestSchema()
+const { departments, employees, timeEntries } = await getTestSchema()
 const org = (ctx: QueryContext) => ctx.securityContext.organisationId
 
 const bases = ['total', 'count', 'distinct', 'max', 'min', 'avg', 'spread'] as const
@@ -146,6 +146,46 @@ describe('Window measures over linked measures', () => {
     const looping = new Map([['A', { ...cubes.get('Staff')!, name: 'A', measures: { x: loop('y'), y: loop('x'), z: loop('x') } }]])
 
     expect(selectWindowMembers({ measures: ['A.z'] }, looping).measures).toEqual(['A.y', 'A.x', 'A.z'])
+  })
+
+  // Departments have many time entries, each entry belongs to a staff member, and the window
+  // lives on Staff: only the window brings Staff in, past the entries' subtotal
+  it('ranks a linked measure when only the window brings its own cube in', async () => {
+    const throughEntries = new Map<string, Cube>([
+      defineCube('Departments', {
+        sql: ctx => ({ from: departments, where: eq(departments.organisationId, org(ctx)) }),
+        joins: { Entries: { targetCube: 'Entries', relationship: 'hasMany', on: [{ source: departments.id, target: timeEntries.departmentId }] } },
+        dimensions: { id: { name: 'id', type: 'number', sql: departments.id, primaryKey: true } },
+        measures: { count: { name: 'count', type: 'count', sql: departments.id } }
+      }),
+      defineCube('Entries', {
+        sql: ctx => ({ from: timeEntries, where: eq(timeEntries.organisationId, org(ctx)) }),
+        joins: { Staff: { targetCube: 'Staff', relationship: 'belongsTo', on: [{ source: timeEntries.employeeId, target: employees.id }] } },
+        dimensions: { id: { name: 'id', type: 'number', sql: timeEntries.id, primaryKey: true } },
+        measures: { hours: { name: 'hours', type: 'sum', sql: timeEntries.hours } }
+      }),
+      defineCube('Staff', {
+        sql: ctx => ({ from: employees, where: eq(employees.organisationId, org(ctx)) }),
+        dimensions: { id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true } },
+        measures: {
+          count: { name: 'count', type: 'count', sql: employees.id },
+          hoursRank: { name: 'hoursRank', type: 'rank', windowConfig: { measure: 'Entries.hours', orderBy: [{ field: 'Entries.hours', direction: 'desc' }] } }
+        }
+      })
+    ].map(cube => [cube.name, cube]))
+    const ranked = async (measures: string[]) => {
+      const rows = (await executor.execute(throughEntries, { dimensions: ['Departments.id'], measures }, testSecurityContexts.org1)).data
+      return Object.fromEntries(rows.map(row => [String(row['Departments.id']), [numeric(row['Entries.hours']), numeric(row['Staff.hoursRank'])]]))
+    }
+    // Every entry belongs to a visible staff member, so the hours are the entries' own
+    const hours = (await executor.execute(throughEntries, { dimensions: ['Departments.id'], measures: ['Entries.hours'] }, testSecurityContexts.org1)).data
+      .map(row => [String(row['Departments.id']), numeric(row['Entries.hours'])] as const)
+    const expected = Object.fromEntries(hours.map(([id, value]) =>
+      [id, [value, value === null ? null : 1 + hours.filter(([, other]) => other !== null && other > value).length]]))
+    expect(hours.length).toBeGreaterThan(2)
+
+    expect(await ranked(['Staff.hoursRank'])).toEqual(expected)
+    expect(await ranked(['Entries.hours', 'Staff.hoursRank'])).toEqual(expected)
   })
 
   describe.each(groupings)('%s', (_name, query) => {

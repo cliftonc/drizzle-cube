@@ -19,7 +19,7 @@ import type {
   PreAggregationCTEInfo
 } from '../types/index.js'
 import { hasOwnComparison, resolveCubeBase } from '../cube-utils.js'
-import { categorizeForPostAggregation, measureForFilter } from '../measure-classification.js'
+import { categorizeForPostAggregation, isPostAggregationWindow, measureForFilter } from '../measure-classification.js'
 import { getCountColumn } from '../count-measure.js'
 import { sqliteKeyCanMatchSeveralRows } from './sqlite-join-keys.js'
 import { flattenFilters } from '../filter-cache.js'
@@ -169,10 +169,11 @@ export class CTEPlanner {
       allAggregateMeasures
     )
 
-    // Detect downstream cubes that need join keys in the CTE
+    // A cube joined from this one joins through the CTE, which carries its key, unless
+    // it has a CTE of its own. A cube that only a window measure names has none.
     const readElsewhere = collectDimensionCubeNames(query, cube.name)
     const downstreamJoinKeys = this.keysOfJoinsFrom(joinCubes.filter(({ sourceCubeName, target }) =>
-      sourceCubeName === cube.name && readElsewhere.has(target.name)))
+      sourceCubeName === cube.name && (readElsewhere.has(target.name) || !this.isPreAggregated(target.name, query, joinCubes, cteReasons))))
 
     return {
       cube,
@@ -250,12 +251,9 @@ export class CTEPlanner {
     cteReasons: ReadonlyMap<string, unknown>,
     context: QueryContext
   ): PreAggregationCTEInfo['directLink'] {
-    const joinTo = (name?: string) => joinCubes.find(each => each.target.name === name)
     const path = routeTo(joinCubes, cube.name)
     const onTheWay = new Set(path.map(join => join.sourceCubeName))
-    const members = [...query.measures ?? [], ...flattenFilters(query.filters ?? []).map(filter => filter.member)]
-    const preAggregated = (name: string) => cteReasons.has(name) &&
-      members.some(member => member.startsWith(`${name}.`) && joinTo(name)?.target.cube.measures?.[member.slice(name.length + 1)])
+    const preAggregated = (name: string) => this.isPreAggregated(name, query, joinCubes, cteReasons)
     const readElsewhere = collectDimensionCubeNames(query, cube.name)
     const reached = joinCubes.filter(({ sourceCubeName, target, joinDef }) => sourceCubeName === cube.name &&
       (readElsewhere.has(target.name) || joinDef.through || !preAggregated(target.name)))
@@ -524,6 +522,19 @@ export class CTEPlanner {
     return (query.dimensions ?? []).every(member => {
       const [cubeName, field] = member.split('.')
       return cubeName === primaryCube.name && primaryCube.dimensions?.[field] !== undefined
+    })
+  }
+
+  /**
+   * Whether the query reads a joined cube's totals from a CTE of its own. A window
+   * measure is not one: it works on its base measure, which the query names itself.
+   */
+  private isPreAggregated(name: string, query: SemanticQuery, joinCubes: PlannedJoin[], cteReasons: ReadonlyMap<string, unknown>): boolean {
+    const measures = joinCubes.find(each => each.target.name === name)?.target.cube.measures
+    const members = [...query.measures ?? [], ...flattenFilters(query.filters ?? []).map(filter => filter.member)]
+    return cteReasons.has(name) && members.some(member => {
+      const measure = member.startsWith(`${name}.`) ? measures?.[member.slice(name.length + 1)] : undefined
+      return measure !== undefined && !isPostAggregationWindow(measure)
     })
   }
 
