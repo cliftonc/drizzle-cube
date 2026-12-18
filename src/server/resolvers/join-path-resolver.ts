@@ -89,9 +89,7 @@ export class JoinPathResolver {
    * Build reverse adjacency index: for each cube's outgoing join A→B,
    * store an entry under B pointing back to A.
    *
-   * A canonical inner junction links the same records in either direction.
-   * Walking it backwards avoids pairing unrelated records through a shared
-   * parent. Optional junctions keep their declared direction.
+   * Junctions are indexed only when they can be walked backwards, see isOneWayJunction.
    */
   private buildReverseIndex(): Map<string, Array<{ definingCube: string; joinDef: CubeJoin }>> {
     const index = new Map<string, Array<{ definingCube: string; joinDef: CubeJoin }>>()
@@ -103,8 +101,7 @@ export class JoinPathResolver {
         const resolvedTarget = resolveCubeReference(joinDef.targetCube, this.cubes)
         if (!resolvedTarget) continue
         const targetName = resolvedTarget.name
-        if (joinDef.relationship === 'belongsToMany' &&
-            (!joinDef.through || joinDef.sqlJoinType !== 'inner' || !joinDef.preferredFor?.includes(targetName))) continue
+        if (isOneWayJunction(joinDef, targetName)) continue
 
         let entries = index.get(targetName)
         if (!entries) {
@@ -190,9 +187,18 @@ export class JoinPathResolver {
     currentCube: string,
     forwardOnly: boolean
   ): Neighbour[] {
+    const result = this.forwardSteps(currentCube)
+
+    if (forwardOnly) return result
+
+    this.addReverseSteps(currentCube, result)
+    return preferredFirst(result)
+  }
+
+  /** Forward edges: outgoing joins from currentCube */
+  private forwardSteps(currentCube: string): Neighbour[] {
     const result: Neighbour[] = []
 
-    // --- Forward edges: outgoing joins from currentCube ---
     const cubeDefinition = this.cubes.get(currentCube)
     if (cubeDefinition?.joins) {
       for (const [, joinDef] of Object.entries(cubeDefinition.joins)) {
@@ -206,9 +212,11 @@ export class JoinPathResolver {
       }
     }
 
-    if (forwardOnly) return result
+    return result
+  }
 
-    // --- Reverse edges: incoming joins that target currentCube ---
+  /** Reverse edges: incoming joins that target currentCube, after its forward edges in `result` */
+  private addReverseSteps(currentCube: string, result: Neighbour[]): void {
     const incomingJoins = this.reverseIndex.get(currentCube) || []
     for (const { definingCube, joinDef } of incomingJoins) {
       if (joinDef.through && result.some(edge => edge.nextCube === definingCube && !edge.step.reversed)) continue
@@ -217,8 +225,6 @@ export class JoinPathResolver {
         step: { fromCube: currentCube, toCube: definingCube, joinDef, reversed: true }
       })
     }
-
-    return preferredFirst(result)
   }
 
   /**
@@ -596,6 +602,17 @@ export class JoinPathResolver {
 }
 
 type Neighbour = { nextCube: string; step: InternalJoinPathStep }
+
+/**
+ * Whether a belongsToMany join is walked only in its declared direction.
+ * A canonical inner junction links the same records in either direction.
+ * Walking it backwards avoids pairing unrelated records through a shared
+ * parent. Optional junctions keep their declared direction.
+ */
+function isOneWayJunction(joinDef: CubeJoin, targetName: string): boolean {
+  return joinDef.relationship === 'belongsToMany' &&
+    (!joinDef.through || joinDef.sqlJoinType !== 'inner' || !joinDef.preferredFor?.includes(targetName))
+}
 
 /** Puts the preferred one of several joins between the same two cubes first, and keeps the order otherwise. */
 function preferredFirst(neighbours: Neighbour[]): Neighbour[] {
