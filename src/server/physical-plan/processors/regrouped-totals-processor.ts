@@ -201,9 +201,12 @@ function needsRegrouping(
   const overlaps = (cte: PreAggregationCTEInfo) => cte.intermediateJoins?.some(({ joinDef, joinedOutside }) =>
     hasOwnComparison(joinDef.on) && (!joinedOutside || !groupsByKey(cte)))
   const preAggregated = (cubeName: string) => ctes.some(cte => cte.cube.name === cubeName)
+  // A joined cube that keeps joins in its own sql (see withOwnTableCubes) can match a record several times
+  const joinsOthers = (cube: Cube) => Boolean(resolveCubeBase(cube, context).joins?.length)
   const repeats = (cubeName: string) =>
     (cubeName !== queryPlan.primaryCube.name && !preAggregated(cubeName)) ||
-    queryPlan.joinCubes.some(join => !preAggregated(join.cube.name) && (linksMany(join) || comparisonCanRepeat(join, query, cubes, context))) ||
+    queryPlan.joinCubes.some(join => !preAggregated(join.cube.name) &&
+      (linksMany(join) || comparisonCanRepeat(join, query, cubes, context) || joinsOthers(join.cube))) ||
     ctes.some(cte => cte.cube.name === cubeName ? overlaps(cte) : severalPerKey(cte))
   // A pre-aggregation's row can meet several of the first cube's records in a group. The plan then
   // reads it once, which is right only when the group has no other row of it.

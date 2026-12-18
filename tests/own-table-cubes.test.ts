@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { and, eq, sql } from 'drizzle-orm'
+import { aliasedTable, and, eq, sql } from 'drizzle-orm'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
 import type { BaseQueryDefinition, Cube, CubeJoin, Dimension, Measure, QueryContext, SemanticQuery } from '../src/server/types'
@@ -213,6 +213,45 @@ describe('A query that needs the tables a cube joins in its own sql', () => {
 
     const rows = await run({ dimensions: ['Teams.id'], measures: ['Events.lines'] }, cubes)
     expect(rows.filter(([, lines]) => lines !== null)).toEqual(sorted(teamIds.map(team => [team, total(links.filter(link => link.team === team))])))
+  })
+
+  describe('when another join in its sql repeats a person within a team', () => {
+    // Each person's links are joined again as grants, so a person on two teams
+    // is there twice for each team. Every event still counts once per team.
+    const grants = aliasedTable(employeeTeams, 'grants')
+    const people = (ctx: QueryContext): BaseQueryDefinition => ({
+      from: employees,
+      joins: [
+        { table: grants, type: 'inner', on: and(eq(grants.employeeId, employees.id), eq(grants.organisationId, org(ctx)))! },
+        { table: employeeTeams, type: 'left', on: and(eq(employeeTeams.employeeId, employees.id), eq(employeeTeams.organisationId, org(ctx)))! }
+      ],
+      where: eq(employees.organisationId, org(ctx))
+    })
+    const onLinks = [{ source: employeeTeams.teamId, target: teams.id }]
+    const withEventsToPeople = (cubes: Cube[]) => cubes.map(cube => cube.name === 'Events'
+      ? { ...cube, joins: { People: { targetCube: 'People', relationship: 'belongsTo' as const, on: [{ source: productivity.employeeId, target: employees.id }] } } }
+      : cube)
+
+    it.each<[string, Parameters<typeof cubesWith>[0]]>([
+      ['the people join the teams', { people, joins: { Teams: { targetCube: 'Teams', relationship: 'belongsTo', on: onLinks } } }],
+      ['the teams join the people too', {
+        people,
+        joins: { Teams: { targetCube: 'Teams', relationship: 'belongsTo', on: onLinks } },
+        teamJoins: { People: { targetCube: 'People', relationship: 'hasMany', on: [{ source: teams.id, target: employeeTeams.teamId }] } }
+      }]
+    ])('adds up the events of each team, and of each event and team, when %s', async (_name, options) => {
+      const cubes = withEventsToPeople(cubesWith(options))
+      const teamsOf = (employee: number) => links.filter(link => link.employee === employee).map(link => link.team)
+      expect(links.some(link => teamsOf(link.employee).length > 1)).toBe(true)
+      expect(new Set(links.map(link => `${link.employee}:${link.team}`)).size).toBe(links.length)
+      const events = await run({ dimensions: ['Events.id', 'Events.employee'], measures: ['Events.lines'] })
+      const teamIds = [...new Set(links.map(link => link.team))]
+
+      expect((await run({ dimensions: ['Teams.id'], measures: ['Events.lines'] }, cubes)).filter(([, lines]) => lines !== null))
+        .toEqual(sorted(teamIds.map(team => [team, total(links.filter(link => link.team === team))])))
+      expect(await run({ dimensions: ['Events.id', 'Teams.id'], measures: ['Events.lines'] }, cubes))
+        .toEqual(sorted(events.flatMap(([id, employee, lines]) => teamsOf(Number(employee)).map(team => [id, team, lines]))))
+    })
   })
 
   it('adds up the events of a department when a column of the links leads to them', async () => {
