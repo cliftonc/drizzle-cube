@@ -572,7 +572,7 @@ export class QueryExecutor {
     const filledData = postProcessResultRows(data, query, this.databaseAdapter, cubes, fillByDefault)
 
     // Generate annotations for UI
-    const annotation = buildAnnotations(physicalPlan, query)
+    const annotation = buildAnnotations(physicalPlan, query, cubes)
 
     const { warnings } = optimisedPlan
     const result: QueryResult = {

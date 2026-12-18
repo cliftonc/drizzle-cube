@@ -52,6 +52,14 @@ describe('fillChartRows', () => {
     expect(result[1]['Snapshots.compliantCount']).toBeNull()
   })
 
+  it('keeps observed rows only when the server reports a filter on a measure', () => {
+    // A measure filter drops buckets that had records, so a missing bucket is not an empty one (Looker's allow_fill).
+    const measureFiltered = { ...annotation(true), filteredMeasures: ['Snapshots.compliantCount'] }
+    expect(fillChartRows(rows(), query(), measureFiltered)).toEqual(rows())
+    expect(fillChartRows(rows(), query(true), measureFiltered, { fillMissingDates: true })).toEqual(rows())
+    expect(fillChartRows(rows(), query(), { ...annotation(), filteredMeasures: [] })).toHaveLength(3)
+  })
+
   it('leaves comparison and ungrouped queries alone', () => {
     const compare = {
       ...query(),
