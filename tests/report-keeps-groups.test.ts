@@ -160,6 +160,42 @@ const visitsCube: Cube = defineCube('Visits', {
   measures: count(visits.id)
 })
 
+it.each([
+  ['fullJoin', [[1, 2, 1], [2, 1, 0], [3, 0, 1]]],
+  ['leftJoin', [[1, 2, 1], [2, 1, 0]]],
+  ['innerJoin', [[1, 2, 1]]]
+] as const)('honours %s when merging calls and visits by van', async (mergeStrategy, expected) => {
+  const sqlite = new Database(':memory:')
+  try {
+    // Van 1 has both facts, 2 only calls, 3 only visits in this organisation.
+    sqlite.exec(`
+      create table vans (id integer primary key, organisation_id integer);
+      create table calls (id integer primary key, organisation_id integer, customer_id integer, van_id integer);
+      create table visits (id integer primary key, organisation_id integer, customer_id integer, van_id integer);
+      insert into vans values (1, 1), (2, 1), (3, 1);
+      insert into calls values (1, 1, 1, 1), (2, 1, 1, 1), (3, 1, 1, 2), (4, 2, 1, 3);
+      insert into visits values (1, 1, 1, 1), (2, 1, 1, 3), (3, 2, 1, 2);
+    `)
+    const layer = new SemanticLayerCompiler({
+      drizzle: drizzle(sqlite), engineType: 'sqlite',
+      planOptimiser: {
+        name: 'choose fact merge',
+        optimise(plan) {
+          if (plan.type !== 'query' || plan.source.type !== 'multiFactMerge') throw new Error('Expected a multi-fact report')
+          return { ...plan, source: { ...plan.source, mergeStrategy } }
+        }
+      }
+    })
+    for (const cube of [vansCube, callsCube, visitsCube]) layer.registerCube(cube)
+    const { data } = await layer.execute({
+      dimensions: ['Vans.id'], measures: ['Calls.count', 'Visits.count'], order: { 'Vans.id': 'asc' }
+    }, org1)
+    expect(data.map(row => [row['Vans.id'], row['Calls.count'], row['Visits.count']])).toEqual(expected)
+  } finally {
+    sqlite.close()
+  }
+})
+
 describe.each([
   { scenario: 'with visible rows only', extraRows: '' },
   { scenario: 'with matching rows from another organisation', extraRows: otherOrganisation }

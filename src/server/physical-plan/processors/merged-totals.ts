@@ -34,6 +34,8 @@ export function totalsNames(plans: PhysicalQueryPlan[], cubes: Map<string, Cube>
   }
 }
 
+type MergeStrategy = NonNullable<PhysicalQueryPlan['multiFactMerge']>['mergeStrategy']
+
 /** A CTE with one row per group: the group's keys and the totals of some measures. */
 export interface TotalsGroup {
   alias: string
@@ -90,11 +92,13 @@ function isMeasureFilter(filter: Extract<Filter, { member: string }>, cubes: Map
  * @param ctes - The CTEs that give the totals, in order
  * @param keyColumns - Each key's column in every totals CTE
  * @param keysAlias - A CTE that has every group, when the totals may lack some
+ * @param mergeStrategy - Which fact groups must supply a row for a key to appear
  * @param zeroSums - Whether a group without any record of a cube shows its sums as 0
  */
 export function selectMergedTotals(
-  { ctes, groups, keyColumns, keysAlias, zeroSums, reserve }: {
+  { ctes, groups, keyColumns, keysAlias, zeroSums, reserve, mergeStrategy }: {
     reserve: ReturnType<typeof totalsNames>
+    mergeStrategy?: MergeStrategy
     ctes: any[]
     groups: TotalsGroup[]
     keyColumns: Map<string, string>
@@ -108,7 +112,7 @@ export function selectMergedTotals(
   cubes: Map<string, Cube>
 ): any {
   const alias = reserve('merged')
-  const { rows, totals, columns } = mergeGroups(context, deps, alias, reserve('merged_rows'), groups, keyColumns, keysAlias)
+  const { rows, totals, columns } = mergeGroups(context, deps, alias, reserve('merged_rows'), groups, keyColumns, keysAlias, mergeStrategy)
   const merged = (member: string) => column(alias, columns.get(member)!)
   const filled = (member: string, measure: Measure) => (zeroSums && measure.type === 'sum') || measure.type === 'avg'
     ? sql`coalesce(${merged(member)}, 0)`
@@ -171,7 +175,8 @@ function mergeGroups(
   rowsAlias: string,
   groups: TotalsGroup[],
   keyColumns: Map<string, string>,
-  keysAlias?: string
+  keysAlias?: string,
+  strategy: MergeStrategy = 'fullJoin'
 ) {
   const members = groups.flatMap(group => [...group.totals].map(([member, name]) => ({ member, alias: group.alias, total: column(group.alias, name) })))
   const columns = new Map([
@@ -179,25 +184,33 @@ function mergeGroups(
     ...members.map(({ member }, i) => [member, `total_${i + 1}`] as const)
   ])
   const named = (member: string) => sql.identifier(columns.get(member)!)
-  const someOnlyFilter = groups.some(group => group.onlyFilters)
+  // A group may have zero or NULL totals. Test for a row from the required
+  // sources independently of the values of the measures.
+  const trackSource = strategy !== 'fullJoin' || groups.some(group => group.onlyFilters)
   const untyped = databaseAdapter.getEngineType() === 'databend'
-  const rowsOf = (source: string): SQL => {
+  const rowsOf = (source: string, index: number): SQL => {
     const others = untyped ? [] : groups.filter(group => group.alias !== source).map(group => sql` left join ${sql.identifier(group.alias)} on 1 = 0`)
     const selected = [
       ...[...keyColumns].map(([key, name]) => sql`${column(source, name)} as ${named(key)}`),
       ...members.map(({ member, alias: own, total }) => sql`${untyped && own !== source ? sql`null` : total} as ${named(member)}`),
-      ...(someOnlyFilter ? [sql`${sql.raw(groups.some(group => group.alias === source && group.onlyFilters) ? '0' : '1')} as shown`] : [])
     ]
+    if (trackSource) {
+      const shown = strategy === 'leftJoin' ? source === groups[0].alias : !groups.some(group => group.alias === source && group.onlyFilters)
+      const marker = strategy === 'innerJoin' ? index : Number(shown)
+      selected.push(sql`${sql.raw(String(marker))} as shown`)
+    }
     return sql`select ${sql.join(selected, sql`, `)} from ${sql.identifier(source)}${sql.join(others)}`
   }
   const sources = [...new Set([...(keysAlias && keyColumns.size > 0 ? [keysAlias] : []), ...groups.map(group => group.alias)])]
   const keys = [...keyColumns.keys()].map(named)
   const selected = [...keys.map(key => sql`${key}`), ...members.map(({ member }) => sql`max(${named(member)}) as ${named(member)}`)]
   const groupBy = keys.length > 0 ? sql` group by ${sql.join(keys, sql`, `)}` : sql``
+  const having = strategy === 'innerJoin' ? sql` having count(distinct shown) = ${groups.length}`
+    : trackSource ? sql` having max(shown) = 1` : sql``
   return {
     columns,
     rows: context.db.$with(rowsAlias).as(sql`${sql.join(sources.map(rowsOf), sql` union all `)}`),
-    totals: context.db.$with(alias).as(sql`select ${sql.join(selected, sql`, `)} from ${sql.identifier(rowsAlias)}${groupBy}${someOnlyFilter ? sql` having max(shown) = 1` : sql``}`)
+    totals: context.db.$with(alias).as(sql`select ${sql.join(selected, sql`, `)} from ${sql.identifier(rowsAlias)}${groupBy}${having}`)
   }
 }
 

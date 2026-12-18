@@ -17,7 +17,7 @@ export type GroupQueryBuilder = (
  * shared dimensions, then brought together. Returns null when the plan does not
  * qualify.
  *
- * A group is there when any fact has records in it. The shared cube can have totals
+ * By default a group is there when any fact has records in it. The shared cube can have totals
  * too, for a filter. A filter on a measure applies to
  * the merged totals, so a fact without the group cannot bring it back.
  *
@@ -91,7 +91,7 @@ export function buildMultiFactMergeQuery(
   })
 
   return selectMergedTotals(
-    { ctes: groups.map(group => group.cte), groups, keyColumns, reserve, zeroSums: true },
+    { ctes: groups.map(group => group.cte), groups, keyColumns, reserve, zeroSums: true, mergeStrategy: multiFact.mergeStrategy },
     multiFact.groups[0].queryPlan, query, context, deps, cubes
   )
 }
