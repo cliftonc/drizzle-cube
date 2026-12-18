@@ -131,8 +131,7 @@ function measuresToRegroup(
   const timeJoins = cteBuilder.findTimeJoins(queryPlan)
   const totalled = query.ungrouped ? [] : neededTotals(query, cubes)
   const { aggregateMeasures: aggregates } = categorizeForPostAggregation(totalled, cubes)
-  if (!aggregates.length || aggregates.length !== totalled.length ||
-      measuresInFilters(query.filters, cubes).some(member => isPostAggregationWindow(measureOf(member, cubes)))) {
+  if (cannotRegroup(aggregates, totalled, query, cubes)) {
     const split = timeJoins.find(join => join.canSplit && !groupsByTimeOrKey(join, query))
     if (split) throw refusal({ key: 'server.errors.unsafeTimeJoin', params: { member: `${split.source.cube.name}.${split.timeColumn}` } })
     if (aggregates.length && needsRegrouping(queryPlan, query, cubes, aggregates, context)) {
@@ -146,8 +145,23 @@ function measuresToRegroup(
   // A pre-aggregation that another one joins on a time has a row for every time
   if (timeJoins.length === 0 && !needsRegrouping(queryPlan, query, cubes, totalled, context)) return undefined
 
+  return measuresByCube(totalled)
+}
+
+/**
+ * True when the totals cannot be worked out again over distinct records: none
+ * of them is an aggregate, some are windows, or a filter reads a window. A
+ * window runs over the plan's own groups.
+ */
+function cannotRegroup(aggregates: string[], totalled: string[], query: SemanticQuery, cubes: Map<string, Cube>): boolean {
+  return !aggregates.length || aggregates.length !== totalled.length ||
+    measuresInFilters(query.filters, cubes).some(member => isPostAggregationWindow(measureOf(member, cubes)))
+}
+
+/** The measures of each cube, in the order given. */
+function measuresByCube(measures: string[]): Map<string, string[]> {
   const measured = new Map<string, string[]>()
-  for (const member of totalled) {
+  for (const member of measures) {
     const cubeName = member.split('.')[0]
     measured.set(cubeName, [...(measured.get(cubeName) ?? []), member])
   }
@@ -184,11 +198,8 @@ function needsRegrouping(
   totalled: string[],
   context: QueryContext
 ): boolean {
-  const narrowed = [...cubesFilteredApart(queryPlan, query)]
-  if (narrowed.some(cubeName => totalled.some(member => member.split('.')[0] !== cubeName))) return true
+  if (crossesPreAggregation(queryPlan, query, cubes, totalled)) return true
   const ctes = queryPlan.preAggregationCTEs ?? []
-  if (ctes.length > 0 && totalsOfOtherCubes(query, cubes).length > 0) return true
-  if (filtersAcrossCubes(query).some(filter => ctes.some(cte => cte.cube.name === filter.member.split('.')[0]))) return true
   const grouped = [...query.dimensions ?? [], ...(query.timeDimensions ?? []).map(td => td.dimension)]
   const linksMany = (join: PhysicalQueryPlan['joinCubes'][number]) => join.relationship === 'hasMany' || join.relationship === 'belongsToMany'
   const extraKeys = (cte: PreAggregationCTEInfo) =>
@@ -233,6 +244,20 @@ function needsRegrouping(
   }) ||
     ctes.some(cte => cte.directLink?.required || missesAbsorbed(cte)) ||
     ctes.some(cte => meetsSeveral(cte) ? !readOnce(cte) : (!groupsByKey(cte) || extraKeys(cte)) && !cte.measures.every(member => addsUp(member, cubes)))
+}
+
+/**
+ * True when a total needs what a pre-aggregation keeps apart: the filters of a
+ * cube that run inside its pre-aggregation only (see cubesFilteredApart), the
+ * totals of other cubes in a formula, or a pre-aggregated cube in an `or` group
+ * over several cubes.
+ */
+function crossesPreAggregation(queryPlan: PhysicalQueryPlan, query: SemanticQuery, cubes: Map<string, Cube>, totalled: string[]): boolean {
+  const narrowed = [...cubesFilteredApart(queryPlan, query)]
+  if (narrowed.some(cubeName => totalled.some(member => member.split('.')[0] !== cubeName))) return true
+  const ctes = queryPlan.preAggregationCTEs ?? []
+  if (ctes.length > 0 && totalsOfOtherCubes(query, cubes).length > 0) return true
+  return filtersAcrossCubes(query).some(filter => ctes.some(cte => cte.cube.name === filter.member.split('.')[0]))
 }
 
 /** True when a total over several groups follows from the value of each, for records that are in one group only. */
@@ -360,11 +385,7 @@ function buildCubeTotals(
   const rows = prepareRows(queryPlan)
   const pre = queryPlan.preAggregationCTEs?.find(cte => cte.cube.name === cube.name)
   const key = readOnce ? undefined : getRecordKey(cube, context)
-  // Another cube can need regrouping while a primary MIN or distinct count
-  // already gives the right answer over the original joined rows.
-  const toleratesRepeats = !key && !pre && cube === queryPlan.primaryCube && !hasRowPreservingJoin(queryPlan) &&
-    measures.every(member => !changesWhenRepeated(cube.measures[member.split('.')[1]], false))
-  if (readOnce || toleratesRepeats) {
+  if (readOnce || toleratesRepeats(cube, measures, key, pre, queryPlan)) {
     return [{ alias, totals, keysAlias: alias, ctes: selectGroups(alias, rows, keyColumns, {}, context, selectedTotals) }]
   }
 
@@ -378,12 +399,7 @@ function buildCubeTotals(
     })))
   const totalsOf = (records: any, from: string, target = alias) => context.db.$with(target).as(keys.length > 0 ? records.groupBy(...keys.map(column => at(from, column))) : records)
 
-  const source = resolveCubeBase(cube, context)
-  const base = pre || !key ? source : recordsWithoutRepeatedLinks(source, key, queryPlan, context)
-  const recordLinks = linksOfRecords(key, base)
-  // A direct pre-aggregation already puts each record in one subtotal. Otherwise
-  // a plain join can count it once for every match, even alongside a distinct count.
-  if (recordLinks.length === 0 && (!pre || pre.intermediateJoins?.length)) throw missingRecordKey(cube, measures)
+  const { source, base, recordLinks } = cubeRecords(cube, measures, key, pre, queryPlan, context)
   /** The keys CTE can stand in for a junction the measure reads but the cube does not join. */
   const totalRecords = (group: Omit<BuiltTotals, 'ctes'>, link?: Table) => {
     const from = link ? getTableName(link) : group.keysAlias
@@ -394,19 +410,7 @@ function buildCubeTotals(
   }
 
   if (!pre) {
-    // A measure that reads the junction needs a row per link. A measure of the
-    // same cube that reads only the record must still see that record just once.
-    const own = [base.from, ...(base.joins ?? []).map(({ table }) => table)]
-    const links = queryPlan.joinCubes.map(({ junctionTable }) => junctionTable?.table)
-      .filter((table): table is Table => is(table, Table) && !own.includes(table))
-    const filterLink = links.find(table => reads(source.where, table))
-    const byLink = new Map<Table | undefined, TotalsGroup['totals']>()
-    for (const [member, field] of totals) {
-      const link = links.find(table => reads(selectedTotals[field].sql, table))
-      const members = byLink.get(link) ?? new Map<string, string>()
-      members.set(member, field)
-      byLink.set(link, members)
-    }
+    const { filterLink, byLink } = totalsByLink(source, base, queryPlan, totals, selectedTotals)
     return [...byLink].map(([link, members], i) => {
       const suffix = i === 0 ? '' : `_${i + 1}`
       const group = {
@@ -446,6 +450,69 @@ function buildCubeTotals(
 }
 
 type RecordLink = { column: string; value: AnyColumn | SQL; alwaysSet: boolean }
+
+/**
+ * Another cube can need regrouping while a primary MIN or distinct count
+ * already gives the right answer over the original joined rows.
+ */
+function toleratesRepeats(
+  cube: Cube,
+  measures: string[],
+  key: ReturnType<typeof getRecordKey>,
+  pre: PreAggregationCTEInfo | undefined,
+  queryPlan: PhysicalQueryPlan
+): boolean {
+  return !key && !pre && cube === queryPlan.primaryCube && !hasRowPreservingJoin(queryPlan) &&
+    measures.every(member => !changesWhenRepeated(cube.measures[member.split('.')[1]], false))
+}
+
+/**
+ * The cube's own rows, its records without repeated links, and what tells the
+ * records apart. Throws when nothing does and a plain join would read them.
+ */
+function cubeRecords(
+  cube: Cube,
+  measures: string[],
+  key: ReturnType<typeof getRecordKey>,
+  pre: PreAggregationCTEInfo | undefined,
+  queryPlan: PhysicalQueryPlan,
+  context: QueryContext
+): { source: BaseQueryDefinition; base: BaseQueryDefinition; recordLinks: RecordLink[] } {
+  const source = resolveCubeBase(cube, context)
+  const base = pre || !key ? source : recordsWithoutRepeatedLinks(source, key, queryPlan, context)
+  const recordLinks = linksOfRecords(key, base)
+  // A direct pre-aggregation already puts each record in one subtotal. Otherwise
+  // a plain join can count it once for every match, even alongside a distinct count.
+  if (recordLinks.length === 0 && (!pre || pre.intermediateJoins?.length)) throw missingRecordKey(cube, measures)
+  return { source, base, recordLinks }
+}
+
+/**
+ * The cube's totals by the junction that each reads, and the junction that its
+ * filter reads. A measure that reads the junction needs a row per link. A
+ * measure of the same cube that reads only the record must still see that
+ * record just once.
+ */
+function totalsByLink(
+  source: BaseQueryDefinition,
+  base: BaseQueryDefinition,
+  queryPlan: PhysicalQueryPlan,
+  totals: TotalsGroup['totals'],
+  selectedTotals: SelectionMap
+): { filterLink: Table | undefined; byLink: Map<Table | undefined, TotalsGroup['totals']> } {
+  const own = [base.from, ...(base.joins ?? []).map(({ table }) => table)]
+  const links = queryPlan.joinCubes.map(({ junctionTable }) => junctionTable?.table)
+    .filter((table): table is Table => is(table, Table) && !own.includes(table))
+  const filterLink = links.find(table => reads(source.where, table))
+  const byLink = new Map<Table | undefined, TotalsGroup['totals']>()
+  for (const [member, field] of totals) {
+    const link = links.find(table => reads(selectedTotals[field].sql, table))
+    const members = byLink.get(link) ?? new Map<string, string>()
+    members.set(member, field)
+    byLink.set(link, members)
+  }
+  return { filterLink, byLink }
+}
 
 /**
  * The joined rows already satisfy the cube's filter. Keep one witness per
@@ -489,19 +556,41 @@ function recordsWithoutRepeatedLinks(
   if (!own?.length) return base
   const required: SQL[] = []
   const joins = own.filter(join => {
-    if (join.type === 'right' || join.type === 'full' ||
-        !plan.joinCubes.some(other => other.junctionTable?.table === join.table)) return true
-    const rest = own.filter(other => other !== join)
-    const tables = [base.from, ...rest.map(other => other.table)]
-    // The keys query supplies the matching link for a filter, just as it does for a weighted measure.
-    const filterTables = base.where && is(join.table, Table) && reads(base.where, join.table) ? [...tables, join.table] : tables
-    if (rest.some(other => !filterReadsOnly(other.on, tables)) ||
-        (base.where && !filterReadsOnly(base.where, filterTables)) ||
-        Object.values(key).some(value => !filterReadsOnly(sql`${value}`, tables))) return true
+    if (mustKeepJoin(join, plan) || needsJoin(join, own, base, key)) return true
     if (join.type === 'inner') required.push(exists(context.db.select({ one: sql`1` }).from(join.table).where(join.on)))
     return false
   })
   return joins.length === own.length ? base : { ...base, joins, where: and(base.where, ...required) }
+}
+
+type OwnJoin = NonNullable<BaseQueryDefinition['joins']>[number]
+
+/**
+ * True when the cube keeps one of its own joins whatever reads it: a right or
+ * full join, or a join to a table that is no junction of the plan.
+ */
+function mustKeepJoin(join: OwnJoin, plan: PhysicalQueryPlan): boolean {
+  return join.type === 'right' || join.type === 'full' ||
+    !plan.joinCubes.some(other => other.junctionTable?.table === join.table)
+}
+
+/**
+ * True unless the cube's other joins, its filter and its record key are shown
+ * to read only the cube's other tables (see filterReadsOnly).
+ */
+function needsJoin(
+  join: OwnJoin,
+  own: OwnJoin[],
+  base: BaseQueryDefinition,
+  key: NonNullable<ReturnType<typeof getRecordKey>>
+): boolean {
+  const rest = own.filter(other => other !== join)
+  const tables = [base.from, ...rest.map(other => other.table)]
+  // The keys query supplies the matching link for a filter, just as it does for a weighted measure.
+  const filterTables = base.where && is(join.table, Table) && reads(base.where, join.table) ? [...tables, join.table] : tables
+  return rest.some(other => !filterReadsOnly(other.on, tables)) ||
+    Boolean(base.where && !filterReadsOnly(base.where, filterTables)) ||
+    Object.values(key).some(value => !filterReadsOnly(sql`${value}`, tables))
 }
 
 /** What tells the cube's records apart, with the rows of each that its own joins give. Empty when nothing does. */
@@ -567,24 +656,67 @@ function findCubeReadOnce(
   const joined = joinCubes.filter(({ cube }) => !ctes.some(cte => cte.cube.name === cube.name))
   const many = joined.filter(({ relationship }) => relationship === 'hasMany')
   const once = many.length === 0 ? primaryCube : many[0].cube
-  if (many.length > 1 || !measured.has(once.name) || hasRowPreservingJoin(queryPlan) ||
-      joinCubes.some(({ relationship }) => relationship === 'belongsToMany') ||
-      joined.some(join => comparisonCanRepeat(join, query, cubes, context)) ||
-      joined.some(({ cube }) => cube !== once && joinsOthers(cube))) return undefined
-  if (many.length === 1) {
-    // Each of its records leads to one of the first cube's. A left join also gives rows without a record.
-    const { link, joinType } = many[0]
-    const key = getPrimaryKeyDimensions(primaryCube).map(name => primaryCube.dimensions[name].sql)
-    const toOne = link?.from === primaryCube.name && key.length > 0 && !joinsOthers(primaryCube) && !hasOwnComparison(link.on) &&
-      link.on.every(({ source, target }) => matchesOneValue(source, target)) &&
-      key.every(column => link.on.some(({ source, target }) => source === column || target === column))
-    if (!toOne || (joinType !== 'inner' && !measured.get(once.name)!.every(member => skipsMissingRecords(measureOf(member, cubes)!)))) return undefined
-  }
+  if (many.length > 1 || !measured.has(once.name) ||
+      joinsRepeatRecords(queryPlan, joined, once, query, cubes, context, joinsOthers)) return undefined
+  if (many.length === 1 && !readsManyOnce(primaryCube, many[0], measured.get(once.name)!, cubes, joinsOthers)) return undefined
   const isKey = (cte: PreAggregationCTEInfo, { sql: value }: SQL.Aliased) =>
     cte.joinKeys.some(key => !key.compare && key.targetColumnObj === onlyColumn(value))
   const oneRowEach = ctes.every(cte => cte.joinKeys.every(key => key.compare || !key.sourceColumnObj || !key.targetColumnObj || matchesOneValue(key.sourceColumnObj, key.targetColumnObj)) &&
     (linksByRecordKey(cte, context) || Object.values(cteBuilder.readRecords(cte, query, context, queryPlan).selections).every(column => isKey(cte, column))))
   return oneRowEach ? once : undefined
+}
+
+/**
+ * True when the plan's joins can repeat a record or give rows without one: a
+ * right or full join, a belongsToMany join, a comparison that can match several
+ * records, or a cube other than `once` that joins other tables in its own SQL.
+ */
+function joinsRepeatRecords(
+  queryPlan: PhysicalQueryPlan,
+  joined: PhysicalQueryPlan['joinCubes'],
+  once: Cube,
+  query: SemanticQuery,
+  cubes: Map<string, Cube>,
+  context: QueryContext,
+  joinsOthers: (cube: Cube) => boolean
+): boolean {
+  return hasRowPreservingJoin(queryPlan) ||
+    queryPlan.joinCubes.some(({ relationship }) => relationship === 'belongsToMany') ||
+    joined.some(join => comparisonCanRepeat(join, query, cubes, context)) ||
+    joined.some(({ cube }) => cube !== once && joinsOthers(cube))
+}
+
+/**
+ * True when the plan's rows have each record of the cube that the first cube
+ * has many of once, and a row without a record adds nothing to its totals.
+ */
+function readsManyOnce(
+  primaryCube: Cube,
+  { link, joinType }: PhysicalQueryPlan['joinCubes'][number],
+  measures: string[],
+  cubes: Map<string, Cube>,
+  joinsOthers: (cube: Cube) => boolean
+): boolean {
+  // Each of its records leads to one of the first cube's. A left join also gives rows without a record.
+  return leadsToOneRecord(primaryCube, link, joinsOthers) &&
+    (joinType === 'inner' || measures.every(member => skipsMissingRecords(measureOf(member, cubes)!)))
+}
+
+/**
+ * True when each record at the other end of `link` leads to one of the first
+ * cube's: the link goes from the first cube, compares columns that match one
+ * value each and covers its whole primary key, and the first cube joins no
+ * other table in its own SQL.
+ */
+function leadsToOneRecord(
+  primaryCube: Cube,
+  link: PhysicalQueryPlan['joinCubes'][number]['link'],
+  joinsOthers: (cube: Cube) => boolean
+): boolean {
+  const key = getPrimaryKeyDimensions(primaryCube).map(name => primaryCube.dimensions[name].sql)
+  return link?.from === primaryCube.name && key.length > 0 && !joinsOthers(primaryCube) && !hasOwnComparison(link.on) &&
+    link.on.every(({ source, target }) => matchesOneValue(source, target)) &&
+    key.every(column => link.on.some(({ source, target }) => source === column || target === column))
 }
 
 /** True when a joined row without a record of the measure's cube adds nothing to the total. */
