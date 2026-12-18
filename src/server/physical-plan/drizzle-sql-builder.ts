@@ -417,27 +417,18 @@ export class DrizzleSqlBuilder {
     // Individual simple filters within logical filters are still cached for deduplication.
     if ('and' in filter || 'or' in filter) {
       const logicalFilter = filter as LogicalFilter
-
-      if (logicalFilter.and) {
-        const conditions = logicalFilter.and
+      const each = (filters: Filter[], combine: typeof and): SQL | null => {
+        const conditions = filters
           .map(f => this.processFilter(f, cubes, context, filterType, queryPlan))
           .filter((condition): condition is SQL => condition !== null)
-        return conditions.length > 0 ? and(...conditions) as SQL : null
+        return conditions.length > 0 ? combine(...conditions) as SQL : null
       }
 
+      if (logicalFilter.and) return each(logicalFilter.and, and)
+
       if (logicalFilter.or) {
-        const cubeNames = new Set(flattenFilters([filter]).map(({ member }) => member.split('.')[0]))
-        if (filterType === 'where' && cubeNames.size > 1) {
-          // A pre-aggregation has one cube's records. The joined rows test the group.
-          if ([...cubeNames].some(name => !cubes.has(name))) return null
-          if ([...cubeNames].some(name => this.cubeIsInCTE(name, queryPlan))) {
-            return this.buildTestedFilter(logicalFilter, cubes, context, queryPlan)
-          }
-        }
-        const conditions = logicalFilter.or
-          .map(f => this.processFilter(f, cubes, context, filterType, queryPlan))
-          .filter((condition): condition is SQL => condition !== null)
-        return conditions.length > 0 ? or(...conditions) as SQL : null
+        const acrossCubes = filterType === 'where' ? this.orAcrossPreAggregation(logicalFilter, cubes, context, queryPlan) : undefined
+        return acrossCubes !== undefined ? acrossCubes : each(logicalFilter.or, or)
       }
     }
 
@@ -478,6 +469,25 @@ export class DrizzleSqlBuilder {
 
     // Skip if this filter doesn't match the type we're processing
     return null
+  }
+
+  /**
+   * An or over several cubes where one is pre-aggregated. A pre-aggregation has
+   * one cube's records, so the joined rows test the group. Null when a cube is out
+   * of scope here, and undefined when each branch applies on its own.
+   */
+  private orAcrossPreAggregation(
+    filter: LogicalFilter,
+    cubes: Map<string, Cube>,
+    context: QueryContext,
+    queryPlan?: PhysicalQueryPlan
+  ): SQL | null | undefined {
+    const cubeNames = [...new Set(flattenFilters([filter]).map(({ member }) => member.split('.')[0]))]
+    if (cubeNames.length < 2) return undefined
+    if (cubeNames.some(name => !cubes.has(name))) return null
+    return cubeNames.some(name => this.cubeIsInCTE(name, queryPlan))
+      ? this.buildTestedFilter(filter, cubes, context, queryPlan)
+      : undefined
   }
 
   /**
