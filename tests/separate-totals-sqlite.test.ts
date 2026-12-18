@@ -1431,6 +1431,71 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
       .toEqual([])
   })
 
+  // Beta 1 has no Alpha, Beta 2 has Alphas with g 0 and 1, Beta 5 has one with no g. Alpha 9 is
+  // another tenant's. Of the left joined rows, (B1, none) and (B5, A5) have no Alpha.g.
+  it.each([false, true])('keeps a parent for notSet on its children only when a joined row passes (inverse declared: %s)', async inverse => {
+    const beta = sqliteTable('beta', { id: integer().primaryKey(), org: integer(), g: integer() })
+    const alpha = sqliteTable('alpha', { id: integer().primaryKey(), org: integer(), g: integer(), v: integer(), beta: integer() })
+    db.exec(`
+      CREATE TABLE beta (id INTEGER PRIMARY KEY, org INTEGER, g INTEGER);
+      CREATE TABLE alpha (id INTEGER PRIMARY KEY, org INTEGER, g INTEGER, v INTEGER, beta INTEGER);
+      INSERT INTO beta VALUES (1, 1, 1), (2, 1, 0), (5, 1, 2);
+      INSERT INTO alpha VALUES (2, 1, 0, 0, 2), (3, 1, 1, 8, 2), (5, 1, NULL, 4, 5), (9, 2, NULL, 100, 2);
+    `)
+    layer = newLayer()
+    layer.registerCube(defineCube('Beta', {
+      sql: ctx => ({ from: beta, where: eq(beta.org, Number(ctx.securityContext.org)) }),
+      dimensions: {
+        id: { name: 'id', type: 'number', sql: beta.id, primaryKey: true },
+        g: { name: 'g', type: 'number', sql: beta.g }
+      },
+      measures: { count: { name: 'count', type: 'count', sql: beta.id } },
+      joins: { Alpha: { targetCube: 'Alpha', relationship: 'hasMany', sqlJoinType: 'left', on: [{ source: beta.id, target: alpha.beta }] } }
+    }))
+    layer.registerCube(defineCube('Alpha', {
+      sql: ctx => ({ from: alpha, where: eq(alpha.org, Number(ctx.securityContext.org)) }),
+      dimensions: {
+        id: { name: 'id', type: 'number', sql: alpha.id, primaryKey: true },
+        g: { name: 'g', type: 'number', sql: alpha.g },
+        v: { name: 'v', type: 'number', sql: alpha.v }
+      },
+      measures: {
+        count: { name: 'count', type: 'count', sql: alpha.id },
+        sum: { name: 'sum', type: 'sum', sql: alpha.v },
+        max: { name: 'max', type: 'max', sql: alpha.v },
+        values: { name: 'values', type: 'countDistinct', sql: alpha.v }
+      },
+      joins: inverse ? { Beta: { targetCube: 'Beta', relationship: 'belongsTo', on: [{ source: alpha.beta, target: beta.id }] } } : {}
+    }))
+    const empty: Filter = { member: 'Alpha.g', operator: 'notSet', values: [] }
+    const by = (dimension: string, measures: string[], filters: Filter[] = [empty]) =>
+      run({ measures, dimensions: [dimension], filters, order: { [dimension]: 'asc' } })
+    expect(db.prepare(`
+      SELECT b.g AS "Beta.g", max(a.v) AS "Alpha.max", count(a.id) AS "Alpha.count", sum(a.v) AS "Alpha.sum"
+      FROM beta b LEFT JOIN alpha a ON a.beta = b.id AND a.org = 1 WHERE b.org = 1 AND a.g IS NULL GROUP BY b.g ORDER BY b.g
+    `).all()).toEqual([
+      { 'Beta.g': 1, 'Alpha.max': null, 'Alpha.count': 0, 'Alpha.sum': null },
+      { 'Beta.g': 2, 'Alpha.max': 4, 'Alpha.count': 1, 'Alpha.sum': 4 }
+    ])
+
+    expect(await by('Beta.g', ['Alpha.max'])).toEqual([{ 'Beta.g': 1, 'Alpha.max': null }, { 'Beta.g': 2, 'Alpha.max': 4 }])
+    expect(await by('Beta.g', ['Alpha.count'])).toEqual([{ 'Beta.g': 1, 'Alpha.count': 0 }, { 'Beta.g': 2, 'Alpha.count': 1 }])
+    expect(await by('Beta.g', ['Alpha.sum'])).toEqual([{ 'Beta.g': 1, 'Alpha.sum': null }, { 'Beta.g': 2, 'Alpha.sum': 4 }])
+    expect(await by('Beta.g', ['Alpha.max'], [{ or: [empty, { member: 'Alpha.v', operator: 'gt', values: [100] }] }]))
+      .toEqual([{ 'Beta.g': 1, 'Alpha.max': null }, { 'Beta.g': 2, 'Alpha.max': 4 }])
+    expect(await by('Beta.id', ['Alpha.max'])).toEqual([{ 'Beta.id': 1, 'Alpha.max': null }, { 'Beta.id': 5, 'Alpha.max': 4 }])
+    expect(await by('Beta.id', ['Alpha.values'])).toEqual([{ 'Beta.id': 1, 'Alpha.values': 0 }, { 'Beta.id': 5, 'Alpha.values': 1 }])
+    // Already right: with a total of Beta, with a total that does not add up, with a filter that a missing row fails, and without a filter
+    expect(await by('Beta.g', ['Alpha.max', 'Beta.count'])).toEqual([
+      { 'Beta.g': 1, 'Alpha.max': null, 'Beta.count': 1 }, { 'Beta.g': 2, 'Alpha.max': 4, 'Beta.count': 1 }
+    ])
+    expect(await by('Beta.g', ['Alpha.values'])).toEqual([{ 'Beta.g': 1, 'Alpha.values': 0 }, { 'Beta.g': 2, 'Alpha.values': 1 }])
+    expect(await by('Beta.g', ['Alpha.max'], [{ member: 'Alpha.g', operator: 'equals', values: [1] }])).toEqual([{ 'Beta.g': 0, 'Alpha.max': 8 }])
+    expect(await by('Beta.g', ['Alpha.max'], [])).toEqual([
+      { 'Beta.g': 0, 'Alpha.max': 8 }, { 'Beta.g': 1, 'Alpha.max': null }, { 'Beta.g': 2, 'Alpha.max': 4 }
+    ])
+  })
+
   it('distinguishes an unknown fee from a zero fee when a second total repeats the club', async () => {
     const query = { measures: ['Branches.avgBudget', 'Clubs.fees'], dimensions: ['Clubs.id'] }
     const filmFees = async () => (await run(query)).find(row => row['Clubs.id'] === 'film')?.['Clubs.fees']
