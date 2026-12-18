@@ -161,7 +161,11 @@ describe('Window measures over linked measures', () => {
       defineCube('Entries', {
         sql: ctx => ({ from: timeEntries, where: eq(timeEntries.organisationId, org(ctx)) }),
         joins: { Staff: { targetCube: 'Staff', relationship: 'belongsTo', on: [{ source: timeEntries.employeeId, target: employees.id }] } },
-        dimensions: { id: { name: 'id', type: 'number', sql: timeEntries.id, primaryKey: true } },
+        dimensions: {
+          id: { name: 'id', type: 'number', sql: timeEntries.id, primaryKey: true },
+          department: { name: 'department', type: 'number', sql: timeEntries.departmentId },
+          employee: { name: 'employee', type: 'number', sql: timeEntries.employeeId }
+        },
         measures: { hours: { name: 'hours', type: 'sum', sql: timeEntries.hours } }
       }),
       defineCube('Staff', {
@@ -173,13 +177,21 @@ describe('Window measures over linked measures', () => {
         }
       })
     ].map(cube => [cube.name, cube]))
+    const read = async (query: SemanticQuery) => (await executor.execute(throughEntries, query, testSecurityContexts.org1)).data
     const ranked = async (measures: string[]) => {
-      const rows = (await executor.execute(throughEntries, { dimensions: ['Departments.id'], measures }, testSecurityContexts.org1)).data
+      const rows = await read({ dimensions: ['Departments.id'], measures })
       return Object.fromEntries(rows.map(row => [String(row['Departments.id']), [numeric(row['Entries.hours']), numeric(row['Staff.hoursRank'])]]))
     }
-    // Every entry belongs to a visible staff member, so the hours are the entries' own
-    const hours = (await executor.execute(throughEntries, { dimensions: ['Departments.id'], measures: ['Entries.hours'] }, testSecurityContexts.org1)).data
-      .map(row => [String(row['Departments.id']), numeric(row['Entries.hours'])] as const)
+    // Read on one cube each. Every entry belongs to a visible staff member, so joining the
+    // staff for the window leaves out no entry, and a department's hours are its entries' own.
+    const staff = new Set((await read({ dimensions: ['Staff.id'] })).map(row => String(row['Staff.id'])))
+    const entryStaff = (await read({ dimensions: ['Entries.employee'] })).map(row => String(row['Entries.employee']))
+    expect(entryStaff.length).toBeGreaterThan(0)
+    expect(entryStaff.filter(employee => !staff.has(employee))).toEqual([])
+    const hoursOf = new Map((await read({ dimensions: ['Entries.department'], measures: ['Entries.hours'] }))
+      .map(row => [String(row['Entries.department']), numeric(row['Entries.hours'])]))
+    const hours = (await read({ dimensions: ['Departments.id'] }))
+      .map(row => [String(row['Departments.id']), hoursOf.get(String(row['Departments.id'])) ?? null] as const)
     const expected = Object.fromEntries(hours.map(([id, value]) =>
       [id, [value, value === null ? null : 1 + hours.filter(([, other]) => other !== null && other > value).length]]))
     expect(hours.length).toBeGreaterThan(2)
