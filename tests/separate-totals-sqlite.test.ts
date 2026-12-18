@@ -1028,6 +1028,58 @@ describe.skipIf(getTestDatabaseType() !== 'sqlite')('separate totals on known ro
     ])
   })
 
+  it('groups the same members by branch id as by the member branch, and keeps the empty branch', async () => {
+    const m = 'Members.count', b = 'Badges.members', branch = 'Branches.id', id = 'Members.id'
+    const byBranch = [
+      { [branch]: 'empty', [m]: 0, [b]: 0 },
+      { [branch]: 'north', [m]: 2, [b]: 1 },
+      { [branch]: 'south', [m]: 2, [b]: 1 }
+    ]
+    // Each visible branch, its visible members and those of them with a visible badge.
+    expect(db.prepare(`
+      SELECT br.id AS "${branch}", count(DISTINCT mb.id) AS "${m}", count(DISTINCT held.member) AS "${b}"
+      FROM branches br
+      LEFT JOIN members mb ON mb.branch = br.id AND mb.org = 1
+      LEFT JOIN (SELECT aw.member FROM badges bd JOIN awards aw ON aw.badge = bd.id AND aw.org = bd.org WHERE bd.org = 1) held
+        ON held.member = mb.id
+      WHERE br.org = 1 GROUP BY br.id ORDER BY br.id
+    `).all()).toEqual(byBranch)
+    // Members b and d have no badge. The empty branch keeps the group it has when counting members alone.
+    const byMember = [
+      { [id]: null, [branch]: 'empty', [m]: 0, [b]: 0 },
+      { [id]: 'a', [branch]: 'north', [m]: 1, [b]: 1 },
+      { [id]: 'b', [branch]: 'north', [m]: 1, [b]: 0 },
+      { [id]: 'c', [branch]: 'south', [m]: 1, [b]: 1 },
+      { [id]: 'd', [branch]: 'south', [m]: 1, [b]: 0 }
+    ]
+    for (const measures of [[m, b], [b, m]]) {
+      expect(await run({ measures, dimensions: [branch], order: { [branch]: 'asc' } })).toEqual(byBranch)
+      expect(await run({ measures, dimensions: [id, branch], order: { [id]: 'asc' } })).toEqual(byMember)
+      expect(await run({ measures, dimensions: ['Members.branch'], order: { 'Members.branch': 'asc' } })).toEqual(
+        byBranch.slice(1).map(({ [branch]: name, ...totals }) => ({ 'Members.branch': name, ...totals }))
+      )
+    }
+    for (const [dimensions, rows] of [[[branch], byBranch], [[id, branch], byMember]] as const) {
+      expect(await run({ measures: [m], dimensions: [...dimensions], order: { [dimensions[0]]: 'asc' } })).toEqual(
+        rows.map(({ [b]: _, ...row }) => row)
+      )
+    }
+
+    // Declared on one side only, the link keeps the groups of the member count alone:
+    // from branches to their members it keeps the empty branch, from members to their branch it doesn't.
+    for (const declaredOn of ['Branches', 'Members']) {
+      layer = newLayer()
+      registerLibrary(layer, { oneWay: declaredOn === 'Branches' })
+      const branches = layer.getCube('Branches', { org: 1 })
+      if (!branches) throw new Error('Missing branches')
+      if (declaredOn === 'Members') layer.registerCube({ ...branches, joins: {} })
+      const rows = declaredOn === 'Branches' ? byBranch : byBranch.slice(1)
+      const query = { dimensions: [branch], order: { [branch]: 'asc' } } satisfies SemanticQuery
+      expect(await run({ ...query, measures: [m] })).toEqual(rows.map(({ [b]: _, ...row }) => row))
+      for (const measures of [[m, b], [b, m]]) expect(await run({ ...query, measures })).toEqual(rows)
+    }
+  })
+
   it('keeps members whose badge count is zero when filtering the grouped count', async () => {
     expect(await run({
       dimensions: ['Members.id'], measures: ['Members.count', 'Badges.members'], order: { 'Members.id': 'asc' },

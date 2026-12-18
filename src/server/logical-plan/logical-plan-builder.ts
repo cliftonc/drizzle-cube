@@ -62,10 +62,11 @@ function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
  * assignments loses unassigned records and their other children.
  */
 function optionalAssignmentParent(source: Cube, joins: PlannedJoin[], query: SemanticQuery, ctx: QueryContext): Cube | undefined {
-  if (!joins.length || query.ungrouped || query.timeDimensions?.length || measuredCubes(query).size !== joins.length + 1) return
+  if (!joins.length || query.ungrouped || query.timeDimensions?.length) return
 
   // The only step from the assignment must be its lookup. Every other
-  // measure must already use a collection directly on that parent.
+  // measure must already use a collection directly on that parent, and
+  // every other group a cube that the parent looks up.
   if (!joinsParentThenItsCollections(joins, query)) return
 
   // An assignment filter chooses records. A filter on the resulting total
@@ -77,19 +78,34 @@ function optionalAssignmentParent(source: Cube, joins: PlannedJoin[], query: Sem
       link.on.some(key => ownsColumn(join.table, key.source.table)))) return parent.cube
 }
 
-/** Changing the starting cube must only reverse the assignment lookup. */
-function reversesOnlyLookup([lookup, ...collections]: PlannedJoin[], fromParent: PlannedJoin[]): boolean {
-  const assignment = fromParent.find(join => join.target.name === lookup.sourceCubeName)
+/**
+ * Changing the starting cube must only reverse the assignment lookup and, when
+ * the new start is a cube the parent looks up, that lookup.
+ */
+function reversesOnlyLookups([lookup, ...others]: PlannedJoin[], fromStart: PlannedJoin[], start: string): boolean {
+  const assignment = fromStart.find(join => join.target.name === lookup.sourceCubeName)
   if (!assignment?.reversed || assignment.joinDef !== lookup.joinDef) return false
-  return collections.every(join => {
-    const other = fromParent.find(candidate => candidate.target.name === join.target.name)
-    if (!other || other.sourceCubeName !== join.sourceCubeName || other.joinType !== join.joinType ||
-        other.relationship !== join.relationship) return false
-    // A first-hop preference can select the same collection via its inverse lookup.
-    return join.reversed === other.reversed
-      ? join.joinDef === other.joinDef
-      : hasInverseKeys(join.joinDef, other.joinDef)
-  })
+  return others.every(join => join.target.name === start ? reachesParentByInverse(join, fromStart) : keepsJoin(join, fromStart))
+}
+
+/** The new start must reach the parent directly, by the parent's lookup of it read backwards. */
+function reachesParentByInverse(lookupOfStart: PlannedJoin, fromStart: PlannedJoin[]): boolean {
+  const toParent = fromStart.find(candidate => candidate.target.name === lookupOfStart.sourceCubeName)
+  if (toParent?.sourceCubeName !== lookupOfStart.target.name) return false
+  return toParent.reversed !== lookupOfStart.reversed
+    ? toParent.joinDef === lookupOfStart.joinDef
+    : hasInverseKeys(toParent.joinDef, lookupOfStart.joinDef)
+}
+
+/** Every other join must stay as it is from the assignment. */
+function keepsJoin(join: PlannedJoin, fromStart: PlannedJoin[]): boolean {
+  const other = fromStart.find(candidate => candidate.target.name === join.target.name)
+  if (!other || other.sourceCubeName !== join.sourceCubeName || other.joinType !== join.joinType ||
+      other.relationship !== join.relationship) return false
+  // A first-hop preference can select the same collection via its inverse lookup.
+  return join.reversed === other.reversed
+    ? join.joinDef === other.joinDef
+    : hasInverseKeys(join.joinDef, other.joinDef)
 }
 
 export interface LogicalPlanWithAnalysis {
@@ -195,15 +211,13 @@ export class LogicalPlanBuilder {
       ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, query)
       : []
     const parent = optionalAssignmentParent(primaryCube, joinCubes, query, ctx)
-    if (parent) {
-      const fromParent = this.queryPlanner.buildJoinPlanForPrimary(cubes, parent, cubeNames, ctx, query)
-      if (reversesOnlyLookup(joinCubes, fromParent)) {
-        primaryCube = parent
-        joinCubes = fromParent
-        primaryCubeSelection.selectedCube = parent.name
-        primaryCubeSelection.reason = 'optional_assignment'
-        primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
-      }
+    const fromParentSide = parent && this.startWithoutAssignment(cubes, query, ctx, parent, cubeNames, joinCubes)
+    if (fromParentSide) {
+      primaryCube = fromParentSide.start
+      joinCubes = fromParentSide.joins
+      primaryCubeSelection.selectedCube = fromParentSide.start.name
+      primaryCubeSelection.reason = 'optional_assignment'
+      primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
     }
 
     const primaryCubeName = primaryCubeSelection.selectedCube
@@ -215,6 +229,30 @@ export class LogicalPlanBuilder {
     return this.assemblePlan(cubes, query, ctx, {
       cubeNames, primaryCubeSelection, primaryCube, joinPaths: this.describePlannedRoutes(joinPaths, joinCubes), joinCubes
     })
+  }
+
+  /**
+   * Start a query with an optional assignment where the assignment's parent and
+   * the cubes it looks up for groups start without it, so that grouping by such
+   * a cube counts the same records as grouping by the parent's own key to it.
+   *
+   * @param parent - The parent that the assignment looks up
+   * @param joinsFromAssignment - The join plan from the assignment
+   * @returns The new start and its join plan, or undefined when that plan changes more than the reversed lookups
+   */
+  private startWithoutAssignment(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    ctx: QueryContext,
+    parent: Cube,
+    cubeNames: string[],
+    joinsFromAssignment: PlannedJoin[]
+  ): { start: Cube; joins: PlannedJoin[] } | undefined {
+    const grouped = new Set([parent.name, ...(query.dimensions ?? []).map(dimension => dimension.split('.')[0])])
+    const start = cubes.get(this.queryPlanner.analyzePrimaryCube([...grouped], query, cubes, ctx).selectedCube)
+    if (!start) return
+    const joins = this.queryPlanner.buildJoinPlanForPrimary(cubes, start, cubeNames, ctx, query)
+    return reversesOnlyLookups(joinsFromAssignment, joins, start.name) ? { start, joins } : undefined
   }
 
   /**
