@@ -37,6 +37,8 @@ export interface CacheKeyConfig {
  *   `securityContextSerializer` can each hash two tenants identically, so the
  *   security-context hash alone cannot keep differing cube sets apart.
  * @returns Deterministic cache key string
+ * @throws When the security context holds a value with no stable form (see
+ *   {@link serializeSecurityContext}) and no `securityContextSerializer` is set
  */
 export function generateCacheKey(
   query: SemanticQuery,
@@ -56,7 +58,7 @@ export function generateCacheKey(
   if (config.includeSecurityContext !== false) {
     const ctxString = config.securityContextSerializer
       ? config.securityContextSerializer(securityContext)
-      : JSON.stringify(sortObject(securityContext))
+      : serializeSecurityContext(securityContext)
     const ctxHash = strongHash(ctxString)
     key += `:ctx:${ctxHash}`
   }
@@ -241,23 +243,58 @@ function normalizeTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension
 }
 
 /**
- * Recursively sort object keys for deterministic serialization
+ * The security context as JSON that differs whenever a value in it differs, so
+ * two contexts share a cache key only when a cube rule cannot tell them apart.
  *
- * @param obj - Object to sort
- * @returns Object with sorted keys (recursively)
+ * Keys are sorted. A value's `toJSON` is used, as `JSON.stringify` would (a
+ * Date, an id class). Sets and Maps are listed in a stable order, and bigints
+ * and non-finite numbers keep their value.
+ *
+ * @throws When a value has no such form: a function, a symbol, a cycle, or an
+ *   object without `toJSON` whose state is not in its own enumerable properties
  */
-export function sortObject<T>(obj: T): T {
-  if (obj === null || typeof obj !== 'object') return obj
-  if (Array.isArray(obj)) return obj.map(sortObject) as T
+export function serializeSecurityContext(securityContext: SecurityContext): string {
+  return JSON.stringify(stableValue(securityContext, [], new Set()))
+}
 
-  return Object.keys(obj as object)
-    .sort()
-    .reduce((sorted, key) => {
-      ;(sorted as Record<string, unknown>)[key] = sortObject(
-        (obj as Record<string, unknown>)[key]
-      )
-      return sorted
-    }, {} as T)
+function stableValue(value: unknown, path: string[], open: Set<object>): unknown {
+  if (value === null || value === undefined || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : { $number: String(value) }
+  if (typeof value === 'bigint') return { $bigint: value.toString() }
+  if (typeof value !== 'object') throw unstable(path, `a ${typeof value}`)
+  if (open.has(value)) throw unstable(path, 'a cycle')
+  open.add(value)
+  try {
+    const toJSON: unknown = Reflect.get(value, 'toJSON')
+    if (typeof toJSON === 'function') return stableValue(toJSON.call(value), path, open)
+    if (Array.isArray(value)) return value.map((item, index) => stableValue(item, [...path, String(index)], open) ?? null)
+    if (value instanceof Set) return { $set: sortedByJson([...value].map(item => stableValue(item, [...path, '*'], open))) }
+    if (value instanceof Map) {
+      return { $map: sortedByJson([...value].map(([key, item]) => [stableValue(key, [...path, '*'], open), stableValue(item, [...path, String(key)], open)])) }
+    }
+    const prototype: unknown = Object.getPrototypeOf(value)
+    const keys = Object.keys(value).sort()
+    if (prototype !== Object.prototype && prototype !== null && keys.length === 0) {
+      throw unstable(path, 'an object with no toJSON and no own enumerable properties')
+    }
+    const record: Record<string, unknown> = {}
+    for (const key of keys) record[key] = stableValue(Reflect.get(value, key), [...path, key], open)
+    return record
+  } finally {
+    open.delete(value)
+  }
+}
+
+function sortedByJson(values: unknown[]): unknown[] {
+  return values
+    .map(value => [JSON.stringify(value), value] as const)
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([, value]) => value)
+}
+
+function unstable(path: string[], what: string): Error {
+  const at = path.length ? `securityContext.${path.join('.')}` : 'securityContext'
+  return new Error(`${at} is ${what}, which has no stable form for a cache key; set cache.securityContextSerializer to cache these queries`)
 }
 
 /**

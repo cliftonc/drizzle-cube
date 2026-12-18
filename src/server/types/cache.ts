@@ -123,7 +123,11 @@ export interface CacheConfig {
   /**
    * Custom function to extract cacheable parts of security context
    * Use when security context contains non-serializable values
-   * @default Uses JSON.stringify on entire security context
+   * @default The whole security context as JSON with sorted keys, using each
+   * value's toJSON (a Date, an id class) and listing Sets and Maps in a stable
+   * order. A context holding a function, a symbol, a cycle or an object whose
+   * state is hidden has no such form: its queries run uncached and onError
+   * reports a 'get' error.
    */
   securityContextSerializer?: (ctx: SecurityContext) => string
 

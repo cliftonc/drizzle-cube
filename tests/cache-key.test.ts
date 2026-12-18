@@ -64,6 +64,45 @@ describe('generateCacheKey', () => {
     expect(keyA).not.toBe(keyB)
   })
 
+  /** A tenant id held in a class, as an ObjectId or branded id is: its value is private and comes out through toJSON. */
+  class TenantId {
+    readonly #value: number
+    constructor(value: number) { this.#value = value }
+    toJSON() { return this.#value }
+  }
+
+  it.each<[string, SecurityContext, SecurityContext]>([
+    ['a Set', { org: 1, stores: new Set([1]) }, { org: 1, stores: new Set([2]) }],
+    ['a Map', { org: 1, roles: new Map([['store', 1]]) }, { org: 1, roles: new Map([['store', 2]]) }],
+    ['a Date', { org: 1, until: new Date('2024-01-31T00:00:00Z') }, { org: 1, until: new Date('2024-12-31T00:00:00Z') }],
+    ['an id class with toJSON', { tenant: new TenantId(1) }, { tenant: new TenantId(2) }],
+    ['a bigint', { org: 1n }, { org: 2n }],
+    ['a Set inside an object', { scope: { stores: new Set([1]) } }, { scope: { stores: new Set([2]) } }],
+    ['a Set and an array of the same values', { stores: new Set([1]) }, { stores: [1] }]
+  ])('isolates contexts that differ only in %s', (_, first, second) => {
+    expect(generateCacheKey(query, first)).not.toBe(generateCacheKey(query, second))
+  })
+
+  it.each<[string, SecurityContext, SecurityContext]>([
+    ['the order of keys', { org: 1, user: 'u' }, { user: 'u', org: 1 }],
+    ['the order of a Set', { stores: new Set([1, 2]) }, { stores: new Set([2, 1]) }],
+    ['the order of a Map', { roles: new Map([['a', 1], ['b', 2]]) }, { roles: new Map([['b', 2], ['a', 1]]) }],
+    ['two equal Dates', { until: new Date('2024-01-31T00:00:00Z') }, { until: new Date('2024-01-31T00:00:00Z') }]
+  ])('shares a key between contexts that differ only in %s', (_, first, second) => {
+    expect(generateCacheKey(query, first)).toBe(generateCacheKey(query, second))
+  })
+
+  const cycle: SecurityContext = { org: 1 }
+  cycle.self = cycle
+  it.each<[string, SecurityContext]>([
+    ['a function', { org: 1, canSee: () => true }],
+    ['an object whose state is hidden', { tenant: new (class { readonly #id = 1; get id() { return this.#id } })() }],
+    ['a cycle', cycle]
+  ])('gives no key for a context with %s, unless a serializer is set', (_, context) => {
+    expect(() => generateCacheKey(query, context)).toThrow(/no stable form/)
+    expect(generateCacheKey(query, context, { securityContextSerializer: () => 'org:1' })).toContain(':ctx:')
+  })
+
   it('produces the same key for the same query + context', () => {
     const ctx: SecurityContext = { organisationId: 'org-a' }
     expect(generateCacheKey(query, ctx)).toBe(generateCacheKey(query, ctx))

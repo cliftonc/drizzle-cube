@@ -14,7 +14,9 @@ export class QueryResultCache {
 
   /**
    * Returns the cache key when caching is enabled and a provider is configured,
-   * otherwise undefined (which disables lookup and store).
+   * otherwise undefined (which disables lookup and store). A security context
+   * with no stable form also gives undefined, reported through onError as a
+   * skipped read, since a shared key could serve one context another's rows.
    */
   generateKey(
     query: SemanticQuery,
@@ -22,7 +24,12 @@ export class QueryResultCache {
     cubeSetKey?: string
   ): string | undefined {
     if (this.cacheConfig?.enabled !== false && this.cacheConfig?.provider) {
-      return generateCacheKey(query, securityContext, this.cacheConfig, cubeSetKey)
+      try {
+        return generateCacheKey(query, securityContext, this.cacheConfig, cubeSetKey)
+      } catch (error) {
+        this.cacheConfig.onError?.(error instanceof Error ? error : new Error(String(error)), 'get')
+        return undefined
+      }
     }
     return undefined
   }

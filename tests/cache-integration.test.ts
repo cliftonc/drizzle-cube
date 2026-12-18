@@ -11,8 +11,10 @@ import {
   normalizeQuery,
   fnv1aHash
 } from '../src/server'
-import type { CacheConfig, CacheEvent, DatabaseExecutor, SemanticQuery } from '../src/server/types'
-import { createTestDatabaseExecutor } from './helpers/test-database'
+import { inArray } from 'drizzle-orm'
+import { defineCube } from '../src/server/cube-utils'
+import type { CacheConfig, CacheEvent, DatabaseExecutor, SecurityContext, SemanticQuery } from '../src/server/types'
+import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { createTestCubesForCurrentDatabase } from './helpers/test-cubes'
 
 describe('Cache Integration', () => {
@@ -177,6 +179,56 @@ describe('Cache Integration', () => {
       expect(result4.cache?.hit).toBe(true)
 
       expect(cacheEvents.filter((e) => e.type === 'hit')).toHaveLength(2)
+    })
+
+    describe('when a cube rule reads a Set or an id class from the context', () => {
+      /** A tenant id held in a class, as an ObjectId or branded id is: its value is private and comes out through toJSON. */
+      class TenantId {
+        readonly #value: number
+        constructor(value: number) { this.#value = value }
+        toJSON() { return this.#value }
+        valueOf() { return this.#value }
+      }
+      const query: SemanticQuery = { measures: ['Scoped.count'] }
+
+      async function layerWith(cache?: CacheConfig) {
+        const { employees } = await getTestSchema()
+        const layer = new SemanticLayerCompiler({ databaseExecutor, cache })
+        layer.registerCube(defineCube('Scoped', {
+          sql: ctx => {
+            const { orgs, tenant } = ctx.securityContext
+            return { from: employees, where: inArray(employees.organisationId, orgs instanceof Set ? [...orgs].map(Number) : [Number(tenant)]) }
+          },
+          dimensions: { id: { name: 'id', type: 'number', sql: employees.id, primaryKey: true } },
+          measures: { count: { name: 'count', type: 'count', sql: employees.id } }
+        }))
+        return layer
+      }
+
+      it.each<[string, SecurityContext, SecurityContext]>([
+        ['a Set', { orgs: new Set([1]) }, { orgs: new Set([2]) }],
+        ['an id class', { tenant: new TenantId(1) }, { tenant: new TenantId(2) }]
+      ])('serves each context its own rows with %s', async (_, first, second) => {
+        const uncached = await layerWith()
+        const expected = [(await uncached.execute(query, first)).data, (await uncached.execute(query, second)).data]
+        expect(expected[0]).not.toEqual(expected[1])
+
+        const cached = await layerWith({ provider: cacheProvider })
+        expect([(await cached.execute(query, first)).data, (await cached.execute(query, second)).data]).toEqual(expected)
+      })
+
+      it('runs a query uncached when the context has no stable form', async () => {
+        const errors: Array<[string, string]> = []
+        const cached = await layerWith({ provider: cacheProvider, onError: (error, operation) => errors.push([operation, error.message]), onCacheEvent: event => cacheEvents.push(event) })
+        const context = { orgs: new Set([1]), canSee: () => true }
+        const uncached = await layerWith()
+
+        const result = await cached.execute(query, context)
+        expect(result.data).toEqual((await uncached.execute(query, context)).data)
+        expect(result.cache).toBeUndefined()
+        expect(errors).toEqual([['get', expect.stringContaining('securityContext.canSee')]])
+        expect(cacheEvents.filter(event => event.type === 'set')).toHaveLength(0)
+      })
     })
 
     it('should generate different cache keys for different security contexts', () => {
