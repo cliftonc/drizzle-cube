@@ -13,8 +13,10 @@ import { aliasedTable, and, eq, inArray, ne, sql, type SQL } from 'drizzle-orm'
 import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
 import type { Cube, CubeJoin, QueryContext, SemanticQuery } from '../src/server/types'
+import { t } from '../src/i18n/runtime'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
+import { expectRefusedBeforeSql } from './helpers/refused-before-sql'
 
 interface Link { employee: number; team: number; role: string }
 
@@ -222,6 +224,21 @@ describe('One table joined twice in a query', () => {
           { or: [{ member: 'Employees.id', operator: 'gt', values: [0] }, { member: 'Joined.id', operator: 'set', values: [] }] }
         ]
       })).rejects.toThrow(/'Led' and 'Joined'|'Joined' and 'Led'/)
+    })
+
+    it('are refused by name when a filter on one would repeat the un-regrouped total of the other, before any SQL runs', async () => {
+      const people = employeesWith([led, joined])
+      const ranked = defineCube('Employees', {
+        ...people,
+        measures: { ...people.measures, rank: { name: 'rank', type: 'rank', windowConfig: { measure: 'salary', orderBy: [{ field: 'salary', direction: 'desc' }] } } }
+      })
+      const message = t('server.errors.join.totalsRepeatPerLink', { cubeName: 'Joined', otherCube: 'Led', table: 'employee_teams' })
+
+      await expectRefusedBeforeSql([ranked, led[0], joined[0]], {
+        dimensions: ['Employees.id'],
+        measures: ['Led.ids'],
+        filters: [{ member: 'Employees.rank', operator: 'gte', values: [1] }, { member: 'Joined.id', operator: 'set', values: [] }]
+      }, message)
     })
 
     it.skipIf(getTestDatabaseType() !== 'sqlite')('are separate when their rules differ only in a binary value', async () => {

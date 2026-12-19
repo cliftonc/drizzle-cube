@@ -11,8 +11,10 @@ import { describe, it, expect, expectTypeOf, beforeAll, afterAll } from 'vitest'
 import { and, eq, gte, type AnyColumn, type SQL } from 'drizzle-orm'
 import { CTEBuilder, defineCube, DrizzlePlanBuilder, DrizzleSqlBuilder, QueryExecutor } from '../src/server'
 import type { Cube, CubeJoin, JoinCubePlanEntry, QueryContext, SemanticQuery } from '../src/server'
+import { t } from '../src/i18n/runtime'
 import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
+import { expectRefusedBeforeSql } from './helpers/refused-before-sql'
 
 const { departments, employees, employeeTeams, teams, timeEntries } = await getTestSchema()
 const org = (ctx: QueryContext) => ctx.securityContext.organisationId
@@ -169,6 +171,15 @@ describe('Totals over a join with its own comparison', () => {
     expect(keysDeduplication?.multipliedCubeName).toBe('Staff')
     expect(keysDeduplication?.primaryKeyDimensions).toEqual(['id'])
     expect(keysDeduplication?.regularMeasures).toEqual(['Entries.total'])
+  })
+
+  it('refuses a total over the comparison of a cube without a primary key, before any SQL runs', async () => {
+    const cubes = cubesWith('active only', 'equal', 'one')
+    const departmentsCube = cubes.get('Departments')!
+    cubes.set('Departments', { ...departmentsCube, dimensions: { ...departmentsCube.dimensions, id: { ...departmentsCube.dimensions.id, primaryKey: false } } })
+    const message = t('server.errors.join.comparisonNeedsPrimaryKey', { cube: 'Departments', target: 'Staff' })
+
+    await expectRefusedBeforeSql(cubes.values(), { measures: ['Departments.count', 'Staff.pay'] }, message)
   })
 
   describe.each(['one', 'many'] as const)('declared on the %s side', declaredOn => {

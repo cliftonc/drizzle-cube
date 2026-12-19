@@ -21,7 +21,9 @@ import { defineCube } from '../src/server/cube-utils'
 import { QueryExecutor } from '../src/server/executor'
 import type { PlanOptimiser, QueryNode } from '../src/server/logical-plan'
 import type { BaseQueryDefinition, Cube, Filter, QueryContext, SemanticQuery } from '../src/server/types'
+import { t } from '../src/i18n/runtime'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
+import { expectRefusedBeforeSql } from './helpers/refused-before-sql'
 import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 
 const org = integer('org').notNull()
@@ -736,6 +738,20 @@ describe('Measures past a joined cube, on the test engine', () => {
     })
     expect(Object.values(expected).some(value => value > 0)).toBe(true)
     expect(await grouped({ measures: ['Employees.allocatedBudget'], dimensions: ['Departments.name'] })).toEqual(expected)
+  })
+
+  it('refuses a department measure on an employee column, which several employees can supply, before any SQL runs', async () => {
+    const { employees } = await getTestSchema()
+    const departmentsCube = cubes.get('Departments')!
+    const withStaffSalaries: Cube = {
+      ...departmentsCube,
+      measures: { ...departmentsCube.measures, staffSalaries: { name: 'staffSalaries', type: 'sum', sql: employees.salary } }
+    }
+    const member = 'Departments.staffSalaries'
+    const key = 'server.errors.join.measureFromMany'
+
+    await expectRefusedBeforeSql(new Map(cubes).set('Departments', withStaffSalaries).values(), { measures: [member, 'Employees.count'] },
+      t(key, { member, cube: 'Employees' }), [{ code: key, members: [member] }])
   })
 
   it('groups by the cube in between', async () => {
