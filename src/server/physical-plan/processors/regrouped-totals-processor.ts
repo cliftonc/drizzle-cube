@@ -1,6 +1,7 @@
 import { and, type AnyColumn, Column, eq, exists, getTableColumns, getTableName, is, isNull, max, min, Name, or, sql, SQL, StringChunk, sum, Table } from 'drizzle-orm'
 
 import type { TimeJoin } from '../../builders/cte-builder.js'
+import { windowFilterRefusal } from '../../builders/measure-builder.js'
 import { requiresDateMatch } from '../../execution/query-normalizer.js'
 import { getJoinedRowKey, getPrimaryKeyDimensions, getRecordKey, hasOwnComparison, ownsColumn, resolveCubeBase } from '../../cube-utils.js'
 import { categorizeForPostAggregation, isPostAggregationWindow, measureForFilter, measuresInFilters, totalsOfOtherCubes } from '../../measure-classification.js'
@@ -135,9 +136,13 @@ function measuresToRegroup(
     const split = timeJoins.find(join => join.canSplit && !groupsByTimeOrKey(join, query))
     if (split) throw refusal({ key: 'server.errors.unsafeTimeJoin', params: { member: `${split.source.cube.name}.${split.timeColumn}` } })
     if (aggregates.length && needsRegrouping(queryPlan, query, cubes, aggregates, context)) {
-      // Report conflicting links by name before the more general window error.
+      // Report conflicting links by name before the more general window errors. Only the joins
+      // name them: this plan lacks what the regrouped one adds to apply the filters.
       const rows = prepareRows(queryPlan)
-      rows.selectRows(rows.selections)
+      rows.joinRows(rows.selections)
+      // Every plan refuses a filter on a window, so totals queried separately would not help
+      const windowFilter = filteredWindow(query, cubes)
+      if (windowFilter) throw windowFilterRefusal(windowFilter)
       throw refusal({ key: 'server.errors.join.unsafeWindowTotals', params: {}, members: aggregates })
     }
     return undefined
@@ -154,8 +159,12 @@ function measuresToRegroup(
  * window runs over the plan's own groups.
  */
 function cannotRegroup(aggregates: string[], totalled: string[], query: SemanticQuery, cubes: Map<string, Cube>): boolean {
-  return !aggregates.length || aggregates.length !== totalled.length ||
-    measuresInFilters(query.filters, cubes).some(member => isPostAggregationWindow(measureOf(member, cubes)))
+  return !aggregates.length || aggregates.length !== totalled.length || filteredWindow(query, cubes) !== undefined
+}
+
+/** The first window measure that a filter reads. */
+function filteredWindow(query: SemanticQuery, cubes: Map<string, Cube>): string | undefined {
+  return measuresInFilters(query.filters, cubes).find(member => isPostAggregationWindow(measureOf(member, cubes)))
 }
 
 /** The measures of each cube, in the order given. */

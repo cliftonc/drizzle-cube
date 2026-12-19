@@ -352,11 +352,11 @@ export class DrizzlePlanBuilder {
     const allCubes = getCubesFromPlan(queryPlan)
     const selections = buildModifiedSelections(queryPlan, query, context, allCubes, deps)
 
-    const selectRows = (selected: SelectionMap, ctes = cteState.ctes) => {
-      const joins = applyJoins(queryPlan, context, primaryCubeBase, selected, { ...cteState, ctes }, deps)
-      return applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joins, deps)
-    }
-    return { cteState, allCubes, selections, selectRows }
+    const joinRows = (selected: SelectionMap, ctes = cteState.ctes) =>
+      applyJoins(queryPlan, context, primaryCubeBase, selected, { ...cteState, ctes }, deps)
+    const selectRows = (selected: SelectionMap, ctes = cteState.ctes) =>
+      applyRowPredicates(queryPlan, query, context, allCubes, primaryCubeBase, cteState, joinRows(selected, ctes), deps)
+    return { cteState, allCubes, selections, selectRows, joinRows }
   }
 }
 

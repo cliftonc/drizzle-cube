@@ -14,6 +14,7 @@ import { QueryExecutor } from '../src/server/executor'
 import type { Cube, Measure, QueryContext, SemanticQuery } from '../src/server/types'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema } from './helpers/test-database'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
+import { expectRefusedBeforeSql } from './helpers/refused-before-sql'
 
 const { departments, employees, timeEntries } = await getTestSchema()
 const org = (ctx: QueryContext) => ctx.securityContext.organisationId
@@ -352,6 +353,17 @@ describe('Window measures against a reference', () => {
     ])('a filter on a window, %s', async (_name, query, from) => {
       const member = (query.filters![0] as { member: string }).member
       await expect(read(query, from)).rejects.toThrow(t('server.validation.query.windowFilterNotSupported', { member }))
+    })
+
+    // An `or` over the pre-aggregated cube and another needs every total regrouped, which a window
+    // filter rules out. Every cube has a primary key, so the `or` itself is not what fails.
+    it('a filter on a window, beside an or group over cubes', async () => {
+      const either = { or: [{ member: 'Staff.active', operator: 'equals' as const, values: [true] }, { member: 'Departments.id', operator: 'equals' as const, values: [1] }] }
+      await expectRefusedBeforeSql(cubes.values(), {
+        dimensions: ['Departments.id'], measures: ['Staff.count'], filters: [...atMost('Staff.own_rank', 2), either]
+      }, t('server.validation.query.windowFilterNotSupported', { member: 'Staff.own_rank' }), [
+        { code: 'server.validation.query.windowFilterNotSupported', members: ['Staff.own_rank'] }
+      ])
     })
 
     it.each<[string, SemanticQuery]>([

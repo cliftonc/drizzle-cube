@@ -46,6 +46,8 @@ export interface PreparedRows {
   selections: SelectionMap
   /** Selects from the filtered rows. Names the plan's CTEs in the query unless given others. */
   selectRows: (selected: SelectionMap, ctes?: any[]) => any
+  /** Joins the plan's cubes along its routes, refusing links that conflict, without the query's filters. */
+  joinRows: (selected: SelectionMap) => JoinBuildState
 }
 
 /**
