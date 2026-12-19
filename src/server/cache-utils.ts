@@ -255,9 +255,11 @@ export class UnstableSecurityContextError extends Error {
  * The security context as JSON that differs whenever a value in it differs, so
  * two contexts share a cache key only when a cube rule cannot tell them apart.
  *
- * Keys are sorted. A value's `toJSON` is used, as `JSON.stringify` would (a
- * Date, an id class). Sets and Maps are listed in a stable order, and bigints
- * and non-finite numbers keep their value.
+ * Keys are sorted. An object with `toJSON` (a Date, an id class) is written as
+ * what `toJSON` returns together with its own enumerable fields, since
+ * `toJSON` can leave out a field that a cube rule reads. Sets and Maps are
+ * listed in a stable order, and bigints and non-finite numbers keep their
+ * value.
  *
  * Without `toJSON`, an object must hold all its state where this form reads
  * it: a plain or prototype-less object in its own enumerable string keys, an
@@ -300,20 +302,26 @@ function stablePrimitive(value: unknown, path: string[]): unknown {
 }
 
 function stableObject(value: object, path: string[], open: Set<object>): unknown {
+  const item = (each: unknown, key: string) => stableValue(each, [...path, key], open)
   const toJSON: unknown = Reflect.get(value, 'toJSON')
   if (typeof toJSON === 'function') {
     const json: unknown = toJSON.call(value)
     if (json === value) throw unstable(path, 'an object whose toJSON returns the object itself')
-    return stableValue(json, path, open)
+    // toJSON can leave out a field that a cube rule reads, such as the tenant id
+    const fields = Object.keys(value).filter(key => key !== 'toJSON')
+    return Object.fromEntries([['$toJSON', stableValue(json, path, open)], ...stableFields(value, fields, item)])
   }
   const unread = unreadState(value)
   if (unread) throw unstable(path, unread)
-  const item = (each: unknown, key: string) => stableValue(each, [...path, key], open)
   if (Array.isArray(value)) return value.map((each, index) => item(each, String(index)) ?? null)
   if (value instanceof Set) return { $set: sortedByJson([...value].map(each => item(each, '*'))) }
   if (value instanceof Map) return { $map: sortedByJson([...value].map(([key, each]) => [stableMapKey(key, [...path, '*']), item(each, String(key))])) }
-  // A key starting with $ gets one more, so no plain object writes a Set, Map, bigint or number's form
-  return Object.fromEntries(Object.keys(value).sort().map(key => [key.startsWith('$') ? `$${key}` : key, item(Reflect.get(value, key), key)]))
+  return Object.fromEntries(stableFields(value, Object.keys(value), item))
+}
+
+/** A key starting with $ gets one more, so no plain key writes the form of a Set, Map, bigint, number or toJSON. */
+function stableFields(value: object, keys: string[], item: (each: unknown, key: string) => unknown): Array<[string, unknown]> {
+  return keys.sort().map(key => [key.startsWith('$') ? `$${key}` : key, item(Reflect.get(value, key), key)])
 }
 
 /** Why reading an object without toJSON would miss some of its state, if it would. */

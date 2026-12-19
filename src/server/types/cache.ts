@@ -123,8 +123,9 @@ export interface CacheConfig {
   /**
    * Custom function to extract cacheable parts of security context
    * Use when security context contains non-serializable values
-   * @default The whole security context as JSON with sorted keys, using each
-   * value's toJSON (a Date, an id class) and listing Sets and Maps in a stable
+   * @default The whole security context as JSON with sorted keys, writing an
+   * object with toJSON (a Date, an id class) as what toJSON returns together
+   * with its own enumerable fields, and listing Sets and Maps in a stable
    * order. A context with no such form gets no cache key: its queries run
    * uncached, and onError reports a 'get' error for each one. That is a context
    * holding a function, a symbol, a cycle, an object used as a Map key, or an
@@ -134,7 +135,8 @@ export interface CacheConfig {
    * Maps), or an object with non-enumerable or symbol keys. Earlier releases
    * cached these contexts and left that state out of the key, so two tenants
    * could share cached rows. To cache them again, give the class a toJSON that
-   * returns its tenant fields, or set this serializer. A Proxy cannot be told
+   * returns its tenant fields and keep its own enumerable fields to values with
+   * such a form, or set this serializer. A Proxy cannot be told
    * apart from the object it wraps, so the key reads what its traps return.
    */
   securityContextSerializer?: (ctx: SecurityContext) => string

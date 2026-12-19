@@ -113,6 +113,67 @@ describe('generateCacheKey', () => {
     expect(generateCacheKey(query, context)).toBe('drizzle-cube:query:09bb47e65a7126b5bd423adb97b8ce93:ctx:ba0b14b885f5c780bc8f071c41df5e6c')
   })
 
+  it('keeps the key it gave a context with a Set, Map, bigint, NaN, $ key or prototype-less object', () => {
+    // From 0e3fc6ed, before an object with toJSON was keyed by its own fields too
+    const bare: SecurityContext = Object.assign(Object.create(null), { org: 'o' })
+    const context: SecurityContext = { org: 1n, stores: new Set([2, 1]), roles: new Map([['b', 2], ['a', 1]]), ratio: Number.NaN, cap: Number.POSITIVE_INFINITY, $set: [1], scope: { region: 'EU', none: null, tags: ['x', 'y'], bare } }
+    expect(generateCacheKey(query, context)).toBe('drizzle-cube:query:09bb47e65a7126b5bd423adb97b8ce93:ctx:6a24f321c0fc8f3a019dc824b923879e')
+  })
+
+  /** A context class whose JSON holds the user but not the tenant that a cube rule reads. */
+  class UserJson {
+    [key: string]: unknown
+    constructor(public organisationId: string, public userId: string) {}
+    toJSON() { return { userId: this.userId } }
+  }
+  /** A context class whose JSON names its kind only. */
+  class ConstantJson {
+    [key: string]: unknown
+    constructor(public organisationId: string) {}
+    toJSON() { return 'session' }
+  }
+  /** A context class whose JSON adds a private tenant id to its public field. */
+  class PrivateOrgJson {
+    [key: string]: unknown
+    readonly #org: string
+    constructor(org: string, public userId: string) { this.#org = org }
+    toJSON() { return { org: this.#org, userId: this.userId } }
+  }
+  const ownToJSON = (org: string): SecurityContext => ({ org, toJSON: () => ({ kind: 'session' }) })
+
+  it.each<[string, SecurityContext, SecurityContext]>([
+    ['a toJSON that leaves the tenant out', new UserJson('org-a', 'u1'), new UserJson('org-b', 'u1')],
+    ['a toJSON that returns a constant', new ConstantJson('org-a'), new ConstantJson('org-b')],
+    ['a toJSON that returns a constant, in a field', { session: new ConstantJson('org-a') }, { session: new ConstantJson('org-b') }],
+    ['an own toJSON on a plain object', ownToJSON('org-a'), ownToJSON('org-b')]
+  ])('isolates contexts whose own fields differ behind %s', (_, first, second) => {
+    expect(generateCacheKey(query, first)).not.toBe(generateCacheKey(query, second))
+  })
+
+  it('keys a toJSON that returns more than its own fields by both', () => {
+    const key = (context: SecurityContext) => generateCacheKey(query, context)
+    expect(key(new PrivateOrgJson('org-a', 'u1'))).not.toBe(key(new PrivateOrgJson('org-b', 'u1')))
+    expect(key(new PrivateOrgJson('org-a', 'u1'))).not.toBe(key({ userId: 'u1' }))
+    expect(key(new PrivateOrgJson('org-a', 'u1'))).not.toBe(key({ org: 'org-a', userId: 'u1' }))
+    expect(key(new PrivateOrgJson('org-a', 'u1'))).toBe(key(new PrivateOrgJson('org-a', 'u1')))
+  })
+
+  it.each<[string, SecurityContext, SecurityContext]>([
+    ['a toJSON that leaves the tenant out', new UserJson('org-a', 'u1'), { userId: 'u1' }],
+    ['an id class', { tenant: new TenantId(1) }, { tenant: 1 }],
+    ['an id class, as the key writes it', { tenant: new TenantId(1) }, { tenant: { $toJSON: 1 } }]
+  ])('isolates %s from the plain value it writes', (_, first, second) => {
+    expect(generateCacheKey(query, first)).not.toBe(generateCacheKey(query, second))
+  })
+
+  it.each<[string, SecurityContext, string]>([
+    ['a function', { session: new (class { canSee = () => true; toJSON() { return 'session' } })() }, 'securityContext.session.canSee is a function'],
+    ['a class without toJSON', { session: new (class { auth = new (class { readonly #org = 1; get org() { return this.#org } })(); toJSON() { return 'session' } })() }, 'securityContext.session.auth is an object with no toJSON whose prototype is not Object.prototype or null']
+  ])('gives no key for a toJSON class whose own fields hold %s, unless a serializer is set', (_, context, reason) => {
+    expect(() => generateCacheKey(query, context)).toThrow(`${reason}, which has no stable form`)
+    expect(generateCacheKey(query, context, { securityContextSerializer: () => 'org:1' })).toContain(':ctx:')
+  })
+
   /** A session as an auth library builds it: a public field, and the tenant id private behind a getter. */
   class Session {
     readonly #org: number
