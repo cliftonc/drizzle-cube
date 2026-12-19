@@ -24,6 +24,7 @@ import {
 } from '../../stores/notebookStore.js'
 import NotebookCanvas from './NotebookCanvas.js'
 import AgentChatPanel from './AgentChatPanel.js'
+import type { ChatInputActionProps } from './ChatInput.js'
 import { useNotebookAutosave } from './useNotebookAutosave.js'
 import { useNotebookLayout } from '../../hooks/useNotebookLayout.js'
 import { getChartTypeIcon, getIcon } from '../../icons/registry.js'
@@ -60,7 +61,14 @@ export interface AgenticNotebookProps {
   className?: string
   /** Initial prompt to auto-send on mount */
   initialPrompt?: string
+  /**
+   * Optional host control, rendered in the chat composer bar between the textarea and the Send or Stop button.
+   * Use it for a dictation button, a prompt picker or an attachment trigger.
+   */
+  renderInputAction?: (props: ChatInputActionProps) => ReactNode
 }
+
+export type { ChatInputActionProps }
 
 /**
  * Collapsed strip showing notebook block icons (shown in narrow mode when chat is expanded)
@@ -176,6 +184,7 @@ function AgenticNotebookInner({
   loadingComponent,
   className,
   initialPrompt,
+  renderInputAction,
 }: Omit<AgenticNotebookProps, 'config'>) {
   const [dividerPosition, setDividerPosition] = useState(60) // 60% left, 40% right
   const dividerContainerRef = useRef<HTMLDivElement | null>(null)
@@ -301,6 +310,7 @@ function AgenticNotebookInner({
       onScore={onScore}
       loadingComponent={loadingComponent}
       initialPrompt={initialPrompt}
+      renderInputAction={renderInputAction}
     />
   )
 

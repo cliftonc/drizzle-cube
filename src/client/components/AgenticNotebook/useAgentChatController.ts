@@ -137,6 +137,8 @@ export function useAgentChatController({
   // Reads messages/isStreaming/sessionId from refs to avoid recreating on every text delta
   const doSend = useCallback((content: string) => {
     if (!content || isStreamingRef.current) return
+    // The ref syncs from the store only on the next render. Set it now, so a second call in the same tick does not send again.
+    isStreamingRef.current = true
 
     needsNewMessageRef.current = false
 
