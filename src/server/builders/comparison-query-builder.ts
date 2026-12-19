@@ -13,6 +13,7 @@ import type {
   SemanticQuery,
   TimeDimension,
   QueryResult,
+  QueryWarning,
   TimeGranularity,
   PeriodComparisonMetadata
 } from '../types/index.js'
@@ -238,6 +239,7 @@ export class ComparisonQueryBuilder {
     granularity: TimeGranularity
   ): QueryResult {
     const allData: ComparisonResultRow[] = []
+    const warnings = new Map<string, QueryWarning>()
     let mergedAnnotation = {
       measures: {} as Record<string, any>,
       dimensions: {} as Record<string, any>,
@@ -256,6 +258,11 @@ export class ComparisonQueryBuilder {
         granularity
       )
       allData.push(...rowsWithMetadata)
+
+      // A warning can recur in every period, but the same code may concern different cubes or measures.
+      for (const warning of result.warnings ?? []) {
+        warnings.set(JSON.stringify(warning, Object.keys(warning).sort()), warning)
+      }
 
       // Merge annotations (they should be the same across periods)
       mergedAnnotation = {
@@ -279,6 +286,7 @@ export class ComparisonQueryBuilder {
 
     return {
       data: allData,
+      ...(warnings.size > 0 && { warnings: [...warnings.values()] }),
       annotation: {
         ...mergedAnnotation,
         periods: periodMetadata

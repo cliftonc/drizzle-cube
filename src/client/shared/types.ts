@@ -73,6 +73,7 @@ export interface QueryWarning {
 // ============================================================================
 
 export type PrimaryCubeSelectionReason =
+  | 'measured_cube'
   | 'most_dimensions'
   | 'most_connected'
   | 'alphabetical_fallback'

@@ -16,8 +16,10 @@
 import type { Cube, QueryContext, PhysicalQueryPlan, QueryWarning, Measure, ExistenceJoin } from '../types/index.js'
 import type { QueryAnalysis, PreAggregationAnalysis, PrimaryCubeAnalysis, JoinPathAnalysis } from '../types/analysis.js'
 import type { SemanticQuery } from '../types/query.js'
+import { ownsColumn, resolveCubeBase } from '../cube-utils.js'
+import { flattenFilters } from '../filter-cache.js'
 import type { LogicalPlanner } from './logical-planner.js'
-import { hasPostAggregationWindows } from '../measure-classification.js'
+import { hasPostAggregationWindows, measureForFilter, selectWindowMembers, withFormulaTotals } from '../measure-classification.js'
 import { t } from '../../i18n/runtime.js'
 import {
   buildMeasureRefs,
@@ -43,14 +45,9 @@ import type {
 } from './types.js'
 import { detectMultiFactMerge, multiFactFilterDiagnostic } from './multi-fact-merge.js'
 import { refusal } from '../validation-diagnostic.js'
-import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, followPreAggregations, multipliesRows, type ExistenceSplit } from './existence-joins.js'
-import { measuredCubes } from './planner-utils.js'
-
-/** The joins that lead from the primary cube to a cube in a join plan, in order. */
-function routeTo(joins: PlannedJoin[], cubeName: string): PlannedJoin[] {
-  const join = joins.find(candidate => candidate.target.name === cubeName)
-  return join ? [...routeTo(joins, join.sourceCubeName), join] : []
-}
+import { splitExistenceFilters, detachExistenceJoins, listExistenceJoins, multipliesRows, type ExistenceSplit } from './existence-joins.js'
+import { hasInverseKeys, measuredCubes, routeTo } from './planner-utils.js'
+import { filtersAssignments, joinsParentThenItsCollections } from './optional-assignment.js'
 
 /** True when two routes use the same join definitions in the same direction. */
 function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
@@ -58,6 +55,57 @@ function sameRoute(route: PlannedJoin[], other: PlannedJoin[]): boolean {
     join.joinDef === other[index].joinDef && join.reversed === other[index].reversed &&
     join.sourceCubeName === other[index].sourceCubeName && join.target.name === other[index].target.name
   )
+}
+
+/**
+ * For totals and groups defined by the parent, starting from optional
+ * assignments loses unassigned records and their other children.
+ */
+function optionalAssignmentParent(source: Cube, joins: PlannedJoin[], query: SemanticQuery, ctx: QueryContext): Cube | undefined {
+  if (!joins.length || query.ungrouped || query.timeDimensions?.length) return
+
+  // The only step from the assignment must be its lookup. Every other
+  // measure must already use a collection directly on that parent, and
+  // every other group a cube that the parent looks up.
+  if (!joinsParentThenItsCollections(joins, query)) return
+
+  // An assignment filter chooses records. A filter on the resulting total
+  // must also see groups with zero assignments.
+  if (filtersAssignments(source, query)) return
+
+  const [{ joinDef: link, target: parent }] = joins
+  if (resolveCubeBase(source, ctx).joins?.some(join => (join.type ?? 'left') === 'left' &&
+      link.on.some(key => ownsColumn(join.table, key.source.table)))) return parent.cube
+}
+
+/**
+ * Changing the starting cube must only reverse the assignment lookup and, when
+ * the new start is a cube the parent looks up, that lookup.
+ */
+function reversesOnlyLookups([lookup, ...others]: PlannedJoin[], fromStart: PlannedJoin[], start: string): boolean {
+  const assignment = fromStart.find(join => join.target.name === lookup.sourceCubeName)
+  if (!assignment?.reversed || assignment.joinDef !== lookup.joinDef) return false
+  return others.every(join => join.target.name === start ? reachesParentByInverse(join, fromStart) : keepsJoin(join, fromStart))
+}
+
+/** The new start must reach the parent directly, by the parent's lookup of it read backwards. */
+function reachesParentByInverse(lookupOfStart: PlannedJoin, fromStart: PlannedJoin[]): boolean {
+  const toParent = fromStart.find(candidate => candidate.target.name === lookupOfStart.sourceCubeName)
+  if (toParent?.sourceCubeName !== lookupOfStart.target.name) return false
+  return toParent.reversed !== lookupOfStart.reversed
+    ? toParent.joinDef === lookupOfStart.joinDef
+    : hasInverseKeys(toParent.joinDef, lookupOfStart.joinDef)
+}
+
+/** Every other join must stay as it is from the assignment. */
+function keepsJoin(join: PlannedJoin, fromStart: PlannedJoin[]): boolean {
+  const other = fromStart.find(candidate => candidate.target.name === join.target.name)
+  if (!other || other.sourceCubeName !== join.sourceCubeName || other.joinType !== join.joinType ||
+      other.relationship !== join.relationship) return false
+  // A first-hop preference can select the same collection via its inverse lookup.
+  return join.reversed === other.reversed
+    ? join.joinDef === other.joinDef
+    : hasInverseKeys(join.joinDef, other.joinDef)
 }
 
 export interface LogicalPlanWithAnalysis {
@@ -102,24 +150,47 @@ export class LogicalPlanBuilder {
     query: SemanticQuery,
     ctx: QueryContext
   ): LogicalPlanWithAnalysis {
+    const requested = selectWindowMembers(query, cubes)
+    const planned = this.planMembers(cubes, withFormulaTotals(requested, cubes), ctx)
+    const measures = planned.plan.measures.filter(measure => requested.measures?.includes(measure.name))
+    return { ...planned, plan: { ...planned.plan, measures } }
+  }
+
+  private planMembers(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    ctx: QueryContext
+  ): LogicalPlanWithAnalysis {
     const unappliedFilter = multiFactFilterDiagnostic(query, cubes)
     if (unappliedFilter) {
       throw refusal(unappliedFilter)
     }
 
+    return this.planFilterOnlyCubesAsExistence(cubes, query, ctx) ?? this.planRowLevel(cubes, query, ctx)
+  }
+
+  /**
+   * Plan the filters on cubes that only filters read as existence tests.
+   *
+   * @returns The plan, or null when no cube is read only by filters or the filters cannot be tested apart
+   */
+  private planFilterOnlyCubesAsExistence(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    ctx: QueryContext
+  ): LogicalPlanWithAnalysis | null {
     const split = splitExistenceFilters(cubes, query, ctx)
     if (!split) {
-      return this.planRowLevel(cubes, query, ctx)
+      return null
     }
-    // A measured cube's own route to a filter-only cube applies only where that cube becomes an
-    // existence check; otherwise the plan uses the routes it would use without that preference.
+    // Prefer the measured record's route only for filters that can be
+    // tested independently of the requested groups and other measures.
     const measured = Array.from(measuredCubes(query))
     const routeTargets = new Set(Array.from(split.filtersByCube.keys()).filter(target => measured.some(name =>
       Object.values(cubes.get(name)?.joins ?? {}).some(join => join.preferredFor?.includes(target))
     )))
     return (routeTargets.size > 0 ? this.planWithExistenceJoins(cubes, query, ctx, split, routeTargets) : null) ??
-      this.planWithExistenceJoins(cubes, query, ctx, split, new Set()) ??
-      this.planRowLevel(cubes, query, ctx)
+      this.planWithExistenceJoins(cubes, query, ctx, split, new Set())
   }
 
   /**
@@ -136,29 +207,67 @@ export class LogicalPlanBuilder {
     query: SemanticQuery,
     ctx: QueryContext
   ): LogicalPlanWithAnalysis {
-    const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(query))
+    const used = this.queryPlanner.analyzeCubeUsage(query)
+    const cubeNames = Array.from(used)
     if (cubeNames.length === 0) {
       throw new Error(t('server.errors.noCubesInQuery'))
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
-    const primaryCubeName = primaryCubeSelection.selectedCube
-    const primaryCube = cubes.get(primaryCubeName)
+    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes, ctx)
+    let primaryCube = cubes.get(primaryCubeSelection.selectedCube)
     if (!primaryCube) {
-      throw new Error(t('server.errors.primaryCubeNotFound', { cubeName: primaryCubeName }))
+      throw new Error(t('server.errors.primaryCubeNotFound', { cubeName: primaryCubeSelection.selectedCube }))
     }
 
+    let joinCubes = cubeNames.length > 1
+      ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, query)
+      : []
+    const parent = optionalAssignmentParent(primaryCube, joinCubes, query, ctx)
+    const fromParentSide = parent && this.startWithoutAssignment(cubes, query, ctx, parent, cubeNames, joinCubes)
+    if (fromParentSide) {
+      primaryCube = fromParentSide.start
+      joinCubes = fromParentSide.joins
+      primaryCubeSelection.selectedCube = fromParentSide.start.name
+      primaryCubeSelection.reason = 'optional_assignment'
+      primaryCubeSelection.explanation = t('server.planner.optionalAssignment')
+    }
+
+    const primaryCubeName = primaryCubeSelection.selectedCube
     const cubesToJoin = cubeNames.filter(name => name !== primaryCubeName)
     const joinPaths = cubesToJoin.map(targetCube =>
       this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, query)
     )
 
-    const joinCubes =
-      cubeNames.length > 1
-        ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, query)
-        : []
+    return this.assemblePlan(cubes, query, ctx, {
+      cubeNames, primaryCubeSelection, primaryCube, joinPaths: this.describePlannedRoutes(joinPaths, joinCubes), joinCubes
+    })
+  }
 
-    return this.assemblePlan(cubes, query, ctx, { cubeNames, primaryCubeSelection, primaryCube, joinPaths, joinCubes })
+  /**
+   * Start a query with an optional assignment where the assignment's parent and
+   * the cubes it looks up start without the assignment's measures, so that the
+   * other measures count the same records as without them, and grouping by such
+   * a cube counts the same records as grouping by the parent's own key to it.
+   *
+   * @param parent - The parent that the assignment looks up
+   * @param joinsFromAssignment - The join plan from the assignment
+   * @returns The new start and its join plan, or undefined when that plan changes more than the reversed lookups
+   */
+  private startWithoutAssignment(
+    cubes: Map<string, Cube>,
+    query: SemanticQuery,
+    ctx: QueryContext,
+    parent: Cube,
+    cubeNames: string[],
+    joinsFromAssignment: PlannedJoin[]
+  ): { start: Cube; joins: PlannedJoin[] } | undefined {
+    const [{ sourceCubeName: assignment }, ...others] = joinsFromAssignment
+    const lookups = others.filter(join => join.relationship === 'belongsTo').map(join => join.target.name)
+    const withoutAssignment = { ...query, measures: query.measures?.filter(measure => measure.split('.')[0] !== assignment) }
+    const start = cubes.get(this.queryPlanner.analyzePrimaryCube([parent.name, ...lookups], withoutAssignment, cubes, ctx).selectedCube)
+    if (!start) return
+    const joins = this.queryPlanner.buildJoinPlanForPrimary(cubes, start, cubeNames, ctx, query)
+    return reversesOnlyLookups(joinsFromAssignment, joins, start.name) ? { start, joins } : undefined
   }
 
   /**
@@ -172,7 +281,7 @@ export class LogicalPlanBuilder {
    * @param ctx - Query context
    * @param split - Filters on filter-only cubes taken out of the query
    * @param existenceCubes - Filter-only cubes a measured cube may reach by its own preferred route
-   * @returns The plan and its decision trace, or null when the query names no used cube, the row-level plan starts from another cube, a filter-only cube is unreachable, needs a row-level join or would lose a restriction of a row-level pre-aggregation, or the plan reads a pre-aggregated, keys-deduplicated or multi-fact source
+   * @returns The plan and its decision trace, or null if the filter path cannot be isolated safely.
    */
   private planWithExistenceJoins(
     cubes: Map<string, Cube>,
@@ -186,7 +295,7 @@ export class LogicalPlanBuilder {
       return null
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(usedCubes, split.query, cubes)
+    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(usedCubes, split.query, cubes, ctx)
     const primaryCubeName = primaryCubeSelection.selectedCube
     const primaryCube = cubes.get(primaryCubeName)
     if (!primaryCube) {
@@ -194,29 +303,27 @@ export class LogicalPlanBuilder {
     }
 
     const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(requestedQuery))
-    const rowLevelPrimary = this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes)
+    const rowLevelPrimary = this.queryPlanner.analyzePrimaryCube(cubeNames, requestedQuery, cubes, ctx)
     if (rowLevelPrimary.selectedCube !== primaryCubeName) {
       return null
     }
-    const analyzeJoinPaths = (routeCubes: Set<string>) => cubeNames
+    const scoredPaths = cubeNames
       .filter(name => name !== primaryCubeName)
-      .map(targetCube => this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, requestedQuery, routeCubes))
-    const joinPaths = analyzeJoinPaths(existenceCubes)
-    if (joinPaths.some(path => !path.pathFound)) {
+      .map(targetCube => this.queryPlanner.analyzeJoinPathForTarget(cubes, primaryCubeName, targetCube, requestedQuery, existenceCubes))
+    if (scoredPaths.some(path => !path.pathFound)) {
       return null
     }
 
     const plannedJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery, existenceCubes)
-    const legacyJoins = existenceCubes.size > 0
-      ? this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
-      : plannedJoins
+    const joinPaths = this.describePlannedRoutes(scoredPaths, plannedJoins)
     // A measured cube's own route to a filter-only cube applies only when every cube whose route
     // changes is such a target. Every other cube, including cubes that measures read, keeps its
-    // route, so nothing row-level hangs below a moved target and it becomes an existence check.
+    // route, so nothing row-level hangs below a moved target.
     let moved: string[] = []
     if (existenceCubes.size > 0) {
+      const otherJoins = this.queryPlanner.buildJoinPlanForPrimary(cubes, primaryCube, cubeNames, ctx, requestedQuery)
       const routedCubes = new Set([...cubeNames, ...split.usedCubes])
-      moved = Array.from(routedCubes).filter(name => !sameRoute(routeTo(plannedJoins, name), routeTo(legacyJoins, name)))
+      moved = Array.from(routedCubes).filter(name => !sameRoute(routeTo(plannedJoins, name), routeTo(otherJoins, name)))
       const measured = measuredCubes(requestedQuery)
       const followsMeasuredRoute = (name: string) => existenceCubes.has(name) && routeTo(plannedJoins, name).some(join =>
         !join.reversed && measured.has(join.sourceCubeName) && (join.joinDef.preferredFor?.includes(name) ?? false)
@@ -225,11 +332,9 @@ export class LogicalPlanBuilder {
         return null
       }
     }
-    const preAggregate = (joins: PlannedJoin[]) => this.queryPlanner.buildPreAggregationCTEs(
-      cubes, primaryCube, joins, requestedQuery, ctx
-    ) ?? []
-    const multiplying = plannedJoins.some(multipliesRows)
-    const rowLevelPreAggregations = multiplying ? preAggregate(plannedJoins) : []
+    const rowLevelPreAggregations = plannedJoins.some(multipliesRows)
+      ? this.queryPlanner.buildPreAggregationCTEs(cubes, primaryCube, plannedJoins, requestedQuery, ctx) ?? []
+      : []
     const detached = detachExistenceJoins(primaryCube, plannedJoins, split.usedCubes, split.filtersByCube, rowLevelPreAggregations, ctx, moved)
     if (!detached) {
       if (existenceCubes.size > 0) return null
@@ -239,11 +344,6 @@ export class LogicalPlanBuilder {
     }
     const detachedJoins = listExistenceJoins(detached.existenceJoins)
     if (moved.some(name => !detachedJoins.some(join => join.cube.name === name))) return null
-    const existenceJoins = followPreAggregations(
-      cubes, legacyJoins, detached.existenceJoins,
-      multiplying && plannedJoins === legacyJoins ? rowLevelPreAggregations : preAggregate(legacyJoins)
-    )
-    if (!existenceJoins) return null
 
     const query: SemanticQuery = { ...split.query, filters: [...(split.query.filters ?? []), ...detached.rowLevelFilters] }
     const planned = this.assemblePlan(cubes, query, ctx, {
@@ -252,10 +352,17 @@ export class LogicalPlanBuilder {
       primaryCube,
       joinPaths,
       joinCubes: detached.joins,
-      existenceJoins
+      existenceJoins: detached.existenceJoins
     })
     const { cteCount, measureStrategy } = planned.analysis.querySummary
+    // Keep the chosen route when the measured records become a subtotal.
+    // Its existence checks run on those records before aggregation.
+    if (moved.length > 0 && cteCount > 0 && measureStrategy !== 'multiFactMerge') return planned
     return cteCount === 0 && (measureStrategy === 'simple' || measureStrategy === 'ctePreAggregateFallback') ? planned : null
+  }
+
+  private describePlannedRoutes(joinPaths: JoinPathAnalysis[], joins: PlannedJoin[]): JoinPathAnalysis[] {
+    return joinPaths.map(path => this.queryPlanner.describePlannedRoute(path, routeTo(joins, path.targetCube)))
   }
 
   private assemblePlan(
@@ -267,7 +374,7 @@ export class LogicalPlanBuilder {
       primaryCubeSelection: PrimaryCubeAnalysis
       primaryCube: Cube
       joinPaths: JoinPathAnalysis[]
-      joinCubes: JoinRef[]
+      joinCubes: PlannedJoin[]
       existenceJoins?: ExistenceJoin[]
     }
   ): LogicalPlanWithAnalysis {
@@ -406,7 +513,7 @@ export class LogicalPlanBuilder {
 
   private buildSourceFromPhases(
     primaryCube: Cube,
-    joinCubes: JoinRef[],
+    joinCubes: PlannedJoin[],
     preAggregationCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>,
     cubes: Map<string, Cube>,
     query: SemanticQuery,
@@ -460,7 +567,7 @@ export class LogicalPlanBuilder {
 
   private buildSimpleSourceFromPhases(
     primaryCube: Cube,
-    joinCubes: JoinRef[],
+    joinCubes: PlannedJoin[],
     preAggregationCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>,
     cubes: Map<string, Cube>,
     query: SemanticQuery
@@ -484,6 +591,7 @@ export class LogicalPlanBuilder {
         propagatingFilters: cteInfo.propagatingFilters,
         downstreamJoinKeys: cteInfo.downstreamJoinKeys,
         intermediateJoins: cteInfo.intermediateJoins,
+        directLink: cteInfo.directLink,
         cteType: cteInfo.cteType ?? 'aggregate',
         cteReason: cteInfo.cteReason ?? 'hasMany'
       }
@@ -527,17 +635,29 @@ export class LogicalPlanBuilder {
     }
 
     const groupNodes: LogicalNode[] = []
-    for (const measureCubeName of measureCubeNames) {
-      const groupMeasures = (query.measures ?? []).filter(
+    // A filter on a total of the shared cube needs that total over the cube's own records
+    const sharedCube = cubes.get(sharedDimensionCubeName)!
+    const sharedTotals = [...new Set(flattenFilters(query.filters ?? []).map(filter => filter.member))].filter(member => {
+      const [cubeName, field] = member.split('.')
+      return cubeName === sharedDimensionCubeName && Boolean(measureForFilter(sharedCube, field))
+    })
+    for (const measureCubeName of [...measureCubeNames, ...(sharedTotals.length > 0 ? [sharedDimensionCubeName] : [])]) {
+      const groupMeasures = [...query.measures ?? [], ...sharedTotals].filter(
         measure => measure.startsWith(`${measureCubeName}.`)
       )
 
-      const allowedCubes = new Set<string>([measureCubeName, sharedDimensionCubeName])
+      // A filter on one fact's records keeps the shared records with a matching
+      // record, in every group. A filter on another cube's totals applies to the merged totals.
+      const keepsFilter = (member: string) => {
+        const [cubeName, field] = member.split('.')
+        if (cubeName === measureCubeName || cubeName === sharedDimensionCubeName) return true
+        return measureCubeNames.includes(cubeName) && !measureForFilter(cubes.get(cubeName), field)
+      }
       const groupQuery: SemanticQuery = {
         measures: groupMeasures,
         dimensions: query.dimensions,
         timeDimensions: query.timeDimensions,
-        filters: this.projectFiltersToAllowedCubes(query.filters, allowedCubes)
+        filters: this.projectFilters(query.filters, keepsFilter)
       }
 
       const groupNode = this.buildGroupQueryNode(groupQuery, cubes, ctx)
@@ -565,12 +685,18 @@ export class LogicalPlanBuilder {
     cubes: Map<string, Cube>,
     ctx: QueryContext
   ): QueryNode | null {
+    // Another fact read only by a filter is tested per shared record, without repeating this fact's records
+    const existence = this.planFilterOnlyCubesAsExistence(cubes, query, ctx)
+    if (existence) {
+      return existence.plan
+    }
+
     const cubeNames = Array.from(this.queryPlanner.analyzeCubeUsage(query))
     if (cubeNames.length === 0) {
       return null
     }
 
-    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes)
+    const primaryCubeSelection = this.queryPlanner.analyzePrimaryCube(cubeNames, query, cubes, ctx)
     const primaryCube = cubes.get(primaryCubeSelection.selectedCube)
     if (!primaryCube) {
       return null
@@ -599,57 +725,40 @@ export class LogicalPlanBuilder {
     return this.buildQueryNode(sourceBuild.source, query, cubes, warnings)
   }
 
-  private projectFiltersToAllowedCubes(
+  /** The filters without the conditions on members that `keeps` rejects. */
+  private projectFilters(
     filters: SemanticQuery['filters'] | undefined,
-    allowedCubes: Set<string>
+    keeps: (member: string) => boolean
   ): SemanticQuery['filters'] | undefined {
     if (!filters || filters.length === 0) {
       return undefined
     }
 
     const projected = filters
-      .map(filter => this.projectFilterNodeToAllowedCubes(filter, allowedCubes))
+      .map(filter => this.projectFilterNode(filter, keeps))
       .filter((filter): filter is NonNullable<typeof filter> => Boolean(filter))
 
     return projected.length > 0 ? projected : undefined
   }
 
-  private projectFilterNodeToAllowedCubes(
+  private projectFilterNode(
     filter: NonNullable<SemanticQuery['filters']>[number],
-    allowedCubes: Set<string>
+    keeps: (member: string) => boolean
   ): NonNullable<SemanticQuery['filters']>[number] | null {
     if ('member' in filter) {
-      const [cubeName] = filter.member.split('.')
-      return cubeName && allowedCubes.has(cubeName) ? filter : null
+      return keeps(filter.member) ? filter : null
     }
 
-    if ('and' in filter) {
-      const projectedAnd = (filter.and ?? [])
-        .map(andFilter => this.projectFilterNodeToAllowedCubes(andFilter, allowedCubes))
-        .filter((andFilter): andFilter is NonNullable<typeof andFilter> => Boolean(andFilter))
-
-      if (projectedAnd.length === 0) return null
-      if (projectedAnd.length === 1) return projectedAnd[0]
-      return { and: projectedAnd }
-    }
-
-    if ('or' in filter) {
-      const projectedOr = (filter.or ?? [])
-        .map(orFilter => this.projectFilterNodeToAllowedCubes(orFilter, allowedCubes))
-        .filter((orFilter): orFilter is NonNullable<typeof orFilter> => Boolean(orFilter))
-
-      if (projectedOr.length === 0) return null
-      if (projectedOr.length === 1) return projectedOr[0]
-      return { or: projectedOr }
-    }
-
-    return null
+    const group = 'and' in filter ? 'and' : 'or'
+    const branches = this.projectFilters(filter[group], keeps) ?? []
+    if (branches.length < 2) return branches[0] ?? null
+    return group === 'and' ? { and: branches } : { or: branches }
   }
 
   private classifyMeasuresForStrategy(
     measures: MeasureRef[],
     primaryCube: Cube,
-    joinCubes: JoinRef[],
+    joinCubes: PlannedJoin[],
     preAggregationCTEs: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>
   ): MeasureClassification {
     const classification: MeasureClassification = {
@@ -796,7 +905,7 @@ export class LogicalPlanBuilder {
   ): boolean {
     const hasMeasureMember = (member: string): boolean => {
       const [memberCube, localName] = member.split('.')
-      return memberCube === cubeName && Boolean(cube.measures?.[localName])
+      return memberCube === cubeName && Boolean(measureForFilter(cube, localName))
     }
 
     const walk = (filters?: SemanticQuery['filters']): boolean => {

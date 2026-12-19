@@ -53,6 +53,11 @@ export interface QueryResult {
     timeDimensions: Record<string, TimeDimensionAnnotation>
     /** Period comparison metadata (present when compareDateRange is used) */
     periods?: PeriodComparisonMetadata
+    /**
+     * The measures the query's filters test, when there are any. Charts don't
+     * fill missing time buckets then: the filter removed buckets that had records.
+     */
+    filteredMeasures?: string[]
   }
   /** Cache metadata - indicates whether result was served from cache */
   cache?: {

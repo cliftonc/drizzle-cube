@@ -14,6 +14,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState, useCallback, useEffect } from 'react'
+import { useRefetchCurrentQuery } from './useRefetchCurrentQuery.js'
 import { useCubeApi } from '../../providers/CubeApiProvider.js'
 import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 import type { CubeQuery, CubeResultSet } from '../../types.js'
@@ -232,8 +233,9 @@ export function useCubeLoadQuery(
   const [refetchMaxAge] = useState(createRefetchMaxAgeTracker)
 
   // Execute query with TanStack Query
+  const queryKey = createQueryKey(serverQuery)
   const queryResult = useQuery({
-    queryKey: createQueryKey(serverQuery),
+    queryKey,
     queryFn: async () => {
       if (!serverQuery) throw new Error('No query provided')
 
@@ -312,7 +314,7 @@ export function useCubeLoadQuery(
   // Also serves as refetch in auto mode
   // While the hook is skipped (an off-screen portlet) the max-age waits until
   // the query is enabled and fetches.
-  const { refetch: refetchQuery } = queryResult
+  const refetchQuery = useRefetchCurrentQuery(queryResult.refetch, queryKey)
   const shownRowsAge = useShownRowsAge(
     queryResult.isPlaceholderData ? undefined : resultSetServedAgeMs(queryResult.data),
     queryResult.dataUpdatedAt

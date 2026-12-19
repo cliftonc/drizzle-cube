@@ -8,7 +8,8 @@
  * It therefore overrides more of BaseDatabaseAdapter's shared defaults than any other engine.
  */
 
-import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
+import { is, sql, type SQL, type AnyColumn } from 'drizzle-orm'
+import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 import type { TimeGranularity } from '../types/index.js'
 import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
 
@@ -20,6 +21,11 @@ export class SQLiteAdapter extends BaseDatabaseAdapter {
   // ============================================
   // Funnel Analysis Methods
   // ============================================
+
+  /** Funnel intervals use Unix seconds. Preserve fractional seconds for millisecond columns. */
+  normalizeFunnelTimestamp(time: AnyColumn | SQL): AnyColumn | SQL {
+    return is(time, SQLiteTimestamp) && time.mode === 'timestamp_ms' ? sql`(${time} / 1000.0)` : time
+  }
 
   /**
    * Build SQLite INTERVAL from ISO 8601 duration
@@ -41,12 +47,22 @@ export class SQLiteAdapter extends BaseDatabaseAdapter {
   }
 
   /**
-   * Build SQLite timestamp + interval expression
-   * Since SQLite stores timestamps as Unix seconds, just add the seconds
+   * Build SQLite timestamp + interval expression on Unix seconds
+   * Years and months move the calendar date. A day that the target month does
+   * not have becomes its last day, as on the other engines, where SQLite alone
+   * would continue into the next month.
    */
   buildDateAddInterval(timestamp: SQL, duration: string): SQL {
-    const totalSeconds = this.durationToSeconds(duration)
-    return sql`(${timestamp} + ${totalSeconds})`
+    const { years, months, days, hours, minutes, seconds } = this.parseISODuration(duration)
+    const restSeconds = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+    const calendarMonths = years * 12 + months
+    if (calendarMonths === 0) {
+      return sql`(${timestamp} + ${restSeconds})`
+    }
+    const startOfDay = sql`cast(strftime('%s', ${timestamp}, 'unixepoch', 'start of day') as integer)`
+    const sameDay = sql`cast(strftime('%s', ${timestamp}, 'unixepoch', 'start of day', ${`+${calendarMonths} months`}) as integer)`
+    const lastDay = sql`cast(strftime('%s', ${timestamp}, 'unixepoch', 'start of month', ${`+${calendarMonths + 1} months`}, '-1 day') as integer)`
+    return sql`(min(${sameDay}, ${lastDay}) + (${timestamp} - ${startOfDay}) + ${restSeconds})`
   }
 
   /**

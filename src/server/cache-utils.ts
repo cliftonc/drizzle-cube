@@ -3,7 +3,8 @@
  * Provides cache key generation and normalization functions
  */
 
-import type { SemanticQuery, Filter, TimeDimension, SecurityContext } from './types/index.js'
+import type { SemanticQuery, Filter, FilterCondition, TimeDimension, SecurityContext } from './types/index.js'
+import { valuesForCacheKey } from './filter-values.js'
 
 /**
  * Configuration for cache key generation
@@ -36,6 +37,9 @@ export interface CacheKeyConfig {
  *   `securityContextSerializer` can each hash two tenants identically, so the
  *   security-context hash alone cannot keep differing cube sets apart.
  * @returns Deterministic cache key string
+ * @throws {UnstableSecurityContextError} When the security context holds a
+ *   value with no stable form (see {@link serializeSecurityContext}) and no
+ *   `securityContextSerializer` is set
  */
 export function generateCacheKey(
   query: SemanticQuery,
@@ -55,7 +59,7 @@ export function generateCacheKey(
   if (config.includeSecurityContext !== false) {
     const ctxString = config.securityContextSerializer
       ? config.securityContextSerializer(securityContext)
-      : JSON.stringify(sortObject(securityContext))
+      : serializeSecurityContext(securityContext)
     const ctxHash = strongHash(ctxString)
     key += `:ctx:${ctxHash}`
   }
@@ -80,11 +84,12 @@ export function normalizeQuery(query: SemanticQuery): SemanticQuery {
     dimensions: query.dimensions ? [...query.dimensions].sort() : undefined,
     filters: query.filters ? sortFilters(query.filters) : undefined,
     timeDimensions: query.timeDimensions
-      ? sortTimeDimensions(query.timeDimensions)
+      ? normalizeTimeDimensions(query.timeDimensions)
       : undefined,
     limit: query.limit,
     offset: query.offset,
-    order: query.order ? sortObject(query.order) : undefined,
+    // The key order is the sort priority
+    order: query.order,
     fillMissingDatesValue: query.fillMissingDatesValue,
     // Grouped and ungrouped runs of otherwise-identical queries return
     // structurally different data (aggregates vs raw rows), so they must not
@@ -93,6 +98,10 @@ export function normalizeQuery(query: SemanticQuery): SemanticQuery {
     // The cached QueryResult carries `total` (or not), so the two shapes are
     // distinct entries rather than one served for both.
     total: query.total,
+    // Legacy segment names appear in the warning stored with the result.
+    ...('segments' in query && Array.isArray(query.segments) && query.segments.length
+      ? { segments: query.segments }
+      : {}),
     // Include funnel config in cache key for proper cache invalidation
     funnel: query.funnel ? normalizeFunnelConfig(query.funnel) : undefined,
     // Include flow config in cache key for proper cache invalidation
@@ -213,58 +222,148 @@ function sortFilters(filters: Filter[]): Filter[] {
       if ('or' in f && f.or) {
         return { or: sortFilters(f.or) }
       }
-      // FilterCondition - sort values array if present
-      const fc = f as { member: string; operator: string; values?: unknown[] }
+      // FilterCondition - sort the values if their order has no meaning
+      const fc = f as FilterCondition
       return {
         ...fc,
-        values: fc.values ? [...fc.values].sort() : fc.values
+        values: fc.values ? [...valuesForCacheKey(fc.operator, fc.values)] : fc.values
       }
     })
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
 }
 
-/**
- * Sort time dimensions for consistent hashing
- *
- * @param timeDimensions - Array of time dimensions to sort
- * @returns Sorted array of time dimensions
- */
-function sortTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension[] {
-  return [...timeDimensions]
-    .map((td) => ({
-      dimension: td.dimension,
-      granularity: td.granularity,
-      dateRange: td.dateRange,
-      fillMissingDates: td.fillMissingDates,
-      compareDateRange: td.compareDateRange
-        ? [...td.compareDateRange].sort((a, b) => {
-            const aStr = Array.isArray(a) ? a.join('-') : a
-            const bStr = Array.isArray(b) ? b.join('-') : b
-            return aStr.localeCompare(bStr)
-          })
-        : undefined
-    }))
-    .sort((a, b) => a.dimension.localeCompare(b.dimension))
+/** The first grouped time dimension gives windows their default order. */
+function normalizeTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension[] {
+  return timeDimensions.map(td => ({
+    dimension: td.dimension,
+    granularity: td.granularity,
+    dateRange: td.dateRange,
+    fillMissingDates: td.fillMissingDates,
+    compareDateRange: td.compareDateRange
+  }))
 }
 
 /**
- * Recursively sort object keys for deterministic serialization
- *
- * @param obj - Object to sort
- * @returns Object with sorted keys (recursively)
+ * Thrown when the default serializer refuses a security context: it has no
+ * stable form, so it gets no cache key and its queries run uncached.
  */
-export function sortObject<T>(obj: T): T {
-  if (obj === null || typeof obj !== 'object') return obj
-  if (Array.isArray(obj)) return obj.map(sortObject) as T
+export class UnstableSecurityContextError extends Error {
+  override name = 'UnstableSecurityContextError'
+}
 
-  return Object.keys(obj as object)
-    .sort()
-    .reduce((sorted, key) => {
-      ;(sorted as Record<string, unknown>)[key] = sortObject(
-        (obj as Record<string, unknown>)[key]
-      )
-      return sorted
-    }, {} as T)
+/**
+ * The security context as JSON that differs whenever a value in it differs, so
+ * two contexts share a cache key only when a cube rule cannot tell them apart.
+ *
+ * Keys are sorted. An object with `toJSON` (a Date, an id class) is written as
+ * what `toJSON` returns together with its own enumerable fields, since
+ * `toJSON` can leave out a field that a cube rule reads. Sets and Maps are
+ * listed in a stable order, and bigints and non-finite numbers keep their
+ * value.
+ *
+ * Without `toJSON`, an object must hold all its state where this form reads
+ * it: a plain or prototype-less object in its own enumerable string keys, an
+ * array in its items, a Set or Map in its entries. A class instance or an
+ * object with any other prototype can keep state in private fields, getters or
+ * the prototype, which cannot be listed, so it is refused rather than read in
+ * part. A Proxy cannot be told apart from the object it wraps, so the key reads
+ * what its traps return.
+ *
+ * @throws {UnstableSecurityContextError} When a value has no such form: a
+ *   function, a symbol, a cycle, a `toJSON` that returns its own object, an
+ *   object used as a Map key (a Map finds those by identity), an object without
+ *   `toJSON` whose prototype is not `Object.prototype` or null (other than an
+ *   array, Set or Map), or an object with own keys the form does not read
+ *   (non-enumerable or symbol keys)
+ */
+function serializeSecurityContext(securityContext: SecurityContext): string {
+  return JSON.stringify(stableValue(securityContext, [], new Set()))
+}
+
+function stableValue(value: unknown, path: string[], open: Set<object>): unknown {
+  if (typeof value !== 'object' || value === null) return stablePrimitive(value, path)
+  if (open.has(value)) throw unstable(path, 'a cycle')
+  open.add(value)
+  try {
+    return stableObject(value, path, open)
+  } finally {
+    open.delete(value)
+  }
+}
+
+function stablePrimitive(value: unknown, path: string[]): unknown {
+  switch (typeof value) {
+    case 'number': return Number.isFinite(value) ? value : { $number: String(value) }
+    case 'bigint': return { $bigint: value.toString() }
+    case 'function':
+    case 'symbol': throw unstable(path, `a ${typeof value}`)
+    default: return value
+  }
+}
+
+function stableObject(value: object, path: string[], open: Set<object>): unknown {
+  const item = (each: unknown, key: string) => stableValue(each, [...path, key], open)
+  const toJSON: unknown = Reflect.get(value, 'toJSON')
+  if (typeof toJSON === 'function') {
+    const json: unknown = toJSON.call(value)
+    if (json === value) throw unstable(path, 'an object whose toJSON returns the object itself')
+    // toJSON can leave out a field that a cube rule reads, such as the tenant id
+    const fields = Object.keys(value).filter(key => key !== 'toJSON')
+    return Object.fromEntries([['$toJSON', stableValue(json, path, open)], ...stableFields(value, fields, item)])
+  }
+  const unread = unreadState(value)
+  if (unread) throw unstable(path, unread)
+  if (Array.isArray(value)) return value.map((each, index) => item(each, String(index)) ?? null)
+  if (value instanceof Set) return { $set: sortedByJson([...value].map(each => item(each, '*'))) }
+  if (value instanceof Map) return { $map: sortedByJson([...value].map(([key, each]) => [stableMapKey(key, [...path, '*']), item(each, String(key))])) }
+  return Object.fromEntries(stableFields(value, Object.keys(value), item))
+}
+
+/** A key starting with $ gets one more, so no plain key writes the form of a Set, Map, bigint, number or toJSON. */
+function stableFields(value: object, keys: string[], item: (each: unknown, key: string) => unknown): Array<[string, unknown]> {
+  return keys.sort().map(key => [key.startsWith('$') ? `$${key}` : key, item(Reflect.get(value, key), key)])
+}
+
+/** Why reading an object without toJSON would miss some of its state, if it would. */
+function unreadState(value: object): string | undefined {
+  const readsAll = readsAllOwnKeys(value, Object.getPrototypeOf(value))
+  if (readsAll === undefined) return 'an object with no toJSON whose prototype is not Object.prototype or null'
+  return readsAll ? undefined : 'an object with own keys that its cache key would not read'
+}
+
+/**
+ * Whether the stable form reads every own key of a plain object, array, Set or
+ * Map, or undefined for any other object: a class instance can keep state in
+ * private fields and getters, which no own key lists.
+ */
+function readsAllOwnKeys(value: object, prototype: unknown): boolean | undefined {
+  const own = Reflect.ownKeys(value)
+  if (prototype === Object.prototype || prototype === null) return own.length === Object.keys(value).length
+  if (prototype === Array.prototype && Array.isArray(value)) return own.every(key => key === 'length' || isArrayIndex(key, value.length))
+  if (prototype === Set.prototype || prototype === Map.prototype) return own.length === 0
+  return undefined
+}
+
+function isArrayIndex(key: string | symbol, length: number): boolean {
+  return typeof key === 'string' && String(Number(key) >>> 0) === key && Number(key) < length
+}
+
+/** A Map finds an object key by identity, which a cache key cannot hold. */
+function stableMapKey(key: unknown, path: string[]): unknown {
+  if (typeof key === 'object' && key !== null) throw unstable(path, 'an object used as a Map key')
+  return stablePrimitive(key, path)
+}
+
+function sortedByJson(values: unknown[]): unknown[] {
+  return values
+    .map(value => [JSON.stringify(value), value] as const)
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([, value]) => value)
+}
+
+function unstable(path: string[], what: string): UnstableSecurityContextError {
+  const at = path.length ? `securityContext.${path.join('.')}` : 'securityContext'
+  return new UnstableSecurityContextError(`${at} is ${what}, which has no stable form for a cache key; set cache.securityContextSerializer to cache these queries`)
 }
 
 /**

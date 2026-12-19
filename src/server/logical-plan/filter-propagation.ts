@@ -12,46 +12,53 @@ import type {
   CubeJoin,
   SemanticQuery,
   PropagatingFilter,
-  Filter
+  Filter,
+  QueryContext
 } from '../types/index.js'
-import { resolveCubeReference } from '../cube-utils.js'
+import { hasOwnComparison } from '../cube-utils.js'
+import { flattenFilters } from '../filter-cache.js'
+import { canPassWithoutRecord } from './existence-joins.js'
+import type { PlannedJoin } from './types.js'
 
 export class FilterPropagation {
   /**
-   * Find filters that need to propagate from related cubes to a CTE cube.
-   * When cube A has filters and a hasMany relationship to cube B (the CTE cube),
-   * A's filters should propagate into B's CTE via a subquery.
+   * Find filters of other cubes that a CTE can apply to its own records, so it reads fewer.
+   * The joined rows apply every filter too, so a filter may only leave out records that
+   * those rows leave out: it follows a join that the query uses, and a record without a
+   * link keeps its place when the filter can pass without one.
    *
    * Example: Employees.createdAt filter should propagate to Productivity CTE
    * via: employee_id IN (SELECT id FROM employees WHERE created_at >= $date)
+   *
+   * @param query - Query to plan
+   * @param cteCube - Cube that the CTE totals
+   * @param cubes - Registered cubes
+   * @param joins - The query's planned joins
+   * @param context - Request context, for dimensions that are functions of it
    */
   findPropagatingFilters(
     query: SemanticQuery,
     cteCube: Cube,
-    allCubes: Map<string, Cube>
+    cubes: Map<string, Cube>,
+    joins: PlannedJoin[],
+    context: QueryContext
   ): PropagatingFilter[] {
     const result: PropagatingFilter[] = []
-    if (!query.filters) return result
+    for (const filterCubeName of this.collectFilterCubeNames(query)) {
+      const filterCube = cubes.get(filterCubeName)
+      if (!filterCube) continue
 
-    const filterCubeNames = this.collectFilterCubeNames(query)
+      const intoCTE = joins.find(({ sourceCubeName, target, relationship }) =>
+        relationship === 'hasMany' && sourceCubeName === filterCubeName && target.name === cteCube.name)
+      const fromCTE = joins.find(({ sourceCubeName, target, relationship }) =>
+        relationship === 'belongsTo' && sourceCubeName === cteCube.name && target.name === filterCubeName)
+      const join = intoCTE ?? fromCTE
+      if (!join || hasOwnComparison(join.joinDef.on)) continue
 
-    // For each filter cube, check if it has a hasMany relationship TO the CTE cube
-    for (const filterCubeName of filterCubeNames) {
-      if (filterCubeName === cteCube.name) continue // Same cube, handled elsewhere
-
-      const filterCube = allCubes.get(filterCubeName)
-      if (!filterCube?.joins) continue
-
-      // Check if filterCube has hasMany -> cteCube
-      for (const [, joinDef] of Object.entries(filterCube.joins)) {
-        const targetCube = resolveCubeReference(joinDef.targetCube, allCubes)
-        if (!targetCube) continue
-        if (targetCube.name !== cteCube.name || joinDef.relationship !== 'hasMany') continue
-
-        const propagating = this.buildPropagatingFilter(query, filterCube, filterCubeName, joinDef)
-        if (propagating) {
-          result.push(propagating)
-        }
+      const propagating = this.buildPropagatingFilter(query, filterCube, join.joinDef, join === intoCTE ? join.reversed : !join.reversed)
+      const keepsUnlinked = join === fromCTE && join.joinType !== 'inner'
+      if (propagating && !(keepsUnlinked && canPassWithoutRecord(filterCube, propagating.filters, context))) {
+        result.push(propagating)
       }
     }
     return result
@@ -84,17 +91,20 @@ export class FilterPropagation {
   /**
    * Build a single PropagatingFilter for a filterCube → cteCube hasMany edge,
    * or null when the cube contributes no filters / the join has no keys.
+   * `reversed` means that the CTE cube declares the join.
    */
   private buildPropagatingFilter(
     query: SemanticQuery,
     filterCube: Cube,
-    filterCubeName: string,
-    joinDef: CubeJoin
+    joinDef: CubeJoin,
+    reversed: boolean
   ): PropagatingFilter | null {
     // Extract the filters (and time-dimension date ranges) for this cube
-    const filtersForCube = this.extractFiltersForCube(query.filters ?? [], filterCubeName)
-    const timeFilters = this.extractTimeDimensionFiltersForCube(query, filterCubeName)
-    const allFilters = [...filtersForCube, ...timeFilters]
+    const filtersForCube = this.extractFiltersForCube(query.filters ?? [], filterCube.name)
+    const timeFilters = this.extractTimeDimensionFiltersForCube(query, filterCube.name)
+    // A filter on a total leaves out groups, not records
+    const onRecords = flattenFilters(filtersForCube).some(({ member }) => Boolean(filterCube.dimensions[member.split('.')[1]]))
+    const allFilters = [...(onRecords ? filtersForCube : []), ...timeFilters]
 
     if (allFilters.length === 0 || joinDef.on.length === 0) {
       return null
@@ -106,10 +116,9 @@ export class FilterPropagation {
       // Map all join keys for composite key support
       // source = filterCube PK (e.g., employees.id)
       // target = cteCube FK (e.g., productivity.employeeId)
-      joinConditions: joinDef.on.map(key => ({
-        source: key.source,
-        target: key.target
-      }))
+      joinConditions: joinDef.on.map(key => reversed
+        ? { source: key.target, target: key.source }
+        : { source: key.source, target: key.target })
     }
   }
 

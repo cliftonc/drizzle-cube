@@ -9,7 +9,7 @@
 
 import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import type { TimeGranularity } from '../types/index.js'
-import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
+import { BaseDatabaseAdapter, type DatabaseCapabilities, castOperand } from './base-adapter.js'
 
 export class DuckDBAdapter extends BaseDatabaseAdapter {
   getEngineType(): 'duckdb' {
@@ -84,7 +84,7 @@ export class DuckDBAdapter extends BaseDatabaseAdapter {
    */
   buildDateDiffPeriods(startDate: SQL, endDate: SQL, unit: 'day' | 'week' | 'month'): SQL {
     // DuckDB uses DATE_DIFF(part, start, end)
-    return sql`DATE_DIFF('${sql.raw(unit)}', ${startDate}::timestamp, ${endDate}::timestamp)`
+    return sql`DATE_DIFF('${sql.raw(unit)}', ${castOperand(startDate)}::timestamp, ${castOperand(endDate)}::timestamp)`
   }
 
   /**
@@ -102,21 +102,21 @@ export class DuckDBAdapter extends BaseDatabaseAdapter {
   buildTimeDimension(granularity: TimeGranularity, fieldExpr: AnyColumn | SQL): SQL {
     switch (granularity) {
       case 'year':
-        return sql`DATE_TRUNC('year', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('year', ${castOperand(fieldExpr)}::timestamp)`
       case 'quarter':
-        return sql`DATE_TRUNC('quarter', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('quarter', ${castOperand(fieldExpr)}::timestamp)`
       case 'month':
-        return sql`DATE_TRUNC('month', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('month', ${castOperand(fieldExpr)}::timestamp)`
       case 'week':
-        return sql`DATE_TRUNC('week', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('week', ${castOperand(fieldExpr)}::timestamp)`
       case 'day':
-        return sql`DATE_TRUNC('day', ${fieldExpr}::timestamp)::timestamp`
+        return sql`DATE_TRUNC('day', ${castOperand(fieldExpr)}::timestamp)::timestamp`
       case 'hour':
-        return sql`DATE_TRUNC('hour', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('hour', ${castOperand(fieldExpr)}::timestamp)`
       case 'minute':
-        return sql`DATE_TRUNC('minute', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('minute', ${castOperand(fieldExpr)}::timestamp)`
       case 'second':
-        return sql`DATE_TRUNC('second', ${fieldExpr}::timestamp)`
+        return sql`DATE_TRUNC('second', ${castOperand(fieldExpr)}::timestamp)`
       default:
         return fieldExpr as SQL
     }
@@ -138,11 +138,11 @@ export class DuckDBAdapter extends BaseDatabaseAdapter {
   castToType(fieldExpr: AnyColumn | SQL, targetType: 'timestamp' | 'decimal' | 'integer'): SQL {
     switch (targetType) {
       case 'timestamp':
-        return sql`${fieldExpr}::timestamp`
+        return sql`${castOperand(fieldExpr)}::timestamp`
       case 'decimal':
-        return sql`${fieldExpr}::decimal`
+        return sql`${castOperand(fieldExpr)}::decimal`
       case 'integer':
-        return sql`${fieldExpr}::integer`
+        return sql`${castOperand(fieldExpr)}::integer`
       default:
         throw new Error(`Unsupported cast type: ${targetType}`)
     }

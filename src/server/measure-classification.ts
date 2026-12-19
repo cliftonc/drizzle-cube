@@ -9,7 +9,8 @@
  * methods for the physical-plan/builder call sites.
  */
 
-import type { Cube } from './types/index.js'
+import type { Cube, Measure, SemanticQuery } from './types/index.js'
+import { flattenFilters } from './filter-cache.js'
 import { getMemberReferences } from './template-substitution.js'
 
 /**
@@ -21,6 +22,18 @@ export const WINDOW_FUNCTION_TYPES = [
   'lag', 'lead', 'rank', 'denseRank', 'rowNumber',
   'ntile', 'firstValue', 'lastValue', 'movingAvg', 'movingSum'
 ] as const
+
+/** A filter on a name shared by a dimension and a measure refers to the dimension. */
+export function measureForFilter(cube: Cube | undefined, field: string): Measure | undefined {
+  return cube?.dimensions?.[field] ? undefined : cube?.measures?.[field]
+}
+
+export function measuresInFilters(filters: SemanticQuery['filters'], cubes: Map<string, Cube>): string[] {
+  return flattenFilters(filters ?? []).map(({ member }) => member).filter(member => {
+    const [cubeName, field] = member.split('.')
+    return measureForFilter(cubes.get(cubeName), field)
+  })
+}
 
 /** Check if a measure type is a window function. */
 export function isWindowFunction(measureType: string): boolean {
@@ -50,6 +63,58 @@ export function getWindowBaseMeasure(measure: any, cubeName: string): string | n
   }
   const ref = measure.windowConfig.measure
   return ref.includes('.') ? ref : `${cubeName}.${ref}`
+}
+
+/**
+ * The member that a window's `orderBy` field names. A short name is a dimension of
+ * the window's cube, else its base measure, else another measure of its cube.
+ */
+export function windowOrderMember(field: string, measure: Measure, cube: Cube): string {
+  if (field.includes('.')) return field
+  const base = getWindowBaseMeasure(measure, cube.name)
+  return !cube.dimensions?.[field] && base?.split('.')[1] === field ? base : `${cube.name}.${field}`
+}
+
+export function selectWindowMembers(query: SemanticQuery, cubes: Map<string, Cube>): SemanticQuery {
+  if (!query.measures) return query
+  const measureOf = (member: string) => {
+    const [cubeName, field] = member.split('.')
+    const cube = cubes.get(cubeName)
+    return { cube, measure: cube?.measures?.[field], dimension: cube?.dimensions?.[field] }
+  }
+  const seen = new Set(query.measures)
+  const withMembers = (member: string): string[] => {
+    const { cube, measure } = measureOf(member)
+    if (!cube || !measure || !isPostAggregationWindow(measure)) return [member]
+    // Only the base is explicitly a measure. An order field can be the
+    // selected dimension, whose value a namesake total would overwrite.
+    const order = (measure.windowConfig?.orderBy ?? [])
+      .map(({ field }) => windowOrderMember(field, measure, cube))
+      .filter(name => !measureOf(name).dimension)
+    const read = [getWindowBaseMeasure(measure, cube.name)!, ...order]
+    const added = read.filter(name => measureOf(name).measure && !seen.has(name) && seen.add(name))
+    return [...added.flatMap(withMembers), member]
+  }
+  const measures = query.measures.flatMap(withMembers)
+  return measures.length === query.measures.length ? query : { ...query, measures }
+}
+
+/** Adds the totals of other cubes that a query's formulas read, so that the plan has those cubes. */
+export function withFormulaTotals(query: SemanticQuery, cubes: Map<string, Cube>): SemanticQuery {
+  const added = totalsOfOtherCubes(query, cubes).filter(member => !query.measures?.includes(member))
+  return added.length === 0 ? query : { ...query, measures: [...query.measures ?? [], ...added] }
+}
+
+/** The totals that a query's formulas, selected or filtered by, read from other cubes than their own. */
+export function totalsOfOtherCubes(query: SemanticQuery, cubes: Map<string, Cube>): string[] {
+  const formulas = [...query.measures ?? [], ...measuresInFilters(query.filters, cubes)].filter(member => {
+    const [cubeName, field] = member.split('.')
+    return cubes.get(cubeName)?.measures?.[field]?.calculatedSql
+  })
+  return [...new Set(formulas.flatMap(formula => [...measureDependencies(cubes, [formula])].filter(member => {
+    const [cubeName, field] = member.split('.')
+    return cubeName !== formula.split('.')[0] && cubes.get(cubeName)?.measures?.[field] && !cubes.get(cubeName)!.measures[field].calculatedSql
+  })))]
 }
 
 /**

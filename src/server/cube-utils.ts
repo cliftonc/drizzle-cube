@@ -3,11 +3,13 @@
  * Runtime utilities for working with cubes and SQL expressions
  */
 
-import type { SQL, AnyColumn } from 'drizzle-orm'
-import { and, Column, eq, is, sql } from 'drizzle-orm'
+import type { AnyColumn, SQLWrapper } from 'drizzle-orm'
+import { and, Column, eq, getTableColumns, getTableName, getViewName, getViewSelectedFields, is, isSQLWrapper, Param, sql, SQL, StringChunk, Subquery, Table, View, ViewBaseConfig } from 'drizzle-orm'
+import { MySqlDialect } from 'drizzle-orm/mysql-core'
 import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 import type {
   BaseQueryDefinition,
+  QueryableRelation,
   Cube,
   CubeJoin,
   Dimension,
@@ -15,6 +17,65 @@ import type {
   MultiCubeQueryContext,
   SqlExpression
 } from './types/index.js'
+
+interface AliasedRelationNames {
+  originalName: string
+  schema: string | undefined
+  alias: string
+}
+
+/** Drizzle wraps an aliased column's table again. Views also expose columns through table proxies. */
+export function ownsColumn(relation: QueryableRelation, table: Table): boolean {
+  if (relation === table) return true
+  const owner = aliasedRelationNames(table)
+  if (!owner) return false
+  const candidate = aliasedRelationNames(relation, true)
+  return candidate?.alias === owner.alias && candidate.schema === owner.schema && candidate.originalName === owner.originalName
+}
+
+/**
+ * Read Drizzle's runtime alias metadata, which its public typings omit. Table
+ * metadata lives on symbols Drizzle registers globally (`Symbol.for`); a view's
+ * lives on the exported ViewBaseConfig symbol. Every value is checked at
+ * runtime, so an unexpected shape reads as "not aliased" instead of a cast.
+ */
+export function aliasedRelationNames(relation: QueryableRelation, includeView = false): AliasedRelationNames | undefined {
+  if (is(relation, Table)) {
+    if (Reflect.get(relation, Symbol.for('drizzle:IsAlias')) !== true) {
+      return undefined
+    }
+    return toAliasedNames(
+      Reflect.get(relation, Symbol.for('drizzle:OriginalName')),
+      Reflect.get(relation, Symbol.for('drizzle:Schema')),
+      Reflect.get(relation, Symbol.for('drizzle:Name'))
+    )
+  }
+  if (is(relation, View)) {
+    const config: unknown = Reflect.get(relation, ViewBaseConfig)
+    if (typeof config !== 'object' || config === null || (!includeView && Reflect.get(config, 'isAlias') !== true)) {
+      return undefined
+    }
+    return toAliasedNames(
+      Reflect.get(config, 'originalName'),
+      Reflect.get(config, 'schema'),
+      Reflect.get(config, 'name')
+    )
+  }
+  return undefined
+}
+
+function toAliasedNames(originalName: unknown, schema: unknown, alias: unknown): AliasedRelationNames | undefined {
+  if (typeof originalName !== 'string' || typeof alias !== 'string') {
+    return undefined
+  }
+  return { originalName, schema: typeof schema === 'string' ? schema : undefined, alias }
+}
+
+export function relationName(relation: QueryableRelation): string | undefined {
+  if (is(relation, Table)) return getTableName(relation)
+  if (is(relation, View)) return getViewName(relation)
+  return is(relation, Subquery) ? relation._.alias : undefined
+}
 
 /**
  * Resolve cube reference (handles direct, lazy, and string name references)
@@ -221,7 +282,40 @@ export function parenthesizeExpression(expr: AnyColumn | SQL): AnyColumn | SQL {
  */
 export function resolveCubeBase(cube: Cube, ctx: QueryContext): BaseQueryDefinition {
   const base = cube.sql(ctx)
-  return base.where ? { ...base, where: sql`(${base.where})` } : base
+  return {
+    ...base,
+    ...(base.joins && { joins: base.joins.map(join => ({ ...join, on: conditionInJoin(join.on, ctx) })) }),
+    ...(base.where && { where: sql`(${base.where})` })
+  }
+}
+
+/**
+ * A condition as it must be written in a JOIN's ON clause, for conditions that
+ * can hold a subquery: a cube's filter, a junction's security, and the joins in
+ * a cube's own `sql`.
+ *
+ * MySQL (seen on 8.4, 26.7 and 26.10) can return rows that the subquery excludes
+ * when it turns `IN` or `EXISTS` in the ON clause of an outer join, or of a join
+ * inside one, into a semi-join. Whether it does depends on the plan it picks. A
+ * function around the condition prevents that, where `IS TRUE` alone does not.
+ * The meaning is the same, because ON treats NULL as false.
+ */
+export function conditionInJoin(condition: SQL, ctx: QueryContext): SQL {
+  return isMySql(ctx.db) && hasSubquery(condition) ? sql`coalesce((${condition}), false)` : condition
+}
+
+/** Reads the dialect, because `withReplicas()` returns a plain object that is no MySqlDatabase. */
+function isMySql(db: QueryContext['db']): boolean {
+  return is(Reflect.get(db, 'dialect'), MySqlDialect)
+}
+
+function hasSubquery(chunk: unknown): boolean {
+  if (Array.isArray(chunk)) return chunk.some(hasSubquery)
+  if (is(chunk, SQL)) return chunk.queryChunks.some(hasSubquery)
+  if (is(chunk, SQL.Aliased)) return hasSubquery(chunk.sql)
+  if (is(chunk, StringChunk)) return chunk.value.some(text => /\b(?:select|table)\b/i.test(text))
+  if (is(chunk, Column) || is(chunk, Table) || is(chunk, View) || is(chunk, Param)) return false
+  return isSQLWrapper(chunk)
 }
 
 /**
@@ -274,23 +368,31 @@ export function defineCube(
 }
 
 /**
+ * Compare one pair of join keys. A custom comparator can return raw SQL with a
+ * top-level OR, and `and()` adds no parentheses around its operands. Without
+ * these, the OR would bypass the tenant filter in the same ON clause.
+ */
+export function compareJoinKey(comparator: CubeJoin['on'][number]['as'], source: AnyColumn | SQLWrapper, target: AnyColumn | SQLWrapper): SQL {
+  // A comparator is typed for columns. A pre-aggregation's key column is SQL that stands for one.
+  const [left, right] = [source as AnyColumn, target as AnyColumn]
+  return comparator ? sql`(${comparator(left, right)})` : eq(left, right)
+}
+
+/** True when a join links rows by more, less or something else than equal keys. */
+export function hasOwnComparison(keys: Array<{ as?: CubeJoin['on'][number]['as'] }>): boolean {
+  return keys.some(key => key.as && key.as !== eq)
+}
+
+/**
  * Build the Drizzle join condition for a regular (belongsTo/hasOne/hasMany)
- * join from its symbolic CubeJoin definition. Columns are isolated to prevent
- * Drizzle's mutable queryChunks from corrupting reused expressions. The
- * condition is symmetric, so it is correct for reversed joins as-is.
- *
- * This is the materialization counterpart used by DrizzlePlanBuilder; it
- * mirrors JoinPathResolver.buildJoinCondition(joinDef, null, null).
+ * join from its symbolic CubeJoin definition. A custom comparison needs the
+ * declared columns, including their methods. Isolate its resulting SQL to
+ * protect reused expressions from Drizzle's mutable queryChunks.
  */
 export function buildRegularJoinCondition(joinDef: CubeJoin): SQL {
-  const conditions: SQL[] = []
-  for (const joinOn of joinDef.on) {
-    const sourceCol = isolateSqlExpression(joinOn.source)
-    const targetCol = isolateSqlExpression(joinOn.target)
-    const comparator = joinOn.as || eq
-    conditions.push(comparator(sourceCol as any, targetCol as any))
-  }
-  return and(...conditions)!
+  return and(...joinDef.on.map(({ as, source, target }) =>
+    isolateSqlExpression(compareJoinKey(as, source, target))
+  ))!
 }
 
 /**
@@ -328,14 +430,12 @@ export function expandBelongsToManyJoin(
   // Build join conditions
   const sourceConditions: SQL[] = []
   for (const joinOn of sourceKey) {
-    const comparator = joinOn.as || eq
-    sourceConditions.push(comparator(joinOn.source as any, joinOn.target as any))
+    sourceConditions.push(compareJoinKey(joinOn.as, joinOn.source, joinOn.target))
   }
 
   const targetConditions: SQL[] = []
   for (const joinOn of targetKey) {
-    const comparator = joinOn.as || eq
-    targetConditions.push(comparator(joinOn.source as any, joinOn.target as any))
+    targetConditions.push(compareJoinKey(joinOn.as, joinOn.source, joinOn.target))
   }
 
   // Derive join type (belongsToMany uses LEFT joins)
@@ -355,4 +455,44 @@ export function expandBelongsToManyJoin(
       }
     ]
   }
+}
+
+/** The dimensions that together identify a record of the cube. */
+export function getPrimaryKeyDimensions(cube: Cube): string[] {
+  return Object.entries(cube.dimensions ?? {})
+    .filter(([, dimension]) => Boolean(dimension.primaryKey))
+    .map(([name]) => name)
+}
+
+/** A primary key's name in a CTE. Measures there go by their field, which may be the key's. */
+const recordKeyAlias = (dimension: string) => `__pk__${dimension}`
+
+/**
+ * What tells the cube's records apart, by the name it has in a CTE: the cube's primary
+ * key dimensions, or else the key column of its table. A cube that joins other tables
+ * in its own `sql` can repeat its table's records, so only its dimensions tell.
+ */
+export function getRecordKey(cube: Cube, ctx: QueryContext): Record<string, AnyColumn | SQL> | undefined {
+  const dimensions = getPrimaryKeyDimensions(cube)
+  if (dimensions.length > 0) {
+    return Object.fromEntries(dimensions.map(name => [recordKeyAlias(name), resolveSqlExpression(cube.dimensions[name].sql, ctx)]))
+  }
+  const { from, joins } = cube.sql(ctx)
+  const key = is(from, Table) && !joins?.length ? Object.values(getTableColumns(from)).find(column => column.primary) : undefined
+  return key && { [recordKeyAlias(key.name)]: key }
+}
+
+export function getJoinedRowKey(base: BaseQueryDefinition): Record<string, AnyColumn | SQL> {
+  const columns = (base.joins ?? []).flatMap(({ table }) => {
+    const fields: unknown[] = is(table, Table) ? Object.values(getTableColumns(table))
+      : is(table, View) ? Object.values(getViewSelectedFields(table))
+        : is(table, Subquery) ? Object.keys(table._.selectedFields).map(name => {
+          const field = Reflect.get(table, name)
+          // An SQL alias alone is ambiguous when two subqueries both project e.g. key0.
+          return is(field, SQL.Aliased) ? sql`${sql.identifier(table._.alias)}.${sql.identifier(field.fieldAlias)}` : field
+        }) : []
+    const key = fields.find(field => is(field, Column) && field.primary)
+    return (key ? [key] : fields.filter(field => !is(field, Column) || field.getSQLType() !== 'json')) as Array<AnyColumn | SQL>
+  })
+  return Object.fromEntries(columns.map((column, i) => [`__row__${i + 1}`, column]))
 }

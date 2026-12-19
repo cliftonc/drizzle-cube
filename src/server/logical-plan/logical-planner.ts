@@ -28,14 +28,14 @@ import { JoinPlanner } from './join-planner.js'
 import { CTEPlanner } from './cte-planner.js'
 import { FilterPropagation } from './filter-propagation.js'
 import { PlanAnalysisReporter } from './plan-analysis-reporter.js'
-import type { JoinRef, PlannedJoin } from './types.js'
+import type { PlannedJoin } from './types.js'
 
 export class LogicalPlanner {
   // Shared resolver cache, reused across all planning phases for a cubes map.
   private readonly resolverCache = new ResolverCache()
 
   private readonly joinPlanner = new JoinPlanner(this.resolverCache)
-  private readonly ctePlanner = new CTEPlanner(this.resolverCache, new FilterPropagation())
+  private readonly ctePlanner = new CTEPlanner(new FilterPropagation())
   private readonly reporter = new PlanAnalysisReporter(this.resolverCache)
 
   /**
@@ -53,9 +53,10 @@ export class LogicalPlanner {
   analyzePrimaryCube(
     cubeNames: string[],
     query: SemanticQuery,
-    cubes: Map<string, Cube>
+    cubes: Map<string, Cube>,
+    context?: QueryContext
   ): PrimaryCubeAnalysis {
-    return this.reporter.analyzePrimaryCubeSelection(cubeNames, query, cubes)
+    return this.reporter.analyzePrimaryCubeSelection(cubeNames, query, cubes, context)
   }
 
   /**
@@ -72,6 +73,11 @@ export class LogicalPlanner {
     return this.reporter.analyzeJoinPath(cubes, fromCube, toCube, query, existenceCubes)
   }
 
+  /** See PlanAnalysisReporter.describePlannedRoute. */
+  describePlannedRoute(analysis: JoinPathAnalysis, joins: PlannedJoin[]): JoinPathAnalysis {
+    return this.reporter.describePlannedRoute(analysis, joins)
+  }
+
   /**
    * Build join plan for a known primary cube.
    * Exposed for LogicalPlanBuilder so logical planning can compose
@@ -85,7 +91,9 @@ export class LogicalPlanner {
     query: SemanticQuery,
     existenceCubes?: Set<string>
   ): PlannedJoin[] {
-    return this.joinPlanner.buildJoinPlan(cubes, primaryCube, cubeNames, ctx, query, existenceCubes)
+    const joins = this.joinPlanner.buildJoinPlan(cubes, primaryCube, cubeNames, ctx, query, existenceCubes)
+    return this.joinPlanner.followPreAggregatedCubes(joins, cubes, query, (cubeName, routed) =>
+      this.ctePlanner.computeCTEReasons(primaryCube, routed, query, ctx).has(cubeName))
   }
 
   /**
@@ -95,7 +103,7 @@ export class LogicalPlanner {
   buildPreAggregationCTEs(
     cubes: Map<string, Cube>,
     primaryCube: Cube,
-    joinCubes: JoinRef[],
+    joinCubes: PlannedJoin[],
     query: SemanticQuery,
     ctx: QueryContext
   ): PhysicalQueryPlan['preAggregationCTEs'] {

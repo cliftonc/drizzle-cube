@@ -11,7 +11,9 @@
 
 import { and, eq, getTableName, sql, SQL, type AnyColumn } from 'drizzle-orm'
 import { resolveCubeBase } from '../cube-utils.js'
-import type { BaseQueryDefinition, Cube, QueryContext } from '../types/index.js'
+import type { BaseQueryDefinition, Cube, ExistenceJoin, QueryContext } from '../types/index.js'
+import { joinRelation } from './join-relation.js'
+import { applyJoinByType } from './processors/shared.js'
 
 /** One key pair linking the outer query's column to the subquery cube's column. */
 export interface SemiJoinKeyPair {
@@ -27,6 +29,13 @@ export interface SemiJoinKeyPair {
 export interface SemiJoinOptions {
   /** Compare keys in the order the join declares them. */
   inDeclaredOrder?: boolean
+}
+
+/** Keys the existence check reads at the boundary of its enclosing query. */
+export function existenceKeyPairs({ joinDef, reversed }: ExistenceJoin): SemiJoinKeyPair[] {
+  return joinDef.relationship === 'belongsToMany' && joinDef.through
+    ? toKeyPairs(joinDef.through.sourceKey)
+    : toKeyPairs(joinDef.on, reversed)
 }
 
 export function toKeyPairs(
@@ -47,22 +56,8 @@ export function applyBaseJoins(
   query: any,
   cubeBase: Pick<BaseQueryDefinition, 'joins'>
 ): any {
-  if (!cubeBase.joins) return query
-  for (const join of cubeBase.joins) {
-    switch (join.type || 'left') {
-      case 'left':
-        query = query.leftJoin(join.table, join.on)
-        break
-      case 'inner':
-        query = query.innerJoin(join.table, join.on)
-        break
-      case 'right':
-        query = query.rightJoin(join.table, join.on)
-        break
-      case 'full':
-        query = query.fullJoin(join.table, join.on)
-        break
-    }
+  for (const join of cubeBase.joins ?? []) {
+    query = applyJoinByType(query, join.type ?? 'left', joinRelation(join.table), join.on)
   }
   return query
 }

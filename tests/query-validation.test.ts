@@ -153,6 +153,79 @@ describe('Query Validation', () => {
     })
   })
 
+  // Queries arrive as JSON, so a value outside the types is possible
+  const errorsOf = (query: Record<string, unknown>) => compiler.validateQuery(
+    JSON.parse(JSON.stringify({ measures: ['Employees.count'], ...query })), SINGLE_TENANT_CONTEXT
+  ).errors
+
+  it.each(['asc', 'desc'])('accepts the order direction %s', direction => {
+    expect(errorsOf({ order: { 'Employees.count': direction } })).toEqual([])
+  })
+
+  it.each(['DESC', 'sideways', '', null, 1])('rejects the order direction %j, which would sort upwards', direction => {
+    expect(errorsOf({ order: { 'Employees.count': direction } }))
+      .toEqual([`Invalid order direction ${JSON.stringify(direction)} for 'Employees.count'. Use 'asc' or 'desc'`])
+  })
+
+  it.each(['second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year', undefined])('accepts the granularity %s', granularity => {
+    expect(errorsOf({ timeDimensions: [{ dimension: 'Employees.createdAt', granularity }] })).toEqual([])
+  })
+
+  it.each(['fortnight', 'Month', 'toString'])('rejects the granularity %s, which would group by the raw time', granularity => {
+    expect(errorsOf({ timeDimensions: [{ dimension: 'Employees.createdAt', granularity }] }))
+      .toEqual([`Invalid granularity "${granularity}" for 'Employees.createdAt'. Use one of: second, minute, hour, day, week, month, quarter, year`])
+  })
+
+  it.each([
+    ['funnel', { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [{ name: 'A' }, { name: 'B' }] }],
+    ['flow', { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', eventDimension: 'Employees.name', startingStep: { name: 'A' }, stepsBefore: 1, stepsAfter: 1 }],
+    ['retention', { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', dateRange: { start: '2024-01-01', end: '2024-12-31' }, granularity: 'month', periods: 3, retentionType: 'classic' }]
+  ])('rejects ungrouped together with a %s, which would ignore it', (mode, config) => {
+    const check = (ungrouped?: boolean) => errorsOf({ measures: undefined, [mode]: config, ungrouped })
+
+    // Some engines refuse the mode itself, with another error
+    expect(check().join()).not.toContain('Ungrouped')
+    expect(check(true)).toEqual([`Ungrouped queries are incompatible with ${mode} analysis`])
+  })
+
+  it.each([
+    ['funnel', { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [{ name: 'A' }] }, 'steps[0], steps[1]'],
+    ['funnel', {}, 'steps[0], steps[1]'],
+    ['flow', { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', eventDimension: 'Employees.name' }, 'startingStep, eventDimension'],
+    ['retention', { timeDimension: 'Employees.createdAt' }, 'timeDimension, bindingKey']
+  ])('rejects an incomplete %s, which would leave a regular query', (mode, config, fields) => {
+    expect(errorsOf({ [mode]: config }))
+      .toEqual([`The ${mode} configuration is incomplete and would be ignored. It needs: ${fields}`])
+  })
+
+  it('rejects a date range beside a funnel, which would not apply it', () => {
+    const funnel = { bindingKey: 'Employees.id', timeDimension: 'Employees.createdAt', steps: [{ name: 'A' }, { name: 'B' }] }
+    const errors = (range: object) => errorsOf({ funnel, timeDimensions: [{ dimension: 'Employees.createdAt', ...range }] })
+
+    expect(errors({})).toEqual([])
+    expect(errors({ dateRange: ['2030-01-01', '2030-12-31'] }))
+      .toEqual(['A funnel query does not apply a top-level date range. Put it in the funnel configuration instead.'])
+  })
+
+  it('rejects a comparison of one period, which would not restrict the dates', () => {
+    const errors = (...compareDateRange: string[][]) => errorsOf({ timeDimensions: [{ dimension: 'Employees.createdAt', compareDateRange }] })
+
+    expect(errors(['2024-01-01', '2024-01-31'], ['2024-02-01', '2024-02-29'])).toEqual([])
+    expect(errors(['2024-01-01', '2024-01-31'])).toEqual(['compareDateRange requires at least 2 periods'])
+  })
+
+  it('rejects a comparison on two time dimensions, of which only one would be used', () => {
+    const compared = (dimension: string) => ({
+      dimension, granularity: 'month' as const, compareDateRange: [['2024-01-01', '2024-01-31'], ['2024-02-01', '2024-02-29']] as [string, string][]
+    })
+    const check = (...dimensions: string[]) => compiler.validateQuery(
+      { measures: ['Employees.count'], timeDimensions: dimensions.map(compared) }, SINGLE_TENANT_CONTEXT
+    ).errors
+
+    expect(check('Employees.createdAt')).toEqual([])
+    expect(check('Employees.createdAt', 'Employees.createdAt')).toEqual(['Only one time dimension can have a compareDateRange'])
+  })
+
   describe('Filters validation', () => {
     it('rejects nested inDateRange values even inside logical groups', () => {
       const query: SemanticQuery = {

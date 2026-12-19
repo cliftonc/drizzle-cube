@@ -11,7 +11,7 @@
 import { Column, is, sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import { PgTimestamp, PgTimestampString } from 'drizzle-orm/pg-core'
 import type { TimeGranularity } from '../types/index.js'
-import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
+import { BaseDatabaseAdapter, type DatabaseCapabilities, castOperand } from './base-adapter.js'
 
 import { promotePostgresDivision, promotePostgresValue } from './postgres-arithmetic.js'
 
@@ -103,13 +103,13 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
     switch (unit) {
       case 'day':
         // Use date subtraction for days
-        return sql`(${endDate}::date - ${startDate}::date)`
+        return sql`(${castOperand(endDate)}::date - ${castOperand(startDate)}::date)`
       case 'week':
         // Calculate week difference
-        return sql`FLOOR((${endDate}::date - ${startDate}::date) / 7)`
+        return sql`FLOOR((${castOperand(endDate)}::date - ${castOperand(startDate)}::date) / 7)`
       case 'month':
         // Use AGE function for accurate month difference
-        return sql`(EXTRACT(YEAR FROM AGE(${endDate}::timestamp, ${startDate}::timestamp)) * 12 + EXTRACT(MONTH FROM AGE(${endDate}::timestamp, ${startDate}::timestamp)))::integer`
+        return sql`(EXTRACT(YEAR FROM AGE(${castOperand(endDate)}::timestamp, ${castOperand(startDate)}::timestamp)) * 12 + EXTRACT(MONTH FROM AGE(${castOperand(endDate)}::timestamp, ${castOperand(startDate)}::timestamp)))::integer`
       default:
         throw new Error(`Unsupported date diff unit: ${unit}`)
     }
@@ -164,11 +164,11 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
   castToType(fieldExpr: AnyColumn | SQL, targetType: 'timestamp' | 'decimal' | 'integer'): SQL {
     switch (targetType) {
       case 'timestamp':
-        return sql`${fieldExpr}::timestamp`
+        return sql`${castOperand(fieldExpr)}::timestamp`
       case 'decimal':
-        return sql`${fieldExpr}::decimal`
+        return sql`${castOperand(fieldExpr)}::decimal`
       case 'integer':
-        return sql`${fieldExpr}::integer`
+        return sql`${castOperand(fieldExpr)}::integer`
       default:
         throw new Error(`Unsupported cast type: ${targetType}`)
     }
@@ -191,11 +191,11 @@ export class PostgresAdapter extends BaseDatabaseAdapter {
   tryCastToType(fieldExpr: AnyColumn | SQL, targetType: 'timestamp' | 'decimal' | 'integer'): SQL {
     switch (targetType) {
       case 'timestamp':
-        return sql`CASE WHEN ${fieldExpr} ~ ${this.timestampTryCastPattern()} THEN ${fieldExpr}::timestamp ELSE NULL END`
+        return sql`CASE WHEN ${castOperand(fieldExpr)} ~ ${this.timestampTryCastPattern()} THEN ${castOperand(fieldExpr)}::timestamp ELSE NULL END`
       case 'decimal':
-        return sql`CASE WHEN ${fieldExpr} ~ ${this.decimalTryCastPattern()} THEN ${fieldExpr}::decimal ELSE NULL END`
+        return sql`CASE WHEN ${castOperand(fieldExpr)} ~ ${this.decimalTryCastPattern()} THEN ${castOperand(fieldExpr)}::decimal ELSE NULL END`
       case 'integer':
-        return sql`CASE WHEN ${fieldExpr} ~ ${this.integerTryCastPattern()} THEN ${fieldExpr}::integer ELSE NULL END`
+        return sql`CASE WHEN ${castOperand(fieldExpr)} ~ ${this.integerTryCastPattern()} THEN ${castOperand(fieldExpr)}::integer ELSE NULL END`
       default:
         throw new Error(`Unsupported cast type: ${targetType}`)
     }

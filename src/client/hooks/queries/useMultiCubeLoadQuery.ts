@@ -11,6 +11,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo, useState } from 'react'
+import { useRefetchCurrentQuery } from './useRefetchCurrentQuery.js'
 import { useCubeApi } from '../../providers/CubeApiProvider.js'
 import type { MultiQueryConfig, CubeQuery, CubeResultSet } from '../../types.js'
 import { cleanQueryForServer } from '../../shared/utils.js'
@@ -202,8 +203,9 @@ export function useMultiCubeLoadQuery(
   const [refetchMaxAge] = useState(createRefetchMaxAgeTracker)
 
   // Execute multi-query with TanStack Query
+  const queryKey = createMultiQueryKey(serverConfig)
   const queryResult = useQuery({
-    queryKey: createMultiQueryKey(serverConfig),
+    queryKey,
     queryFn: async () => {
       if (!serverConfig) throw new Error('No config provided')
 
@@ -271,7 +273,7 @@ export function useMultiCubeLoadQuery(
   // Refetch with the requested max-age. While the hook is skipped (an
   // off-screen portlet) the max-age waits until the query is enabled and
   // fetches.
-  const { refetch: refetchQuery } = queryResult
+  const refetchQuery = useRefetchCurrentQuery(queryResult.refetch, queryKey)
   // The youngest result: a max-age under its age is under every result's
   const servedAges = queryResult.isPlaceholderData
     ? []

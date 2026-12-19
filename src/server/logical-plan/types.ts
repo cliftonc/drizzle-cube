@@ -20,7 +20,8 @@ import type {
   PropagatingFilter,
   IntermediateJoinInfo,
   DownstreamJoinKeyInfo,
-  ExistenceJoin
+  ExistenceJoin,
+  PreAggregationCTEInfo
 } from '../types/cube.js'
 import type { Filter } from '../types/query.js'
 import type { QueryWarning, TimeGranularity } from '../types/core.js'
@@ -110,6 +111,8 @@ export interface JoinRef {
    */
   joinDef: CubeJoin
   sourceCubeName?: string
+  /** True when the join is declared on the target cube and points back */
+  reversed?: boolean
   /** Relationship type from the join definition */
   relationship?: 'belongsTo' | 'hasOne' | 'hasMany' | 'belongsToMany'
   /**
@@ -127,7 +130,6 @@ export interface JoinRef {
 
 export interface PlannedJoin extends JoinRef {
   sourceCubeName: string
-  /** True when the join is declared on the target cube and points back */
   reversed: boolean
 }
 
@@ -234,6 +236,8 @@ export interface CTEPreAggregate extends LogicalNodeBase {
   downstreamJoinKeys?: DownstreamJoinKeyInfo[]
   /** Intermediate joins absorbed into this CTE for fan-out prevention */
   intermediateJoins?: IntermediateJoinInfo[]
+  /** See PreAggregationCTEInfo.directLink */
+  directLink?: PreAggregationCTEInfo['directLink']
   /** CTE type (currently only 'aggregate') */
   cteType: 'aggregate'
   /**
@@ -255,7 +259,7 @@ export interface KeysDeduplication extends LogicalNodeBase {
   measureSource: LogicalNode
   /** Primary key columns to join on */
   joinOn: ColumnRef[]
-  /** Measure names NOT from the multiplied cube (pre-aggregated in keys CTE) */
+  /** The other cubes' measures */
   regularMeasures?: string[]
 }
 

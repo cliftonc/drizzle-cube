@@ -11,6 +11,7 @@
 import type { Cube } from '../types/index.js'
 import type { Filter, SemanticQuery } from '../types/query.js'
 import { resolveCubeReference } from '../cube-utils.js'
+import { measureForFilter } from '../measure-classification.js'
 import { flattenFilters } from '../filter-cache.js'
 import type { ValidationDiagnostic } from '../validation-diagnostic.js'
 
@@ -72,13 +73,15 @@ export function detectMultiFactMerge(
 
 /**
  * The error for a multi-fact merge query with a filter the merge cannot apply
- * as written. Each group gets only the filters on its own measure cube and on
- * the shared dimension cube, so:
+ * as written. Each group gets the filters on the records of the merged cubes,
+ * and the filters on the totals of its own measure cube and the shared dimension
+ * cube, so:
  *
  * - a filter on any other cube would be left out of every group and the query
  *   would return unfiltered rows;
- * - an `or` group on more than one cube would lose a branch in each group that
- *   cannot read it, and the branches left would narrow that group alone.
+ * - an `or` group on more than one cube would lose a branch on another cube's
+ *   totals in each group that cannot read it, and the branches left would narrow
+ *   that group alone. Such a group on records only is refused as well.
  *
  * @returns The error, naming the filter members and the cubes a filter can
  *   be on, or null when the query is not a multi-fact merge or the merge
@@ -113,17 +116,21 @@ export function multiFactFilterDiagnostic(
     return naming('server.errors.multiFactFilterOutsideMerge', outsideMerge)
   }
 
+  const isTotal = (member: string) => {
+    const [cubeName, field] = member.split('.')
+    return Boolean(measureForFilter(cubes.get(cubeName), field))
+  }
   const acrossCubes = new Set(query.filters.flatMap(filter =>
-    membersOfOrGroupsAcrossCubes(filter, merge.sharedDimensionCubeName)))
+    membersOfOrGroupsAcrossCubes(filter, merge.sharedDimensionCubeName, isTotal)))
   return acrossCubes.size > 0 ? naming('server.errors.multiFactOrGroupAcrossCubes', acrossCubes) : null
 }
 
 /**
  * The members of the `or` groups, at any depth, whose filters are on more
- * than one cube.
+ * than one cube. Groups of filters on totals only apply to the merged totals.
  */
-function membersOfOrGroupsAcrossCubes(filter: Filter, sharedCube: string): string[] {
-  if ('member' in filter) return []
+function membersOfOrGroupsAcrossCubes(filter: Filter, sharedCube: string, isTotal: (member: string) => boolean): string[] {
+  if ('member' in filter || flattenFilters([filter]).every(({ member }) => isTotal(member))) return []
   const orFilters = Array.isArray(filter.or) ? filter.or : []
   const members = flattenFilters(orFilters).map(condition => condition.member)
   if (new Set(members.map(member => member.split('.')[0])).size > 1) {
@@ -140,7 +147,7 @@ function membersOfOrGroupsAcrossCubes(filter: Filter, sharedCube: string): strin
     }
   }
   const andFilters = Array.isArray(filter.and) ? filter.and : []
-  return [...andFilters, ...orFilters].flatMap(branch => membersOfOrGroupsAcrossCubes(branch, sharedCube))
+  return [...andFilters, ...orFilters].flatMap(branch => membersOfOrGroupsAcrossCubes(branch, sharedCube, isTotal))
 }
 
 function hasDirectJoinToSharedDimension(

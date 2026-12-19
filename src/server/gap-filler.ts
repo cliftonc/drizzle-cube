@@ -11,6 +11,7 @@
 import type { Cube } from './types/cube.js'
 import type { SemanticQuery } from './types/query.js'
 import { applyGapFilling, type GapFillTimeDimension } from '../shared/gap-filler.js'
+import { measuresInFilters } from './measure-classification.js'
 
 export {
   generateTimeBuckets,
@@ -33,8 +34,12 @@ function cubeFillMissingDates(
  * Apply server-side gap filling to query result rows.
  *
  * Precedence per time dimension: the query's `fillMissingDates`, then the cube
- * dimension's, then `fillByDefault`. Ungrouped queries are never filled.
+ * dimension's, then `fillByDefault`. Ungrouped queries are never filled, and
+ * neither is a query that filters on a measure: the filter removes buckets that
+ * had records, so a missing bucket is not an empty one (Looker's `allow_fill`).
  *
+ * @param cubes - The cube definitions, to read each time dimension's
+ *   `fillMissingDates` and to tell a measure filter from a dimension filter
  * @param fillByDefault - Fill when neither the query nor the cube says. Only
  *   comparison-period sub-queries pass `true`, to keep periods aligned.
  */
@@ -45,6 +50,7 @@ export function applyServerGapFilling(
   fillByDefault = false
 ): Record<string, unknown>[] {
   if (query.ungrouped) return data
+  if (cubes && measuresInFilters(query.filters, cubes).length > 0) return data
 
   return applyGapFilling(data, query, query.measures || [], (td: GapFillTimeDimension) =>
     td.fillMissingDates ?? cubeFillMissingDates(cubes, td.dimension) ?? fillByDefault

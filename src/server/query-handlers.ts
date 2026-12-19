@@ -12,7 +12,7 @@
  */
 
 import type { SemanticLayerCompiler } from './compiler.js'
-import type { SemanticQuery, SecurityContext } from './types/index.js'
+import type { SemanticQuery, SecurityContext, QueryWarning } from './types/index.js'
 import { discoverCubes, type CubeDiscoveryResult } from './ai/discovery.js'
 import { QUERY_LANGUAGE_REFERENCE } from './ai/query-schema.js'
 import { DATE_FILTERING_PROMPT } from './ai/mcp-prompts.js'
@@ -295,6 +295,7 @@ export async function handleLoad(
   annotation: any
   query: SemanticQuery
   total?: number
+  warnings?: QueryWarning[]
 }> {
   // Auto-correct common AI-generated field mistakes before validation
   const query = normalizeQueryFields(body.query as Record<string, unknown>) as SemanticQuery
@@ -312,6 +313,7 @@ export async function handleLoad(
     data: result.data,
     annotation: result.annotation,
     query,
+    ...(result.warnings?.length && { warnings: result.warnings }),
     // A caller that asked for `total` gets it: without this a paged record
     // listing has rows but no row count, so it cannot page.
     ...(result.total !== undefined ? { total: result.total } : {})

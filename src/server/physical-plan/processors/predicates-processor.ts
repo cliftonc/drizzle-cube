@@ -75,28 +75,24 @@ function collectWhereConditions(
     allWhereConditions.push(primaryCubeBase.where)
   }
 
+  // A cube handled by a CTE, or absorbed into one as an intermediate, has its
+  // WHERE applied within the CTE
+  const readInCTE = (cubeName: string) =>
+    cteState.cteAliasMap.has(cubeName) || joinState.absorbedIntermediateCubes.has(cubeName)
+
   // Add WHERE conditions from all joined cubes (including their security filters)
-  if (queryPlan.joinCubes && queryPlan.joinCubes.length > 0) {
-    for (const joinCube of queryPlan.joinCubes) {
-      const cubeName = joinCube.cube.name
+  for (const joinCube of queryPlan.joinCubes) {
+    const cubeName = joinCube.cube.name
 
-      // Skip cubes handled by a CTE (WHERE applied within the CTE), cubes
-      // absorbed as intermediates into CTEs, and cubes whose security their
-      // join already applied (a LEFT JOIN's ON clause or a filtered relation —
-      // avoids duplicate conditions and preserves NULL rows).
-      if (
-        cteState.cteAliasMap.get(cubeName) ||
-        joinState.absorbedIntermediateCubes.has(cubeName) ||
-        joinState.cubesWithSecurityInJoin.has(cubeName)
-      ) {
-        continue
-      }
+    // Skip cubes a CTE reads, and cubes whose security their join already
+    // applied (a LEFT JOIN's ON clause or a filtered relation — avoids
+    // duplicate conditions and preserves NULL rows).
+    if (readInCTE(cubeName) || joinState.cubesWithSecurityInJoin.has(cubeName)) continue
 
-      // Get the base query definition for this joined cube to access its WHERE
-      const joinCubeBase = resolveCubeBase(joinCube.cube, context)
-      if (joinCubeBase.where) {
-        allWhereConditions.push(joinCubeBase.where)
-      }
+    // Get the base query definition for this joined cube to access its WHERE
+    const joinCubeBase = resolveCubeBase(joinCube.cube, context)
+    if (joinCubeBase.where) {
+      allWhereConditions.push(joinCubeBase.where)
     }
   }
 
@@ -111,11 +107,10 @@ function collectWhereConditions(
     queryPlan, // Pass the queryPlan to handle CTE scenarios
     cteState.preBuiltFilterMap // Reuse pre-built filters for parameter deduplication
   )
-  if (queryWhereConditions.length > 0) {
-    allWhereConditions.push(...queryWhereConditions)
-  }
+  allWhereConditions.push(...queryWhereConditions)
 
   for (const join of queryPlan.existenceJoins ?? []) {
+    if (join.sourceCubeName && readInCTE(join.sourceCubeName)) continue
     const condition = deps.queryBuilder.buildExistenceCondition(join, context)
     if (condition) allWhereConditions.push(condition)
   }

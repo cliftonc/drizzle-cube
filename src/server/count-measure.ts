@@ -15,5 +15,5 @@ export function getCountColumn(measure: Pick<Measure, 'type' | 'sql' | 'filters'
 
 /** These measures produce a non-null count for every aggregated group. */
 export function isCountMeasure(measure: Pick<Measure, 'type' | 'sql' | 'filters'>): boolean {
-  return measure.type === 'count' || measure.type === 'countDistinct' || getCountColumn(measure) !== undefined
+  return measure.type === 'count' || measure.type === 'countDistinct' || measure.type === 'countDistinctApprox' || getCountColumn(measure) !== undefined
 }

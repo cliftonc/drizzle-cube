@@ -376,6 +376,25 @@ describe('createCubeHttpHandler — a query the planner refuses', () => {
   })
 })
 
+describe('createCubeHttpHandler — the explain body', () => {
+  const getBaseSC = async () => ({ organisationId: 'org1' })
+  const query = { measures: ['Employees.count'] }
+  const options = { analyze: true }
+
+  it.each([
+    ['a nested query', { query, options }],
+    ['a direct query', { ...query, options }]
+  ])('should validate and explain %s apart from its options', async (_shape, body) => {
+    const semanticLayer = createStubSemanticLayer({ explainQuery: vi.fn(async () => ({ plan: [] })) })
+    const handler = createCubeHttpHandler({ semanticLayer, onError: vi.fn() })
+
+    await handler.handleExplainPost(createFakePort({ body }), getBaseSC)
+
+    expect(semanticLayer.validateQuery).toHaveBeenCalledWith(query, expect.anything(), { buildSQL: false })
+    expect(semanticLayer.explainQuery).toHaveBeenCalledWith(query, expect.anything(), options)
+  })
+})
+
 describe('createCubeHttpHandler — POST /events', () => {
   const A = USAGE_EVENT_ATTRIBUTE
   const securityContext = { organisationId: 'org1', userId: 'user-1' }

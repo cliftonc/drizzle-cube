@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { useLayoutEffect, useRef } from 'react'
 import { renderHook, waitFor, act } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import {
@@ -312,6 +313,75 @@ describe('useCubeLoadQuery', () => {
       await waitFor(() => {
         expect(fetchCount).toBeGreaterThan(initialFetchCount)
       })
+    })
+
+    it('refreshes the changed query, not the previous one, when called as the change commits', async () => {
+      // TanStack Query hands a changed key to its observer in a passive effect.
+      // A layout effect runs before that, as a ref call or an interval tick can.
+      const limits: unknown[] = []
+      const respond = (query: CubeQuery) => {
+        limits.push(query.limit)
+        return HttpResponse.json({
+          data: mockQueryData,
+          annotation: { measures: {}, dimensions: {}, timeDimensions: {} },
+          query,
+        })
+      }
+      server.use(
+        http.get('*/cubejs-api/v1/load', ({ request }) =>
+          respond(JSON.parse(new URL(request.url).searchParams.get('query') ?? '{}'))),
+        http.post('*/cubejs-api/v1/load', async ({ request }) =>
+          respond(((await request.json()) as { query: CubeQuery }).query)),
+      )
+
+      const { wrapper } = createHookWrapper({ features: { manualRefresh: true } })
+      const { result, rerender } = renderHook(
+        ({ limit }: { limit: number }) => {
+          const load = useCubeLoadQuery({ ...validQuery, limit }, { debounceMs: 0 })
+          const shownLimit = load.debouncedQuery?.limit
+          const refreshed = useRef(false)
+          useLayoutEffect(() => {
+            if (shownLimit !== 20 || refreshed.current) return
+            refreshed.current = true
+            load.refetch()
+          })
+          return load
+        },
+        { wrapper, initialProps: { limit: 10 } }
+      )
+      await waitFor(() => expect(result.current.isLoading).toBe(false))
+
+      rerender({ limit: 20 })
+
+      await waitFor(() => expect(limits).toEqual([10, 20]))
+      await act(() => new Promise(resolve => setTimeout(resolve, 200)))
+      expect(limits).toEqual([10, 20])
+    })
+
+    it('refreshes the current query when called from a render before the query changed', async () => {
+      const limits: unknown[] = []
+      server.use(
+        http.get('*/cubejs-api/v1/load', ({ request }) => {
+          const query = JSON.parse(new URL(request.url).searchParams.get('query') ?? '{}') as CubeQuery
+          limits.push(query.limit)
+          return HttpResponse.json({ data: mockQueryData, annotation: { measures: {}, dimensions: {}, timeDimensions: {} }, query })
+        }),
+      )
+
+      const { wrapper } = createHookWrapper()
+      const { result, rerender } = renderHook(
+        ({ limit }: { limit: number }) => useCubeLoadQuery({ ...validQuery, limit }, { debounceMs: 0 }),
+        { wrapper, initialProps: { limit: 10 } }
+      )
+      await waitFor(() => expect(result.current.isLoading).toBe(false))
+      const earlierRefetch = result.current.refetch
+
+      rerender({ limit: 20 })
+      await waitFor(() => expect(limits).toEqual([10, 20]))
+      await waitFor(() => expect(result.current.isFetching).toBe(false))
+
+      act(() => earlierRefetch())
+      await waitFor(() => expect(limits).toEqual([10, 20, 20]))
     })
   })
 

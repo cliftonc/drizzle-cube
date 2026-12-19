@@ -13,7 +13,7 @@ import {
   sql
 } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
-import { customType, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { customType, integer, sqliteTable, sqliteView, text } from 'drizzle-orm/sqlite-core'
 import { filterReadsOnly } from '../../src/server/physical-plan/processors/joins-processor'
 
 const lowered = customType<{ data: string }>({
@@ -74,5 +74,17 @@ describe('filterReadsOnly', () => {
 
   it('accepts columns of every relation it is given', () => {
     expect(filterReadsOnly(eq(invoices.id, payments.invoiceId), [invoices, payments])).toBe(true)
+  })
+
+  it('recognizes the alias of a column without confusing two tables under the same alias', () => {
+    const filter = eq(invoicesAlias.organisationId, 1)
+    expect(filterReadsOnly(filter, [invoicesAlias])).toBe(true)
+    expect(filterReadsOnly(filter, [aliasedTable(payments, 'i')])).toBe(false)
+  })
+
+  it('recognizes a view’s own columns but keeps its source table separate', () => {
+    const view = sqliteView('billed', { organisationId: integer('organisation_id') }).existing()
+    expect(filterReadsOnly(eq(view.organisationId, 1), [view])).toBe(true)
+    expect(filterReadsOnly(eq(invoices.organisationId, 1), [view])).toBe(false)
   })
 })

@@ -9,6 +9,7 @@
 
 import { useMemo, useCallback, useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRefetchCurrentQuery } from './useRefetchCurrentQuery.js'
 import { useCubeApi } from '../../providers/CubeApiProvider.js'
 import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 import { useDebounceQuery } from '../useDebounceQuery.js'
@@ -322,7 +323,7 @@ export function useFlowQuery(
    * While the hook is skipped (an off-screen portlet) the max-age waits until
    * the query is enabled and fetches.
    */
-  const { refetch: refetchQuery } = queryResult
+  const refetchQuery = useRefetchCurrentQuery(queryResult.refetch, queryKey)
   const shownRowsAge = useShownRowsAge(
     isDataStale ? undefined : queryResult.data?.servedAgeMs,
     queryResult.dataUpdatedAt

@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, gte, lt, sql } from 'drizzle-orm'
 import { createTestDatabaseExecutor, getTestDatabaseType, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
@@ -420,7 +420,7 @@ describe('Silent query drops', () => {
       // branches are disjoint: all of Amanda's rows, plus department-1 rows with
       // linesOfCode >= threshold.
       //
-      // Seed data is random per run, so derive the threshold from it: the highest
+      // Derive the threshold from the fixture. The highest
       // per-employee max in department 1 guarantees one employee qualifies while
       // the rest (with lower maxima) are excluded.
       const maxima = await run({
@@ -464,7 +464,8 @@ describe('Silent query drops', () => {
         ]
       })
       // Sanity: some department-1 employees have no qualifying rows and must be excluded
-      expect(branch2.data.some(r => !Number(r['Productivity.recordCount'] ?? 0))).toBe(true)
+      expect(branch2.data.length).toBeLessThan(maxima.data.length)
+      expect(branch2.data.every(r => Number(r['Productivity.recordCount']) > 0)).toBe(true)
 
       const normalise = (rows: Record<string, unknown>[]) => rows
         .map(r => ({
@@ -472,7 +473,6 @@ describe('Silent query drops', () => {
           employees: Number(r['Employees.count']),
           records: Number(r['Productivity.recordCount'] ?? 0)
         }))
-        .filter(r => r.records > 0)
         .sort((a, b) => a.name.localeCompare(b.name))
 
       const expected = normalise([...branch1.data, ...branch2.data])
@@ -989,6 +989,148 @@ describe('Silent query drops', () => {
     })
   })
 
+  describe('bug 23: query keys that nothing reads', () => {
+    const nobody: Filter = { member: 'Employees.name', operator: 'equals', values: ['nobody-at-all'] }
+    const loose = (query: object) => query as unknown as SemanticQuery
+    const refusedFor = async (query: SemanticQuery, named: string) => {
+      const result = validate(query)
+      expect(result.isValid, JSON.stringify(query)).toBe(false)
+      expect(result.errors.join(' '), JSON.stringify(query)).toContain(named)
+      expect(result.reasons, JSON.stringify(query)).toEqual([{ code: 'server.validation.query.unknownQueryKey', members: [] }])
+      await expect(run(query), JSON.stringify(query)).rejects.toThrow(named)
+    }
+    const count: SemanticQuery = { measures: ['Employees.count'] }
+    const daily: SemanticQuery = { measures: ['Employees.count'], timeDimensions: [{ dimension: 'Employees.createdAt', granularity: 'day' }] }
+    const warning = (code: string, message: string) => ({ code, severity: 'warning', message })
+    /** A flow lists its nodes and links in no set order; DuckDB returns them in a different order each run. */
+    const inAnyOrder = (rows: Record<string, unknown>[]) => rows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) =>
+      [key, Array.isArray(value) ? value.map(item => JSON.stringify(item)).sort() : value])))
+    /** Accepted, and where the engine runs the query, the same rows as without the extra keys, and these warnings. */
+    const ranAsWithout = async (query: SemanticQuery, extra: object, warnings: unknown[] | undefined, runsHere = true) => {
+      const label = JSON.stringify(extra)
+      expect(validate(loose({ ...query, ...extra })).errors, label).toEqual([])
+      if (!runsHere) return
+      const result = await run(loose({ ...query, ...extra }))
+      expect(inAnyOrder(result.data), label).toEqual(inAnyOrder((await run(query)).data))
+      expect(result.warnings, label).toEqual(warnings)
+    }
+
+    it('refuses a key that neither Drizzle Cube nor Cube.js defines instead of ignoring it', async () => {
+      // A misspelt `filter` ran unfiltered and counted every employee.
+      await refusedFor(loose({ ...count, filter: [nobody] }), "'filter'")
+      await refusedFor(loose({ ...count, foo: 1 }), "'foo'")
+      // Cube.js refuses subquery joins in a query it is sent
+      await refusedFor(loose({ ...count, subqueryJoins: [] }), "'subqueryJoins'")
+    })
+
+    it('still applies the filters under their own key', async () => {
+      expect(await countOf(employeeCount([nobody]), 'Employees.count')).toBe(0)
+    })
+
+    it('accepts every key of a Cube.js query it applies, with no warning', async () => {
+      for (const extra of [
+        { timezone: 'UTC' }, { timezone: 'Etc/UTC' }, { timezone: 'GMT' }, { timezone: '' }, { timezone: null },
+        { renewQuery: true }, { renewQuery: false }, { cache: 'stale-if-slow' }, { cacheMode: 'stale-while-revalidate' },
+        { cache: 'must-revalidate' }, { cacheMode: 'no-cache' }, { responseFormat: 'default' },
+        { joinHints: [] }, { maskedMembers: [] }, { subQueryFilters: [] }, { segments: [] }, { ungrouped: false }, { total: false }
+      ]) {
+        await ranAsWithout(daily, extra, undefined)
+      }
+    })
+
+    it('warns that a time zone other than UTC is not applied, and groups the dates in UTC', async () => {
+      await ranAsWithout(daily, { timezone: 'America/New_York' }, [warning('UNSUPPORTED_TIME_ZONE',
+        'Time zone "America/New_York" is not supported, so dates are grouped and compared in UTC.')])
+      await ranAsWithout(daily, { timezone: 'Not/AZone' }, [warning('INVALID_TIME_ZONE',
+        'Time zone "Not/AZone" is not a valid IANA time zone name, such as \'UTC\' or \'Europe/London\', so dates are grouped and compared in UTC.')])
+    })
+
+    it('warns that a response format other than the default is not applied, and returns one object per row', async () => {
+      for (const format of ['compact', 'columnar']) {
+        await ranAsWithout(count, { responseFormat: format }, [warning('UNSUPPORTED_RESPONSE_FORMAT',
+          `Response format "${format}" is not supported, so rows are returned in the default format, one object per row.`)])
+      }
+    })
+
+    it('warns that a cache mode Cube.js does not define is not applied', async () => {
+      await ranAsWithout(count, { cache: 'sometimes' }, [warning('UNSUPPORTED_CACHE_MODE',
+        'Cache mode "sometimes" is not one of stale-if-slow, stale-while-revalidate, must-revalidate or no-cache, so a cached result can be returned.')])
+    })
+
+    it('warns that join hints, masked members and subquery filters are not applied', async () => {
+      await ranAsWithout(count, {
+        joinHints: [['Employees', 'Departments']],
+        maskedMembers: [{ member: 'Employees.name' }],
+        subQueryFilters: [{ dimension: 'Employees.name', filter: {} }]
+      }, ['joinHints', 'maskedMembers', 'subQueryFilters'].map(key =>
+        warning('UNSUPPORTED_QUERY_KEY', `Query key '${key}' is not supported, so it does not change the result.`)))
+    })
+
+    it('leaves a limit to the SQL builder, which refuses a negative one, as before', async () => {
+      const names = { measures: ['Employees.count'], dimensions: ['Employees.name'] }
+      expect(validate({ ...names, limit: -1 }).errors).toEqual([])
+      await expect(run({ ...names, limit: -1 })).rejects.toThrow('Limit must be non-negative')
+    })
+
+    it('still applies a whole-number limit and offset', async () => {
+      const names: SemanticQuery = { measures: ['Employees.count'], dimensions: ['Employees.name'], order: { 'Employees.name': 'asc' } }
+      const all = (await run(names)).data
+      expect((await run({ ...names, limit: 2 })).data).toEqual(all.slice(0, 2))
+      expect((await run({ ...names, limit: 2, offset: 1 })).data).toEqual(all.slice(1, 3))
+    })
+
+    const events = { bindingKey: 'Productivity.employeeId', timeDimension: 'Productivity.date' }
+    const busy: Filter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [100] }
+    const funnel: SemanticQuery = { funnel: { ...events, steps: [{ name: 'Any' }, { name: 'Busy', filter: busy }] } }
+    const engine = getTestDatabaseType()
+    // Flow does not run on SQLite, and retention not on SQLite or MySQL
+    const analyses: Array<[string, SemanticQuery, boolean]> = [
+      ['funnel', funnel, true],
+      ['flow', { flow: { ...events, eventDimension: 'Productivity.happinessLevel',
+        startingStep: { name: 'Start', filter: busy }, stepsBefore: 0, stepsAfter: 1 } }, engine !== 'sqlite'],
+      ['retention', { retention: { ...events, dateRange: { start: '2023-01-01', end: '2025-12-31' },
+        granularity: 'month', periods: 1, retentionType: 'classic' } }, engine !== 'sqlite' && engine !== 'mysql']
+    ]
+    const ignored: Array<[string, Record<string, unknown>]> = [
+      ['measures', { measures: ['Productivity.recordCount'] }],
+      ['dimensions', { dimensions: ['Employees.name'] }],
+      ['segments', { segments: ['Productivity.busy'] }],
+      ['order', { order: { 'Nope.member': 'asc' } }],
+      ['limit', { limit: 1 }],
+      ['offset', { offset: 1 }],
+      ['total', { total: true }],
+      ['timeDimensions', { timeDimensions: [{ dimension: 'Productivity.date', granularity: 'month' }] }],
+      ['fillMissingDatesValue', { fillMissingDatesValue: 0 }]
+    ]
+
+    it('warns that a funnel, flow or retention does not apply a top-level key, and runs the analysis alone', async () => {
+      const allIgnored = Object.assign({}, ...ignored.map(([, extra]) => extra))
+      for (const [mode, analysis, runsHere] of analyses) {
+        await ranAsWithout(analysis, allIgnored, ignored.map(([key]) => warning('IGNORED_IN_ANALYSIS',
+          `A ${mode} query does not apply top-level '${key}', so it does not change the result.`)), runsHere)
+      }
+      // A limit of 1 still returns both steps of the funnel, and says that it does.
+      const limited = await run(loose({ ...funnel, limit: 1 }))
+      expect(limited.data.map(row => row.step)).toEqual(['Any', 'Busy'])
+      expect(limited.warnings?.map(each => each.message)).toEqual(["A funnel query does not apply top-level 'limit', so it does not change the result."])
+    })
+
+    it('gives a dated time dimension beside an analysis one error, not two', () => {
+      const dated = loose({ ...funnel, timeDimensions: [{ dimension: 'Productivity.date', dateRange: ['2024-01-01', '2024-12-31'] }] })
+      expect(validate(dated).errors).toHaveLength(1)
+      expect(validate(dated).errors.join(' ')).not.toContain("'timeDimensions'")
+    })
+
+    it('still runs an analysis beside empty keys that ask for nothing', async () => {
+      const empty = { measures: [], dimensions: [], segments: [], order: {}, total: false,
+        timeDimensions: [{ dimension: 'Productivity.date' }], ungrouped: false, fillMissingDatesValue: null }
+      for (const [, analysis, runsHere] of analyses) {
+        await ranAsWithout(analysis, empty, undefined, runsHere)
+      }
+      expect((await run(funnel)).data.map(row => row.step)).toEqual(['Any', 'Busy'])
+    })
+  })
+
   describe('bug 19: a filter on a third cube in a query that merges two fact cubes', () => {
     const merged: SemanticQuery = {
       measures: ['Productivity.recordCount', 'TimeEntries.totalHours'],
@@ -1129,6 +1271,136 @@ describe('Silent query drops', () => {
     })
   })
 
+  /**
+   * A filter on one fact's dimension or time keeps an employee only when that fact has a
+   * matching record of theirs. Every fact then totals its records of the employees kept, as
+   * the same query does without the merge and as Cube.js does.
+   */
+  describe('bug 24: a filter on one fact in a query that merges two fact cubes', () => {
+    const merged: SemanticQuery = { measures: ['Productivity.recordCount', 'TimeEntries.totalHours'] }
+    const byName: SemanticQuery = { ...merged, dimensions: ['Employees.name'] }
+    const byDepartment: SemanticQuery = { ...merged, dimensions: ['Employees.departmentId'] }
+    const workDay: Filter = { member: 'Productivity.isDayOff', operator: 'equals', values: [false] }
+    const january = ['2024-01-01', '2024-01-31']
+    const org1 = testSecurityContexts.org1
+    let allCubes: Map<string, Cube>
+    type Totals = Map<number, number>
+    let staff: Array<{ id: number, name: string, departmentId: number | null }>
+    let records: Totals, workDays: Totals, hours: Totals, januaryHours: Totals
+
+    beforeAll(async () => {
+      allCubes = await getTestCubes()
+      const { employees, productivity, timeEntries, dbFalse } = await getTestSchema()
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const organisationId = org1.organisationId
+      const totals = async (rows: Promise<Array<{ id: number, total: unknown }>>): Promise<Totals> =>
+        new Map((await rows).map(row => [Number(row.id), Number(row.total)]))
+      const count = sql<number>`count(*)`
+      staff = (await database.db
+        .select({ id: employees.id, name: employees.name, departmentId: employees.departmentId })
+        .from(employees)
+        .where(eq(employees.organisationId, organisationId)))
+        .map((row: { id: number, name: string, departmentId: number | null }) =>
+          ({ ...row, id: Number(row.id), departmentId: row.departmentId === null ? null : Number(row.departmentId) }))
+      records = await totals(database.db.select({ id: productivity.employeeId, total: count }).from(productivity)
+        .where(eq(productivity.organisationId, organisationId)).groupBy(productivity.employeeId))
+      workDays = await totals(database.db.select({ id: productivity.employeeId, total: count }).from(productivity)
+        .where(and(eq(productivity.organisationId, organisationId), eq(productivity.daysOff, dbFalse)))
+        .groupBy(productivity.employeeId))
+      const hoursOf = sql<number>`sum(${timeEntries.hours})`
+      hours = await totals(database.db.select({ id: timeEntries.employeeId, total: hoursOf }).from(timeEntries)
+        .where(eq(timeEntries.organisationId, organisationId)).groupBy(timeEntries.employeeId))
+      januaryHours = await totals(database.db.select({ id: timeEntries.employeeId, total: hoursOf }).from(timeEntries)
+        .where(and(
+          eq(timeEntries.organisationId, organisationId),
+          gte(timeEntries.date, new Date('2024-01-01T00:00:00Z')),
+          lt(timeEntries.date, new Date('2024-02-01T00:00:00Z'))
+        ))
+        .groupBy(timeEntries.employeeId))
+      closeDatabase()
+    })
+
+    const rounded = (value: unknown) => Math.round(Number(value ?? 0) * 100) / 100
+    const sorted = (rows: unknown[][]) => rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    /** Each row's key and totals. A merged report shows a group without records of a fact as 0. */
+    const rowsOf = async (query: SemanticQuery) => {
+      const [key] = query.dimensions ?? []
+      const { data } = await executor.execute(allCubes, query, org1)
+      return sorted(data.map(row => [row[key] === null ? null : String(row[key]), rounded(row['Productivity.recordCount']), rounded(row['TimeEntries.totalHours'])]))
+    }
+    /** The expected row of each group of employees, from the totals of the employees it keeps. */
+    const expectedRows = (
+      groupOf: (employee: typeof staff[number]) => string | null,
+      keeps: (id: number) => boolean,
+      recordsOf: Totals,
+      hoursOf: Totals,
+      keepsGroup: (employees: number) => boolean = () => true
+    ) => {
+      const groups = new Map<string | null, number[]>()
+      for (const employee of staff.filter(employee => keeps(employee.id))) {
+        const group = groupOf(employee)
+        groups.set(group, [...groups.get(group) ?? [], employee.id])
+      }
+      return sorted([...groups].filter(([, ids]) => keepsGroup(ids.length)).map(([group, ids]) => [
+        group,
+        rounded(ids.reduce((total, id) => total + (recordsOf.get(id) ?? 0), 0)),
+        rounded(ids.reduce((total, id) => total + (hoursOf.get(id) ?? 0), 0))
+      ]))
+    }
+    const name = (employee: typeof staff[number]) => employee.name
+    const department = (employee: typeof staff[number]) => employee.departmentId === null ? null : String(employee.departmentId)
+    const everyone = () => true
+
+    it('has employees that only one fact has a record of', () => {
+      const withoutWorkDays = staff.filter(employee => !workDays.has(employee.id))
+      const withoutJanuaryHours = staff.filter(employee => !januaryHours.has(employee.id))
+      expect(withoutWorkDays.length).toBeGreaterThan(0)
+      expect(withoutWorkDays.every(employee => hours.has(employee.id))).toBe(true)
+      expect(withoutJanuaryHours.length).toBeGreaterThan(0)
+      expect(withoutJanuaryHours.every(employee => records.has(employee.id))).toBe(true)
+    })
+
+    it('keeps only the employees with a matching record of the filtered fact', async () => {
+      const query = { ...byName, filters: [workDay] }
+      expect(executor.analyzeQuery(allCubes, query, org1).querySummary.measureStrategy).toBe('multiFactMerge')
+      expect(await rowsOf(query)).toEqual(expectedRows(name, id => workDays.has(id), workDays, hours))
+    })
+
+    it('applies a date range on one fact as a filter or as a time dimension the same way', async () => {
+      const expected = expectedRows(name, id => januaryHours.has(id), records, januaryHours)
+      expect(await rowsOf({ ...byName, filters: [{ member: 'TimeEntries.date', operator: 'inDateRange', values: january }] }))
+        .toEqual(expected)
+      expect(await rowsOf({ ...byName, timeDimensions: [{ dimension: 'TimeEntries.date', dateRange: january }] }))
+        .toEqual(expected)
+    })
+
+    it('totals each fact over the employees kept, not over every employee of the group', async () => {
+      const kept = staff.filter(employee => workDays.has(employee.id))
+      const partial = staff.filter(employee => employee.departmentId !== null && !workDays.has(employee.id) &&
+        kept.some(other => other.departmentId === employee.departmentId))
+      expect(partial.length).toBeGreaterThan(0)
+      expect(await rowsOf({ ...byDepartment, filters: [workDay] }))
+        .toEqual(expectedRows(department, id => workDays.has(id), workDays, hours))
+    })
+
+    it('counts only the employees kept in a filter on the shared cube\'s measure', async () => {
+      const moreThanTwo: Filter = { member: 'Employees.count', operator: 'gt', values: [2] }
+      expect(await rowsOf({ ...byDepartment, filters: [workDay, moreThanTwo] }))
+        .toEqual(expectedRows(department, id => workDays.has(id), workDays, hours, employees => employees > 2))
+    })
+
+    it('still counts every employee of the group in a filter on the shared cube\'s measure alone', async () => {
+      const moreThanOne: Filter = { member: 'Employees.count', operator: 'gt', values: [1] }
+      const expected = expectedRows(department, everyone, records, hours, employees => employees > 1)
+      expect(expected.length).toBeGreaterThan(0)
+      expect(await rowsOf({ ...byDepartment, filters: [moreThanOne] })).toEqual(expected)
+    })
+
+    it('still keeps every employee and every record without a filter', async () => {
+      expect(await rowsOf(byName)).toEqual(expectedRows(name, everyone, records, hours))
+    })
+  })
+
   describe('bug 21: a measure filter in a query that counts a joined cube once per row', () => {
     const gt = (member: string, value: number): Filter => ({ member, operator: 'gt', values: [value] })
     const strategyOf = (query: SemanticQuery) =>
@@ -1181,26 +1453,37 @@ describe('Silent query drops', () => {
     })
   })
 
-  describe('bug 22: an or group across cubes that the plan cannot put in one WHERE', () => {
-    const salaryOrEngineering: Filter = {
-      or: [
-        { member: 'Employees.salary', operator: 'gt', values: [100000] },
-        { member: 'Departments.name', operator: 'equals', values: ['Engineering'] }
-      ]
-    }
-
+  describe('bug 22: an or group across a measured cube and a cube joined to it', () => {
     it.each([
-      ['counts a joined cube once per row', 'Departments.totalBudget'],
-      ['pre-aggregates a joined cube', 'Departments.maxBudget']
-    ])('refuses it in a query that %s, with the reason of a refused query', async (_label, measure) => {
-      const query: SemanticQuery = { measures: [measure], filters: [salaryOrEngineering] }
-      const refused = {
-        name: 'QueryValidationError',
-        reasons: [{ code: 'server.errors.crossCubeOrFilterUnsupported', members: ['Employees.salary'], operator: 'gt' }]
-      }
+      ['counts a joined cube once per row', 'Departments.totalBudget', (budgets: number[]) => budgets.reduce((sum, budget) => sum + budget, 0)],
+      ['pre-aggregates a joined cube', 'Departments.maxBudget', (budgets: number[]) => Math.max(...budgets)]
+    ])('applies it to the records of a query that %s', async (_label, measure, total) => {
+      const { employees, departments } = await getTestSchema()
+      const { executor: database, close: closeDatabase } = await createTestDatabaseExecutor()
+      const rows: Array<{ id: number, name: string, budget: number | null, salary: number | null }> = await database.db
+        .select({ id: departments.id, name: departments.name, budget: departments.budget, salary: employees.salary })
+        .from(departments)
+        .leftJoin(employees, and(eq(employees.departmentId, departments.id), eq(employees.organisationId, departments.organisationId)))
+        .where(eq(departments.organisationId, testSecurityContexts.org1.organisationId))
+      closeDatabase()
+      // Only R&D qualifies by salary. Its budget beats Marketing's but loses to Engineering's,
+      // so either missing branch changes the maximum in one of the two queries.
+      const threshold = 130000
+      expect(new Set(rows.filter(row => Number(row.salary) > threshold).map(row => row.name))).toEqual(new Set(['R&D']))
+      for (const department of ['Marketing', 'Engineering']) {
+        const kept = rows.filter(row => Number(row.salary) > threshold || row.name === department)
+        const budgets = [...new Map(kept.map(row => [row.id, Number(row.budget)])).values()]
+        expect(budgets).toHaveLength(2)
+        expect(kept.length).toBeGreaterThan(budgets.length)
 
-      await expect(run(query)).rejects.toMatchObject(refused)
-      await expect(dryRun(query)).rejects.toMatchObject(refused)
+        const { data } = await run({ measures: [measure], filters: [{
+          or: [
+            { member: 'Employees.salary', operator: 'gt', values: [threshold] },
+            { member: 'Departments.name', operator: 'equals', values: [department] }
+          ]
+        }] })
+        expect(data.map(row => Number(row[measure]))).toEqual([total(budgets)])
+      }
     })
   })
 

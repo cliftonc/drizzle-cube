@@ -14,9 +14,7 @@ import {
   SQL,
   StringChunk,
   Subquery,
-  Table,
-  View,
-  ViewBaseConfig
+  Table
 } from 'drizzle-orm'
 
 import type {
@@ -26,8 +24,11 @@ import type {
   QueryableRelation,
   QueryContext
 } from '../../types/index.js'
-import { applyJoinByType } from './shared.js'
-import { resolveSqlExpression, resolveCubeBase, resolveJunctionSecurity } from '../../cube-utils.js'
+import { JoinedTables, type SharedRow } from '../joined-tables.js'
+import { cubeJoinRelation, fromItem, joinRelation } from '../join-relation.js'
+import { applyBaseJoins } from '../semi-join.js'
+import { applyJoinByType, hasRowPreservingJoin } from './shared.js'
+import { conditionInJoin, ownsColumn, resolveSqlExpression, resolveCubeBase, resolveJunctionSecurity } from '../../cube-utils.js'
 import type {
   CTEBuildState,
   JoinBuildState,
@@ -47,14 +48,14 @@ export function applyJoins(
   deps: Pick<PhysicalBuildDependencies, 'cteBuilder'>
 ): JoinBuildState {
   // Collect all WHERE conditions (declared early for junction table security)
-  const allWhereConditions: SQL[] = []
+  const allWhereConditions = [...cteState.requiredMatches]
 
   const primaryRelation = filteredRelation(queryPlan, primaryCubeBase)
 
   let drizzleQuery = startQuery(context, primaryRelation ?? primaryCubeBase.from, modifiedSelections, cteState)
 
   // Add joins from primary cube base (intra-cube joins)
-  drizzleQuery = applyBaseJoins(drizzleQuery, primaryCubeBase.joins)
+  drizzleQuery = applyBaseJoins(drizzleQuery, primaryCubeBase)
 
   // Track which cubes have their security applied by their relation or join
   // This prevents duplicate security conditions in WHERE clause
@@ -67,7 +68,9 @@ export function applyJoins(
 
   // Add multi-cube joins (inter-cube joins)
   if (queryPlan.joinCubes && queryPlan.joinCubes.length > 0) {
-    for (const joinCube of queryPlan.joinCubes) {
+    const joinedTables = new JoinedTables(queryPlan, primaryCubeBase, context)
+    for (const plannedJoin of joinedTables.inOrder()) {
+      let joinCube = plannedJoin
       // Skip cubes that have been absorbed as intermediates into CTEs
       // UNLESS the cube has its own measures in the query (then it needs its own join)
       const cubeName = joinCube.cube.name
@@ -76,14 +79,14 @@ export function applyJoins(
         continue
       }
 
-      drizzleQuery = applyJunctionTable(
-        drizzleQuery,
-        joinCube,
-        queryPlan,
-        cteState,
-        context,
-        allWhereConditions
-      )
+      if (joinCube.junctionTable) {
+        const placed = joinedTables.joinJunction(joinCube, {
+          ...joinCube.junctionTable,
+          joinCondition: resolveJunctionJoinCondition(joinCube.junctionTable, joinCube, queryPlan, cteState)
+        })
+        joinCube = placed.joinCube
+        drizzleQuery = applyJunctionTable(drizzleQuery, placed.junction, placed.sharedRow, queryPlan, context, allWhereConditions)
+      }
 
       drizzleQuery = applyInterCubeJoin(
         drizzleQuery,
@@ -92,6 +95,7 @@ export function applyJoins(
         cteState,
         context,
         deps,
+        joinedTables,
         cubesWithSecurityInJoin,
         allWhereConditions
       )
@@ -125,94 +129,73 @@ function startQuery(
     .from(primaryRelation)
 }
 
-/** Apply a cube's intra-cube table-level joins (BaseQueryDefinition.joins). */
-function applyBaseJoins(
-  drizzleQuery: any,
-  joins: ReturnType<Cube['sql']>['joins']
-): any {
-  if (!joins) {
-    return drizzleQuery
-  }
-  let query = drizzleQuery
-  for (const join of joins) {
-    query = applyJoinByType(query, join.type ?? 'left', join.table, join.on)
-  }
-  return query
-}
-
 /** Collect cubes absorbed as intermediates into pre-aggregation CTEs. */
 function collectAbsorbedIntermediateCubes(queryPlan: PhysicalQueryPlan): Set<string> {
-  const absorbed = new Set<string>()
-  if (queryPlan.preAggregationCTEs) {
-    for (const cteInfo of queryPlan.preAggregationCTEs) {
-      if (cteInfo.intermediateJoins && cteInfo.intermediateJoins.length > 0) {
-        for (const intermediate of cteInfo.intermediateJoins) {
-          absorbed.add(intermediate.cube.name)
-        }
-      }
-    }
-  }
-  return absorbed
+  const intermediates = (queryPlan.preAggregationCTEs ?? []).flatMap(cteInfo => cteInfo.intermediateJoins ?? [])
+  return new Set(intermediates.filter(intermediate => !intermediate.joinedOutside).map(intermediate => intermediate.cube.name))
 }
 
-/**
- * Apply a belongsToMany junction table join (if present), rebuilding its
- * condition to reference a source CTE alias when the source cube is a CTE.
- * Junction security stays in the WHERE clause (many-to-many semantics), except
- * in a plan with a RIGHT or FULL join, where the junction is joined as a
- * filtered relation (see filteredRelation).
- */
 function applyJunctionTable(
   drizzleQuery: any,
-  joinCube: JoinCubePlanEntry,
+  junctionTable: NonNullable<JoinCubePlanEntry['junctionTable']>,
+  sharedRow: SharedRow | undefined,
   queryPlan: PhysicalQueryPlan,
-  cteState: CTEBuildState,
   context: QueryContext,
   allWhereConditions: SQL[]
 ): any {
-  const junctionTable = joinCube.junctionTable
-  if (!junctionTable || joinsThroughDownstreamCTE(joinCube, cteState)) {
+  const security = placeJunctionSecurity(junctionTable, sharedRow, queryPlan, context)
+  if (security.inWhere) {
+    allWhereConditions.push(...security.conditions)
+  }
+  if (sharedRow) {
+    if (sharedRow.where) allWhereConditions.push(sharedRow.where)
     return drizzleQuery
   }
-
-  const junctionJoinCondition = resolveJunctionJoinCondition(
-    junctionTable,
-    joinCube,
-    queryPlan,
-    cteState
+  // Add junction table join (source -> junction).
+  return applyJoinByType(
+    drizzleQuery,
+    junctionTable.joinType ?? 'left',
+    security.relation ?? joinRelation(junctionTable.table),
+    security.optional
+      ? and(junctionTable.joinCondition, ...security.conditions.map(rule => conditionInJoin(rule, context)))!
+      : junctionTable.joinCondition
   )
+}
 
+/** Where a junction's security conditions go. */
+interface JunctionSecurity {
+  /** The junction's security conditions */
+  conditions: SQL[]
+  /** In a plan with a right or full cube join, the junction's relation with them applied (see filteredRelation) */
+  relation: SQL | undefined
+  /** The junction is part of an optional path to a subtotal, so they go in ON */
+  optional: boolean | undefined
+  /** They go in WHERE: neither the relation, a filtered shared row nor ON applies them */
+  inWhere: boolean
+}
+
+/**
+ * Where the junction's security conditions go: in its relation, in ON or in
+ * WHERE. When the junction is part of an optional path to a subtotal, filter
+ * its links in ON. A WHERE predicate would remove the entire outer group
+ * if the only links to it were hidden.
+ */
+function placeJunctionSecurity(
+  junctionTable: NonNullable<JoinCubePlanEntry['junctionTable']>,
+  sharedRow: SharedRow | undefined,
+  queryPlan: PhysicalQueryPlan,
+  context: QueryContext
+): JunctionSecurity {
   // Collect junction WHERE conditions including security context
-  const junctionWhereConditions: SQL[] = junctionTable.securitySql
+  const conditions: SQL[] = junctionTable.securitySql
     ? resolveJunctionSecurity(junctionTable.securitySql, context)
     : []
-
-  // Add junction table join (source -> junction).
-  // NOTE: For junction tables (belongsToMany), security filters go in WHERE,
-  // not in the join's ON, because many-to-many semantics require filtering out
-  // non-matching records rather than returning them as NULLs. In a plan with a
-  // RIGHT or FULL join, the junction is joined already filtered instead.
-  const junctionRelation = filteredRelation(
+  const relation = filteredRelation(
     queryPlan,
-    { from: junctionTable.table, where: and(...junctionWhereConditions) }
+    { from: junctionTable.table, where: and(...conditions) }
   )
-  try {
-    const query = applyJoinByType(
-      drizzleQuery,
-      junctionTable.joinType ?? 'left',
-      junctionRelation ?? junctionTable.table,
-      junctionJoinCondition
-    )
-
-    // Junction table security goes in WHERE unless the junction is joined already filtered
-    if (!junctionRelation) {
-      allWhereConditions.push(...junctionWhereConditions)
-    }
-    return query
-  } catch {
-    // Junction table join failed, continuing
-    return drizzleQuery
-  }
+  const optional = !relation && !sharedRow && junctionTable.preserveUnmatched
+  return { conditions, relation, optional, inWhere: !relation && !sharedRow?.filtered && !optional }
 }
 
 /**
@@ -248,7 +231,7 @@ function resolveJunctionJoinCondition(
       const cteCol = sql`${sql.identifier(sourceCteAlias)}.${sql.identifier(joinKey.sourceColumn)}`
       const junctionCol = joinKey.targetColumnObj
       if (junctionCol) {
-        conditions.push(eq(junctionCol as any, cteCol))
+        conditions.push(joinKey.compare ? joinKey.compare(cteCol, junctionCol) : eq(junctionCol, cteCol))
       }
     }
     if (conditions.length > 0) {
@@ -256,39 +239,6 @@ function resolveJunctionJoinCondition(
     }
   }
   return junctionJoinCondition
-}
-
-/**
- * True when a belongsToMany target must join through a pre-aggregation CTE
- * instead of through its junction table.
- *
- * The join plan can reach a cube through a junction that starts at a non-CTE
- * cube (usually the primary), while the CTE planner also puts that cube's join
- * key in a CTE, through a direct join of the CTE cube (downstream join keys).
- * The junction joins on the source cube's key only, so every CTE row repeats
- * once per junction row, and a filter or dimension on the target does not apply
- * to the CTE rows. The CTE rows already carry the target's key, so the target
- * joins on that key and the junction is dropped.
- *
- * Example: Departments (primary) hasMany TimeEntries (CTE) belongsTo Employees,
- * and Departments belongsToMany Employees through time_entries. An Employees
- * filter must apply to the TimeEntries CTE rows, not to a second copy of
- * time_entries.
- */
-function joinsThroughDownstreamCTE(
-  joinCube: JoinCubePlanEntry,
-  cteState: CTEBuildState
-): boolean {
-  const junctionTable = joinCube.junctionTable
-  if (!junctionTable) {
-    return false
-  }
-  // A junction that starts at a CTE cube is rewritten by resolveJunctionJoinCondition.
-  if (junctionTable.sourceCubeName && cteState.cteAliasMap.has(junctionTable.sourceCubeName)) {
-    return false
-  }
-  const downstreamInfo = cteState.downstreamCubeMap.get(joinCube.cube.name)
-  return !!downstreamInfo && !downstreamInfo.throughJunction && downstreamInfo.joinKeys.length > 0
 }
 
 interface CubeJoinTarget {
@@ -334,17 +284,16 @@ function resolveCubeJoinTarget(
   const joinCubeBase = resolveCubeBase(joinCube.cube, context)
 
   let joinCondition: any
-  if (downstreamInfo && (!joinCube.junctionTable || joinsThroughDownstreamCTE(joinCube, cteState))) {
+  if (downstreamInfo && !joinCube.junctionTable) {
     // This cube joins THROUGH a CTE - build join condition referencing CTE alias
-    // (e.g., Teams.id = employeeteams_agg.team_id). Skipped when the junction
-    // table (belongsToMany) starts at the CTE cube: the junction handles
-    // CTE-to-junction separately and the target cube uses its original
-    // joinCondition.
+    // (e.g., Teams.id = employeeteams_agg.team_id). With a junction table
+    // (belongsToMany), the junction joins the CTE and the target cube uses its
+    // original joinCondition.
     const conditions: SQL[] = []
     for (const joinKey of downstreamInfo.joinKeys) {
       const cteCol = sql`${sql.identifier(downstreamInfo.cteAlias)}.${sql.identifier(joinKey.sourceColumn)}`
       const targetCol = joinKey.targetColumnObj || sql.identifier(joinKey.targetColumn)
-      conditions.push(eq(cteCol as any, targetCol as any))
+      conditions.push(joinKey.compare ? joinKey.compare(cteCol, targetCol) : eq(cteCol, targetCol))
     }
     joinCondition = conditions.length === 1 ? conditions[0] : and(...conditions)
   } else {
@@ -362,115 +311,6 @@ function resolveCubeJoinTarget(
 }
 
 /**
- * The relation an inter-cube join targets: the cube's FROM table, or, when the
- * cube's sql has intra-cube joins (BaseQueryDefinition.joins), the FROM table
- * and those joins as one parenthesized join group. The outer join then keeps or
- * drops each row of the cube as a whole: an intra-cube INNER JOIN cannot drop
- * the outer query's unmatched rows, and the cube's WHERE can reference every
- * table of the group.
- */
-export function cubeJoinRelation(cubeBase: ReturnType<Cube['sql']>): QueryableRelation {
-  if (!cubeBase.joins?.length) {
-    return cubeBase.from
-  }
-  const joins = cubeBase.joins.map(join =>
-    sql`${joinKeyword(join.type ?? 'left')} ${fromItem(join.table)} on ${join.on}`
-  )
-  return sql`(${fromItem(cubeBase.from)} ${sql.join(joins, sql` `)})`
-}
-
-/**
- * Fixed SQL for an intra-cube join type, so nothing from the cube definition is
- * rendered as raw text. Built fresh on each call: Drizzle SQL objects are
- * mutable and must not be shared between queries.
- */
-function joinKeyword(type: 'inner' | 'left' | 'right' | 'full'): SQL {
-  switch (type) {
-    case 'inner':
-      return sql`inner join`
-    case 'right':
-      return sql`right join`
-    case 'full':
-      return sql`full join`
-    case 'left':
-      return sql`left join`
-  }
-}
-
-/**
- * Render a relation as a FROM item. Drizzle interpolates an aliased table or
- * view as its alias alone, so this renders its original name and alias the way
- * Drizzle's own JOIN clauses do.
- */
-function fromItem(relation: QueryableRelation): SQL {
-  const aliased = aliasedRelationNames(relation)
-  if (!aliased) {
-    return sql`${relation}`
-  }
-  const originalName = sql.identifier(aliased.originalName)
-  const qualifiedName = aliased.schema ? sql`${sql.identifier(aliased.schema)}.${originalName}` : originalName
-  if (aliased.alias === aliased.originalName) {
-    return sql`${qualifiedName}`
-  }
-  return sql`${qualifiedName} ${sql.identifier(aliased.alias)}`
-}
-
-interface AliasedRelationNames {
-  originalName: string
-  schema: string | undefined
-  alias: string
-}
-
-/**
- * Read Drizzle's runtime alias metadata, which its public typings omit. Table
- * metadata lives on symbols Drizzle registers globally (`Symbol.for`); a view's
- * lives on the exported ViewBaseConfig symbol. Every value is checked at
- * runtime, so an unexpected shape reads as "not aliased" instead of a cast.
- */
-function aliasedRelationNames(relation: QueryableRelation): AliasedRelationNames | undefined {
-  if (is(relation, Table)) {
-    if (Reflect.get(relation, Symbol.for('drizzle:IsAlias')) !== true) {
-      return undefined
-    }
-    return toAliasedNames(
-      Reflect.get(relation, Symbol.for('drizzle:OriginalName')),
-      Reflect.get(relation, Symbol.for('drizzle:Schema')),
-      Reflect.get(relation, Symbol.for('drizzle:Name'))
-    )
-  }
-  if (is(relation, View)) {
-    const config: unknown = Reflect.get(relation, ViewBaseConfig)
-    if (typeof config !== 'object' || config === null || Reflect.get(config, 'isAlias') !== true) {
-      return undefined
-    }
-    return toAliasedNames(
-      Reflect.get(config, 'originalName'),
-      Reflect.get(config, 'schema'),
-      Reflect.get(config, 'name')
-    )
-  }
-  return undefined
-}
-
-function toAliasedNames(originalName: unknown, schema: unknown, alias: unknown): AliasedRelationNames | undefined {
-  if (typeof originalName !== 'string' || typeof alias !== 'string') {
-    return undefined
-  }
-  return { originalName, schema: typeof schema === 'string' ? schema : undefined, alias }
-}
-
-/**
- * True when the plan joins a cube with a RIGHT or FULL join. Such a join keeps
- * the rows of its own cube and NULL-extends every relation joined before it,
- * the primary cube included, so a security WHERE evaluated after it no longer
- * sees only its relation's rows. The plan's relations are then joined already
- * filtered (see filteredRelation).
- */
-function hasRowPreservingJoin(queryPlan: PhysicalQueryPlan): boolean {
-  return queryPlan.joinCubes.some(joinCube => joinCube.joinType === 'right' || joinCube.joinType === 'full')
-}
-
-/**
  * In a plan with a right or full cube join, a cube's or junction's FROM
  * relation with its security WHERE already applied: all of the relation's
  * columns (`select *`) as a derived table under the relation's own name, so
@@ -483,7 +323,7 @@ function hasRowPreservingJoin(queryPlan: PhysicalQueryPlan): boolean {
  * table, or a table in a named schema, whose columns render with the schema
  * prefix.
  */
-export function filteredRelation(
+function filteredRelation(
   queryPlan: PhysicalQueryPlan,
   base: ReturnType<Cube['sql']> | undefined
 ): SQL | undefined {
@@ -491,11 +331,25 @@ export function filteredRelation(
     return undefined
   }
   const { from, where } = base
+  const name = derivedTableName(from)
+  if (name === undefined) {
+    return undefined
+  }
+  return sql`(select * from ${fromItem(from)} where ${where}) ${sql.identifier(name)}`
+}
+
+/**
+ * The name under which a derived table can stand in for `from`: a subquery's
+ * alias, or the name of a table in the default schema. Undefined for a view,
+ * raw SQL, an aliased table, or a table in a named schema, whose columns
+ * render with the schema prefix.
+ */
+function derivedTableName(from: QueryableRelation): string | undefined {
   const name = is(from, Subquery) ? from._.alias : is(from, Table) ? getTableName(from) : undefined
   if (name === undefined || (is(from, Table) && getTableUniqueName(from) !== `public.${name}`)) {
     return undefined
   }
-  return sql`(select * from ${from} where ${where}) ${sql.identifier(name)}`
+  return name
 }
 
 /**
@@ -512,11 +366,11 @@ function filtersOwnRows(where: SQL, base: ReturnType<Cube['sql']>): boolean {
   )
 }
 
-const OPERATOR_TEXT = /^(?:[\s(),=<>!]|\b(?:and|or|not|is|null|in|like|ilike|between|true|false)\b)*$/i
+const OPERATOR_TEXT = /^(?:[\s(),=<>!]|\b(?:and|or|not|is|null|in|like|ilike|between|true|false|\d+(?:\.\d+)?)\b)*$/i
 
 /**
  * True only when every part of `filter` is shown to read nothing but
- * `relations`: a column of one of them, a bound value, or operator text. Raw
+ * `relations`: a column of one of them, a bound value, a number, or operator text. Raw
  * SQL text, an identifier, another relation or its column, and anything else
  * it can't classify make it false, so false means "unknown", not "reads
  * another relation".
@@ -533,7 +387,7 @@ function chunkReadsOnly(chunk: unknown, relations: readonly QueryableRelation[])
     return filterReadsOnly(chunk, relations)
   }
   if (is(chunk, Column)) {
-    return relations.includes(chunk.table)
+    return relations.some(relation => ownsColumn(relation, chunk.table))
   }
   if (is(chunk, Param)) {
     return bindsValue(chunk)
@@ -587,41 +441,82 @@ function applyInterCubeJoin(
   cteState: CTEBuildState,
   context: QueryContext,
   deps: Pick<PhysicalBuildDependencies, 'cteBuilder'>,
+  joinedTables: JoinedTables,
   cubesWithSecurityInJoin: Set<string>,
   allWhereConditions: SQL[]
 ): any {
   const cteAlias = cteState.cteAliasMap.get(joinCube.cube.name)
-  const { joinTarget, joinCondition, securityCondition, joinCubeBase } =
-    resolveCubeJoinTarget(joinCube, cteAlias, cteState, queryPlan, context, deps)
+  const target = resolveCubeJoinTarget(joinCube, cteAlias, cteState, queryPlan, context, deps)
+  const { joinCondition, joinCubeBase } = target
 
   const cubeJoinType = joinCube.joinType || 'left'
-  const cubeRelation = filteredRelation(queryPlan, joinCubeBase)
-  const securityInJoinCondition = !cubeRelation && cubeJoinType !== 'inner' && securityCondition !== undefined
+  const security = placeCubeSecurityInJoin(queryPlan, target, cubeJoinType)
 
-  // Built before the join is applied so a FULL join that cannot be secured
-  // throws instead of being swallowed by the catch below.
+  const sharedRow = joinCubeBase && joinedTables.sharedRow(joinCube.cube, joinCubeBase, cubeJoinType, joinCondition)
+  if (sharedRow) {
+    if (sharedRow.filtered) cubesWithSecurityInJoin.add(joinCube.cube.name)
+    if (sharedRow.where) allWhereConditions.push(sharedRow.where)
+    return drizzleQuery
+  }
+
+  const securityWhere = cubeSecurityWhere(joinCube, cubeJoinType, target, security, context)
+  if (security.onFilter !== undefined || security.relation) {
+    cubesWithSecurityInJoin.add(joinCube.cube.name)
+  }
+  if (securityWhere) {
+    allWhereConditions.push(securityWhere)
+  }
+  const { relation, condition } = cubeJoinClause(target, security, context)
+  return applyJoinByType(drizzleQuery, cubeJoinType, relation, condition)
+}
+
+/** Where the joined cube's security filter goes in the join (see applyInterCubeJoin). */
+interface CubeSecurityInJoin {
+  /** In a plan with a RIGHT or FULL join, the cube's relation with the filter applied (see filteredRelation) */
+  relation: SQL | undefined
+  /** The filter, when it goes in the JOIN ON clause */
+  onFilter: SQL | undefined
+}
+
+/** Put the joined cube's filter in its relation, in ON, or in neither (see applyInterCubeJoin). */
+function placeCubeSecurityInJoin(
+  queryPlan: PhysicalQueryPlan,
+  { securityCondition, joinCubeBase }: CubeJoinTarget,
+  cubeJoinType: JoinCubePlanEntry['joinType']
+): CubeSecurityInJoin {
+  const relation = filteredRelation(queryPlan, joinCubeBase)
+  const securityInJoinCondition = !relation && cubeJoinType !== 'inner' && securityCondition !== undefined
+  return { relation, onFilter: securityInJoinCondition ? securityCondition : undefined }
+}
+
+/**
+ * The WHERE condition, if any, that the joined cube's security filter needs
+ * besides the join: none for an INNER join, whose filter the predicates
+ * processor adds, nor for a cube whose relation applies its filter.
+ */
+function cubeSecurityWhere(
+  joinCube: JoinCubePlanEntry,
+  cubeJoinType: JoinCubePlanEntry['joinType'],
+  { securityCondition, joinCubeBase }: CubeJoinTarget,
+  security: CubeSecurityInJoin,
+  context: QueryContext
+): SQL | undefined {
   const securityWhere =
     cubeJoinType !== 'inner' && securityCondition
       ? buildJoinedCubeSecurityWhere(joinCube, cubeJoinType, joinCubeBase, context)
       : undefined
+  return security.relation ? undefined : securityWhere
+}
 
-  try {
-    const query = applyJoinByType(
-      drizzleQuery,
-      cubeJoinType,
-      cubeRelation ? cubeJoinRelation({ from: cubeRelation, joins: joinCubeBase?.joins }) : joinTarget,
-      securityInJoinCondition ? and(joinCondition, securityCondition) : joinCondition
-    )
-    if (securityInJoinCondition || cubeRelation) {
-      cubesWithSecurityInJoin.add(joinCube.cube.name)
-    }
-    if (securityWhere && !cubeRelation) {
-      allWhereConditions.push(securityWhere)
-    }
-    return query
-  } catch {
-    // If join fails (e.g., duplicate alias), continue
-    return drizzleQuery
+/** The relation that the cube joins as, and its ON condition with the filter when the filter goes there. */
+function cubeJoinClause(
+  { joinTarget, joinCondition, joinCubeBase }: CubeJoinTarget,
+  security: CubeSecurityInJoin,
+  context: QueryContext
+): { relation: QueryableRelation; condition: SQL } {
+  return {
+    relation: security.relation ? cubeJoinRelation({ from: security.relation, joins: joinCubeBase?.joins }) : joinTarget,
+    condition: security.onFilter !== undefined ? and(joinCondition, conditionInJoin(security.onFilter, context))! : joinCondition
   }
 }
 
@@ -629,10 +524,9 @@ function applyInterCubeJoin(
  * The WHERE condition (if any) that must accompany a non-INNER join whose
  * security filter sits in the ON clause, or undefined when ON is enough: a
  * LEFT join keeps or drops the cube's join group as a whole (see
- * cubeJoinRelation). Shared with the keys-deduplication CTE, which joins cubes
- * the same way.
+ * cubeJoinRelation).
  */
-export function buildJoinedCubeSecurityWhere(
+function buildJoinedCubeSecurityWhere(
   joinCube: JoinCubePlanEntry,
   cubeJoinType: 'left' | 'right' | 'full',
   joinCubeBase: ReturnType<Cube['sql']> | undefined,

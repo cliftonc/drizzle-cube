@@ -11,6 +11,7 @@ import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import type { WindowFunctionType, WindowFunctionConfig } from './base-adapter.js'
 
 type FieldExpr = AnyColumn | SQL | null
+export interface WindowOrder { field: AnyColumn | SQL; direction: 'asc' | 'desc' }
 
 /** Build the PARTITION BY clause (empty SQL when no partitions). */
 function buildPartitionClause(partitionBy?: (AnyColumn | SQL)[]): SQL {
@@ -19,16 +20,11 @@ function buildPartitionClause(partitionBy?: (AnyColumn | SQL)[]): SQL {
     : sql``
 }
 
-/** Build the ORDER BY clause (empty SQL when no ordering). */
-function buildOrderClause(
-  orderBy?: Array<{ field: AnyColumn | SQL; direction: 'asc' | 'desc' }>
-): SQL {
-  return orderBy && orderBy.length > 0
-    ? sql`ORDER BY ${sql.join(orderBy.map(o =>
-        o.direction === 'desc' ? sql`${o.field} DESC` : sql`${o.field} ASC`
-      ), sql`, `)}`
-    : sql``
-}
+export type WindowSortKey = (order: WindowOrder, frame: WindowFunctionConfig['frame']) => SQL
+
+/** The standard sort key. Without NULLS LAST, engines differ on where empty values go. */
+export const standardSortKey: WindowSortKey = ({ field, direction }) =>
+  direction === 'desc' ? sql`${field} DESC NULLS LAST` : sql`${field} ASC NULLS LAST`
 
 /** Render a frame boundary keyword for the start position. */
 function frameStartKeyword(start: number | 'unbounded'): string {
@@ -54,15 +50,17 @@ function buildFrameClause(frame?: WindowFunctionConfig['frame']): SQL {
   return sql`${sql.raw(frameTypeStr)} BETWEEN ${sql.raw(startStr)} AND ${sql.raw(endStr)}`
 }
 
-/** Build the full `OVER (...)` clause from partition/order/frame components. */
 export function buildWindowOverClause(
   partitionBy?: (AnyColumn | SQL)[],
-  orderBy?: Array<{ field: AnyColumn | SQL; direction: 'asc' | 'desc' }>,
-  config?: WindowFunctionConfig
+  orderBy?: WindowOrder[],
+  config?: WindowFunctionConfig,
+  sortKey: WindowSortKey = standardSortKey
 ): SQL {
   const overParts: SQL[] = []
   if (partitionBy && partitionBy.length > 0) overParts.push(buildPartitionClause(partitionBy))
-  if (orderBy && orderBy.length > 0) overParts.push(buildOrderClause(orderBy))
+  if (orderBy && orderBy.length > 0) {
+    overParts.push(sql`ORDER BY ${sql.join(orderBy.map(order => sortKey(order, config?.frame)), sql`, `)}`)
+  }
   if (config?.frame) overParts.push(buildFrameClause(config.frame))
 
   const overContent = overParts.length > 0 ? sql.join(overParts, sql` `) : sql``

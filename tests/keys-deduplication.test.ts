@@ -185,7 +185,7 @@ describe(`Keys Deduplication (${dbType})`, () => {
   })
 
   // -----------------------------------------------------------------------
-  // C. AVG decomposition (weighted average, not average-of-averages)
+  // C. AVG over departments, not an average of averages
   // -----------------------------------------------------------------------
   it('AVG: returns correct weighted average budget per team', async () => {
     const result = await semanticLayer.execute(
@@ -197,8 +197,6 @@ describe(`Keys Deduplication (${dbType})`, () => {
       testSecurityContexts.org1
     )
 
-    // AVG is decomposed into sum(col)/count(col) in the agg CTE, then
-    // recombined as sum(sums)/sum(counts) in the outer query.
     const expected: Record<string, number> = {
       'Frontend Team': 375000,  // (500k + 250k) / 2
       'Backend Team': 375000,   // (500k + 250k) / 2
@@ -279,42 +277,5 @@ describe(`Keys Deduplication (${dbType})`, () => {
     // countDistinct is deduplicationSafe, so it should be 'simple' strategy
     // (it passes through without needing keys dedup or CTE fallback)
     expect(analysis.querySummary.measureStrategy).not.toBe('keysDeduplication')
-  })
-
-  // -----------------------------------------------------------------------
-  // F. Dry-run SQL verification
-  // -----------------------------------------------------------------------
-  it('generated SQL contains _keys and _pk_agg CTE names', async () => {
-    const query = {
-      measures: ['Departments.totalBudget'],
-      dimensions: ['Teams.name'],
-      filters: [{ member: 'Employees.id', operator: 'gt', values: [0] }]
-    }
-
-    const dryRun = await handleDryRun(query as any, testSecurityContexts.org1, semanticLayer)
-    // dryRun.sql.sql is an array (parameterized format); extract the SQL string
-    const generatedSql = Array.isArray(dryRun.sql?.sql)
-      ? dryRun.sql.sql[0]
-      : (dryRun.sql?.sql ?? '')
-
-    expect(generatedSql).toContain('departments_keys')
-    expect(generatedSql).toContain('departments_pk_agg')
-  })
-
-  it('AVG dry-run SQL contains decomposed sum/count columns', async () => {
-    const query = {
-      measures: ['Departments.avgBudget'],
-      dimensions: ['Teams.name'],
-      filters: [{ member: 'Employees.id', operator: 'gt', values: [0] }]
-    }
-
-    const dryRun = await handleDryRun(query as any, testSecurityContexts.org1, semanticLayer)
-    const generatedSql = Array.isArray(dryRun.sql?.sql)
-      ? dryRun.sql.sql[0]
-      : (dryRun.sql?.sql ?? '')
-
-    // The agg CTE should contain decomposed avg columns
-    expect(generatedSql).toContain('__avg_sum__avgBudget')
-    expect(generatedSql).toContain('__avg_count__avgBudget')
   })
 })

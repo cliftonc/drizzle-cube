@@ -30,6 +30,13 @@ the query's `fillMissingDatesValue` (`0` by default; `null` is allowed).
 Ungrouped queries are never filled. `compareDateRange` queries are still filled
 on the server so periods line up.
 
+A query that filters on a measure is never filled, on the server or in charts,
+whatever the settings above say. The filter removes buckets that had records:
+with `Sales.count gt 2`, a month with two sales is missing from the result, and
+filling would show it as 0 sales. Looker's `allow_fill` follows the same rule.
+`/load` lists the measures the filters test in `annotation.filteredMeasures`,
+and charts read it from there.
+
 ## Cube setting
 
 Set `fillMissingDates` on a time dimension when its missing buckets have a

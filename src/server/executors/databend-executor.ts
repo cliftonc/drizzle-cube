@@ -10,6 +10,21 @@ import { BaseDatabaseExecutor } from './base-executor.js'
 import { parseDatabendExplain } from '../explain/databend-parser.js'
 import { buildBoundSql } from './explain-utils.js'
 
+/**
+ * The driver assigns '?' positions in syntax-tree order. A join's ON
+ * parameters can precede those of the subquery it joins, swapping their
+ * values. Number them during compilation, before any SQL text is rendered.
+ * Only this executor's builders use the override. Callers keep their dialect.
+ */
+export function withDatabendParameters(db: DrizzleDatabase): DrizzleDatabase {
+  const dialect: unknown = Reflect.get(db, 'dialect')
+  if (!dialect || typeof dialect !== 'object' || typeof Reflect.get(dialect, 'escapeParam') !== 'function') return db
+  const numbered = Object.create(dialect, {
+    escapeParam: { value: (index: number) => `$${index + 1}` }
+  })
+  return Object.create(db, { dialect: { value: numbered } })
+}
+
 export class DatabendExecutor extends BaseDatabaseExecutor {
   async execute<T = any[]>(query: SQL | any, numericFields?: string[]): Promise<T> {
     // Handle Drizzle query objects directly
@@ -147,7 +162,7 @@ export class DatabendExecutor extends BaseDatabaseExecutor {
 
     // Pass params as real bind parameters (Databend uses $n placeholders) rather
     // than re-inlining user values into the SQL string — see explain-utils.
-    const result = await this.db.execute(
+    const result = await withDatabendParameters(this.db).execute!(
       sql`${sql.raw(explainPrefix)} ${buildBoundSql(sqlString, params, 'dollar')}`
     )
 

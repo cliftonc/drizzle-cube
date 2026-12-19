@@ -8,6 +8,8 @@
  */
 
 import {
+  Column,
+  is,
   sql,
   SQL,
   type AnyColumn
@@ -17,7 +19,6 @@ import type {
   Cube,
   SemanticQuery,
   QueryContext,
-  JoinKeyInfo,
   PhysicalQueryPlan
 } from '../types/index.js'
 
@@ -202,12 +203,10 @@ export class GroupByBuilder {
 
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
-      const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (matchingJoinKey && matchingJoinKey.sourceColumnObj) {
-        // Use the source column from the main table for GROUP BY instead of the CTE dimension
-        return matchingJoinKey.sourceColumnObj
-      }
-      // This dimension from CTE cube is not a join key - reference it from the CTE
+      // A computed dimension can supply a value for an unmatched outer
+      // row. Group by that selection, including its missing-row fallback.
+      if (!is(cube.dimensions[fieldName].sql, Column)) return sql`${sql.identifier(dimensionName)}`
+      // The same CTE column that the query selects
       return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(fieldName)}`
     }
 
@@ -229,16 +228,7 @@ export class GroupByBuilder {
     const cteInfo = queryPlan?.preAggregationCTEs?.find((cte: any) => cte.cube.name === cubeName)
     if (cteInfo) {
       const timeBucketAlias = cteInfo.timeBucketAliases?.get(fieldName)
-      const matchingJoinKey = cteInfo.joinKeys.find((jk: JoinKeyInfo) => jk.targetColumn === fieldName)
-      if (!timeBucketAlias && matchingJoinKey?.sourceColumnObj) {
-        // Use the source column from the main table for GROUP BY with time granularity
-        return this.dateTimeBuilder.buildTimeDimensionExpression(
-          matchingJoinKey.sourceColumnObj,
-          timeDim.granularity,
-          context
-        )
-      }
-      // The CTE already applied the granularity to this column.
+      // The same CTE column that the query selects. The CTE already applied the granularity.
       return sql`${sql.identifier(cteInfo.cteAlias)}.${sql.identifier(timeBucketAlias ?? fieldName)}`
     }
 

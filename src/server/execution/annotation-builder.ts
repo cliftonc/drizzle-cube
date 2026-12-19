@@ -15,6 +15,7 @@ import type {
   TimeDimensionAnnotation
 } from '../types/index.js'
 import { getDimensionCategoryMeta } from '../dimension-category-meta.js'
+import { measuresInFilters } from '../measure-classification.js'
 
 /** Attach display metadata from the current cube definitions, including on cache hits. */
 export function withDimensionCategoryAnnotations(
@@ -38,25 +39,30 @@ export function withDimensionCategoryAnnotations(
 /**
  * Generate annotations for UI metadata - unified approach.
  * Collects measure/dimension/timeDimension titles from every cube in the plan
- * (primary + joins + multi-fact merge groups).
+ * (primary + joins + multi-fact merge groups), and names the measures the
+ * filters test so charts know not to fill missing time buckets.
  */
 export function buildAnnotations(
   queryPlan: PhysicalQueryPlan,
-  query: SemanticQuery
+  query: SemanticQuery,
+  cubes: Map<string, Cube>
 ): {
   measures: Record<string, MeasureAnnotation>
   dimensions: Record<string, DimensionAnnotation>
   segments: Record<string, never>
   timeDimensions: Record<string, TimeDimensionAnnotation>
+  filteredMeasures?: string[]
 } {
   // Get all cubes involved (primary + join cubes + multi-fact merge groups)
   const allCubes = collectPlanCubes(queryPlan)
+  const filteredMeasures = [...new Set(measuresInFilters(query.filters, cubes))]
 
   return {
     measures: buildMeasureAnnotations(query, allCubes),
     dimensions: buildDimensionAnnotations(query, allCubes),
     segments: {},
-    timeDimensions: buildTimeDimensionAnnotations(query, allCubes)
+    timeDimensions: buildTimeDimensionAnnotations(query, allCubes),
+    ...(filteredMeasures.length > 0 && { filteredMeasures })
   }
 }
 

@@ -4,9 +4,28 @@
  * Each database adapter must implement these methods to handle SQL dialect differences
  */
 
-import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
+import { is, sql, SQL, StringChunk, type AnyColumn } from 'drizzle-orm'
+import { parseIsoDuration } from '../../shared/iso-duration.js'
 import type { TimeGranularity } from '../types/index.js'
-import { buildWindowOverClause, buildWindowExpression } from './window-function-builder.js'
+import { buildWindowOverClause, buildWindowExpression, standardSortKey, type WindowOrder, type WindowSortKey } from './window-function-builder.js'
+
+/** A sort key of the query's ORDER BY that sorts empty values as the smallest value. */
+export const emptySmallestSortKey = ({ field, direction }: WindowOrder): SQL =>
+  direction === 'desc' ? sql`${field} DESC NULLS LAST` : sql`${field} ASC NULLS FIRST`
+
+/**
+ * An expression as the operand of `::type`. The cast binds to the last word before it, so
+ * anything but one column or value needs parentheses.
+ */
+export function castOperand(expression: AnyColumn | SQL): AnyColumn | SQL {
+  let single: unknown = expression
+  while (is(single, SQL)) {
+    const chunks = single.queryChunks.filter(chunk => !(is(chunk, StringChunk) && chunk.value.join('') === ''))
+    if (chunks.length !== 1 || is(chunks[0], StringChunk)) return sql`(${expression})`
+    single = chunks[0]
+  }
+  return expression
+}
 
 /**
  * Database capabilities for feature detection
@@ -65,6 +84,9 @@ export interface DatabaseAdapter {
   // ============================================
   // Funnel Analysis Methods
   // ============================================
+
+  /** Convert a stored timestamp to the units used by this engine's funnel arithmetic. */
+  normalizeFunnelTimestamp?(time: AnyColumn | SQL): AnyColumn | SQL
 
   /**
    * Build SQL INTERVAL from ISO 8601 duration string
@@ -277,6 +299,13 @@ export interface DatabaseAdapter {
     orderBy?: Array<{ field: AnyColumn | SQL; direction: 'asc' | 'desc' }>,
     config?: WindowFunctionConfig
   ): SQL | null
+
+  /**
+   * A sort key of the query's ORDER BY. Empty values sort as the smallest value on every
+   * database: last when descending and first when ascending, so a top N or a bottom N is
+   * the same everywhere. Window orders keep their own rule, empty last either way.
+   */
+  buildSortKey(order: WindowOrder): SQL
 }
 
 /**
@@ -549,6 +578,8 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
     return this.nullToZero(sql`${sql.raw(fn)}(${fieldExpr})`)
   }
 
+  protected readonly windowSortKey: WindowSortKey = standardSortKey
+
   /**
    * Build a window function expression. Identical across all supported engines
    * (standard SQL:2003 window syntax), so it lives here as a shared default.
@@ -560,8 +591,12 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
     orderBy?: Array<{ field: AnyColumn | SQL; direction: 'asc' | 'desc' }>,
     config?: WindowFunctionConfig
   ): SQL | null {
-    const over = buildWindowOverClause(partitionBy, orderBy, config)
+    const over = buildWindowOverClause(partitionBy, orderBy, config, this.windowSortKey)
     return buildWindowExpression(type, fieldExpr, over, config)
+  }
+
+  buildSortKey(order: WindowOrder): SQL {
+    return emptySmallestSortKey(order)
   }
 
   /**
@@ -626,9 +661,8 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
   }
 
   /**
-   * Parse ISO 8601 duration into components
-   * Supports P[n]Y[n]M[n]DT[n]H[n]M[n]S format
-   * @param duration - ISO 8601 duration string (e.g., "P7D", "PT1H30M", "P1DT2H")
+   * Parse ISO 8601 duration into components, with weeks as days
+   * @param duration - ISO 8601 duration string (e.g., "P7D", "P1W", "PT1H30M", "P1DT2H")
    * @returns Parsed duration components
    */
   protected parseISODuration(duration: string): {
@@ -639,24 +673,11 @@ export abstract class BaseDatabaseAdapter implements DatabaseAdapter {
     minutes: number
     seconds: number
   } {
-    const result = { years: 0, months: 0, days: 0, hours: 0, minutes: 0, seconds: 0 }
-
-    // Match ISO 8601 duration pattern
-    const pattern = /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/
-    const match = duration.match(pattern)
-
-    if (!match) {
+    const parsed = parseIsoDuration(duration)
+    if (!parsed) {
       throw new Error(`Invalid ISO 8601 duration format: ${duration}`)
     }
-
-    result.years = parseInt(match[1] || '0', 10)
-    result.months = parseInt(match[2] || '0', 10)
-    result.days = parseInt(match[3] || '0', 10)
-    result.hours = parseInt(match[4] || '0', 10)
-    result.minutes = parseInt(match[5] || '0', 10)
-    result.seconds = parseFloat(match[6] || '0')
-
-    return result
+    return parsed
   }
 
   /**

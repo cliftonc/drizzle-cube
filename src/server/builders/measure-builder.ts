@@ -29,6 +29,7 @@ import type {
 
 import { isCountMeasure } from '../count-measure.js'
 import { resolveSqlExpression } from '../cube-utils.js'
+import { refusal } from '../validation-diagnostic.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import {
   WINDOW_FUNCTION_TYPES,
@@ -42,6 +43,25 @@ import {
 import { CalculatedMeasureResolver } from '../resolvers/calculated-measure-resolver.js'
 import { substituteTemplate, getMemberReferences, type ResolvedMeasures } from '../template-substitution.js'
 import { getCubesFromPlan } from '../physical-plan/processors/shared.js'
+
+/** The field that a 'field' or 'Cube.field' reference names in its own cube, as written otherwise. */
+function ownField(reference: string, cube: Cube): string {
+  return reference.startsWith(`${cube.name}.`) ? reference.slice(cube.name.length + 1) : reference
+}
+
+/** A window without one of its sort or partition keys would return other values. */
+function unknownWindowMember(measure: string, member: string, cube: Cube) {
+  const name = `${cube.name}.${measure}`
+  return refusal({ key: 'server.validation.query.windowMemberUnknown', params: { measure: name, member, cube: cube.name }, members: [name] })
+}
+
+/**
+ * A filter on a window would run before the window, on the totals. Cube.js filters after
+ * the window, over the windows of all groups. Until that is built, such a filter is refused.
+ */
+export function windowFilterRefusal(member: string) {
+  return refusal({ key: 'server.validation.query.windowFilterNotSupported', params: { member }, members: [member] })
+}
 
 /** A left join can leave a group with no pre-aggregated count to roll up. */
 export function coalesceEmptyCount(measure: Pick<Measure, 'type' | 'sql' | 'filters'>, aggregate: SQL): SQL {
@@ -365,6 +385,8 @@ export class MeasureBuilder {
     context: QueryContext,
     queryPlan?: PhysicalQueryPlan
   ): SQL {
+    if (MeasureBuilder.isPostAggregationWindow(measure)) throw windowFilterRefusal(`${cubeName}.${fieldKey}`)
+
     // Check if this measure is from a CTE cube - reference the CTE alias instead of the table
     const cteInfo = queryPlan?.preAggregationCTEs?.find(cte => cte.cube.name === cubeName)
     if (cteInfo && cteInfo.measures.includes(`${cubeName}.${fieldKey}`) && queryPlan) {
@@ -596,8 +618,8 @@ export class MeasureBuilder {
   ): SQL {
     const windowConfig = measure.windowConfig || {}
 
-    const partitionByExprs = this.resolveWindowPartitions(windowConfig, context, cube)
-    const orderByExprs = this.resolveWindowOrder(windowConfig, context, cube)
+    const partitionByExprs = this.resolveWindowPartitions(measure.name, windowConfig, context, cube)
+    const orderByExprs = this.resolveWindowOrder(measure.name, windowConfig, context, cube)
 
     const result = this.databaseAdapter.buildWindowFunction(
       measure.type,
@@ -620,6 +642,7 @@ export class MeasureBuilder {
 
   /** Resolve a window function's partitionBy dimension references to SQL expressions. */
   private resolveWindowPartitions(
+    measureName: string,
     windowConfig: any,
     context: QueryContext,
     cube?: Cube
@@ -628,24 +651,19 @@ export class MeasureBuilder {
       return undefined
     }
 
-    const resolvedPartitions = windowConfig.partitionBy
+    return windowConfig.partitionBy
       .map((dimRef: string) => {
-        // Handle both "dimensionName" and "CubeName.dimensionName" formats
-        const dimName = dimRef.includes('.') ? dimRef.split('.')[1] : dimRef
-        const dimension = cube.dimensions?.[dimName]
+        const dimension = cube.dimensions?.[ownField(dimRef, cube)]
         if (dimension) {
           return resolveSqlExpression(dimension.sql, context)
         }
-        console.warn(`[drizzle-cube] Window function partition dimension '${dimRef}' not found in cube '${cube.name}'`)
-        return null
+        throw unknownWindowMember(measureName, dimRef, cube)
       })
-      .filter((expr: AnyColumn | SQL | null): expr is AnyColumn | SQL => expr !== null)
-
-    return resolvedPartitions.length > 0 ? resolvedPartitions : undefined
   }
 
   /** Resolve a window function's orderBy dimension/measure references to SQL expressions. */
   private resolveWindowOrder(
+    measureName: string,
     windowConfig: any,
     context: QueryContext,
     cube?: Cube
@@ -655,10 +673,9 @@ export class MeasureBuilder {
       return undefined
     }
 
-    const resolvedOrders = windowConfig.orderBy
-      .map((orderSpec: { field: string; direction: 'asc' | 'desc' }): OrderByExpr | null => {
-        // Handle both "fieldName" and "CubeName.fieldName" formats
-        const fieldName = orderSpec.field.includes('.') ? orderSpec.field.split('.')[1] : orderSpec.field
+    return windowConfig.orderBy
+      .map((orderSpec: { field: string; direction: 'asc' | 'desc' }): OrderByExpr => {
+        const fieldName = ownField(orderSpec.field, cube)
 
         // First check dimensions, then measures
         const dimension = cube.dimensions?.[fieldName]
@@ -677,12 +694,8 @@ export class MeasureBuilder {
           }
         }
 
-        console.warn(`[drizzle-cube] Window function order field '${orderSpec.field}' not found in cube '${cube.name}'`)
-        return null
+        throw unknownWindowMember(measureName, orderSpec.field, cube)
       })
-      .filter((expr: OrderByExpr | null): expr is OrderByExpr => expr !== null)
-
-    return resolvedOrders.length > 0 ? resolvedOrders : undefined
   }
 
   /**

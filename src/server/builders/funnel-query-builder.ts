@@ -7,8 +7,9 @@
  * instead of raw SQL templates. This enables proper .toSQL() support for dry-run.
  */
 
-import { sql, SQL, and, eq } from 'drizzle-orm'
+import { sql, SQL, and } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
+import { parseIsoDuration } from '../../shared/iso-duration.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type {
   FunnelQueryConfig,
@@ -17,6 +18,7 @@ import type {
 } from '../types/funnel.js'
 import type {
   Cube,
+  CubeJoin,
   QueryContext,
   SemanticQuery,
   Filter,
@@ -24,7 +26,9 @@ import type {
   LogicalFilter,
   AnalysisConfigValidationResult
 } from '../types/index.js'
-import { resolveCubeBase } from '../cube-utils.js'
+import { buildRegularJoinCondition, conditionInJoin, expandBelongsToManyJoin, resolveCubeBase, resolveJunctionSecurity } from '../cube-utils.js'
+import { applyBaseJoins } from '../physical-plan/semi-join.js'
+import { cubeJoinRelation, joinRelation } from '../physical-plan/join-relation.js'
 import { hasFunnelMode } from '../query-modes.js'
 import { flattenFilters } from '../filter-cache.js'
 import { combineWhere, resolveBindingKeyExpr, bindingKeyErrorsForPrefix, resolveTimeDimensionExpr, asGroupFilter, withServerGroups, type GroupFilterParts, type WithSubquery } from './analysis-utils.js'
@@ -37,10 +41,12 @@ import { JoinPathResolver } from '../resolvers/join-path-resolver.js'
  * Info about a joined cube needed for cross-cube filtering
  */
 interface JoinedCubeInfo {
-  /** The target cube being joined */
+  /** The cube being joined */
   cube: Cube
-  /** The join path from base cube to this cube */
-  joinPath: Array<{ fromCube: string; toCube: string; joinDef: any }>
+  /** The join that links it to the step's cube or to a cube joined before it */
+  joinDef: CubeJoin
+  /** The joined cube declares the relationship back to the preceding cube. */
+  reversed?: boolean
 }
 
 /**
@@ -93,6 +99,9 @@ export class FunnelQueryBuilder {
 
     for (let i = 0; i < config.steps.length; i++) {
       this.validateStep(config, config.steps[i], i, cubes, errors)
+    }
+    if (config.globalTimeWindow && !parseIsoDuration(config.globalTimeWindow)) {
+      errors.push(t('server.validation.funnel.globalTimeWindowFormat', { value: config.globalTimeWindow }))
     }
 
     return { isValid: errors.length === 0, errors }
@@ -179,8 +188,7 @@ export class FunnelQueryBuilder {
 
     // Validate timeToConvert format (ISO 8601 duration)
     if (step.timeToConvert && i > 0) {
-      const durationPattern = /^P(?:\d+Y)?(?:\d+M)?(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?)?$/
-      if (!durationPattern.test(step.timeToConvert)) {
+      if (!parseIsoDuration(step.timeToConvert)) {
         errors.push(t('server.validation.funnel.stepTimeToConvertFormat', { step: i, value: step.timeToConvert }))
       }
     }
@@ -257,7 +265,7 @@ export class FunnelQueryBuilder {
     const stepCTEs: WithSubquery[] = []
     for (let i = 0; i < resolvedSteps.length; i++) {
       const previousCTE = i > 0 ? stepCTEs[i - 1] : undefined
-      stepCTEs.push(this.buildStepCTE(resolvedSteps[i], context, previousCTE))
+      stepCTEs.push(this.buildStepCTE(resolvedSteps[i], context, previousCTE, stepCTEs[0], config.globalTimeWindow))
     }
 
     // Build funnel results CTE that joins all steps for time metrics
@@ -392,22 +400,7 @@ export class FunnelQueryBuilder {
       const bindingKeyExpr = this.resolveBindingKey(config, cube, context)
       const timeExpr = this.resolveTimeDimension(config, cube, context)
       const filterConditions = this.buildStepFilters(step, cube, cubes, context)
-
-      // Find cubes that need to be JOINed for cross-cube filters
-      const filterCubeNames = this.extractFilterCubeNames(step)
-      const joinedCubes: JoinedCubeInfo[] = []
-
-      for (const filterCubeName of filterCubeNames) {
-        if (filterCubeName !== cube.name) {
-          const filterCube = cubes.get(filterCubeName)
-          if (filterCube) {
-            const joinPath = resolver.findPath(cube.name, filterCubeName)
-            if (joinPath && joinPath.length > 0) {
-              joinedCubes.push({ cube: filterCube, joinPath })
-            }
-          }
-        }
-      }
+      const joinedCubes = this.resolveFilterJoins(step, cube, cubes, resolver)
 
       return {
         name: step.name,
@@ -420,6 +413,29 @@ export class FunnelQueryBuilder {
         joinedCubes
       }
     })
+  }
+
+  /** Find cubes that need to be JOINed for cross-cube filters */
+  private resolveFilterJoins(
+    step: FunnelStep,
+    cube: Cube,
+    cubes: Map<string, Cube>,
+    resolver: JoinPathResolver
+  ): JoinedCubeInfo[] {
+    const joinedCubes: JoinedCubeInfo[] = []
+
+    for (const filterCubeName of this.extractFilterCubeNames(step)) {
+      if (filterCubeName === cube.name || !cubes.get(filterCubeName)) continue
+      // Filters on two cubes can share the first joins of their paths
+      for (const { toCube, joinDef, reversed } of resolver.findPath(cube.name, filterCubeName) ?? []) {
+        const joinedCube = cubes.get(toCube)
+        if (joinedCube && !joinedCubes.some(joined => joined.cube === joinedCube)) {
+          joinedCubes.push({ cube: joinedCube, joinDef, reversed })
+        }
+      }
+    }
+
+    return joinedCubes
   }
 
   /**
@@ -471,7 +487,8 @@ export class FunnelQueryBuilder {
     cube: Cube,
     context: QueryContext
   ): SQL {
-    return resolveTimeDimensionExpr(config.timeDimension, cube, context, 'server.errors.funnel')
+    return resolveTimeDimensionExpr(config.timeDimension, cube, context, 'server.errors.funnel',
+      time => this.databaseAdapter.normalizeFunnelTimestamp?.(time) ?? time)
   }
 
   /**
@@ -624,11 +641,15 @@ export class FunnelQueryBuilder {
    * @param step - The resolved step configuration
    * @param context - Query context with security context
    * @param previousStepCTE - Reference to the previous step's CTE (undefined for step 0)
+   * @param firstStepCTE - Reference to step 0's CTE (undefined for step 0)
+   * @param globalTimeWindow - Longest time from the first step to this one
    */
   private buildStepCTE(
     step: ResolvedStep,
     context: QueryContext,
-    previousStepCTE?: WithSubquery
+    previousStepCTE?: WithSubquery,
+    firstStepCTE?: WithSubquery,
+    globalTimeWindow?: string
   ): WithSubquery {
     if (step.index === 0) {
       // First step: query raw data (entry point)
@@ -636,7 +657,7 @@ export class FunnelQueryBuilder {
     }
 
     // Subsequent steps: join to previous step CTE
-    return this.buildSubsequentStepCTE(step, context, previousStepCTE!)
+    return this.buildSubsequentStepCTE(step, context, previousStepCTE!, firstStepCTE!, globalTimeWindow)
   }
 
   /**
@@ -668,9 +689,10 @@ export class FunnelQueryBuilder {
         step_time: sql`MIN(${step.timeExpr})`.as('step_time')
       })
       .from(cubeBase.from)
+    stepQuery = applyBaseJoins(stepQuery, cubeBase)
 
     // Add JOINs for cross-cube filters
-    stepQuery = this.addCrossJoinsToQuery(stepQuery, step, context, whereConditions)
+    stepQuery = this.addCrossJoinsToQuery(stepQuery, step, context)
 
     // Apply WHERE conditions
     if (whereConditions.length > 0) {
@@ -696,7 +718,9 @@ export class FunnelQueryBuilder {
   private buildSubsequentStepCTE(
     step: ResolvedStep,
     context: QueryContext,
-    previousStepCTE: WithSubquery
+    previousStepCTE: WithSubquery,
+    firstStepCTE: WithSubquery,
+    globalTimeWindow: string | undefined
   ): WithSubquery {
     const alias = `step_${step.index}`
     const prevStepAlias = `step_${step.index - 1}`
@@ -722,23 +746,33 @@ export class FunnelQueryBuilder {
       temporalConstraint = sql`${temporalConstraint} AND ${step.timeExpr} <= ${windowEnd}`
     }
     whereConditions.push(temporalConstraint)
+    if (globalTimeWindow) {
+      const windowEnd = this.databaseAdapter.buildDateAddInterval(sql`${sql.identifier('step_0')}.step_time`, globalTimeWindow)
+      whereConditions.push(sql`${step.timeExpr} <= ${windowEnd}`)
+    }
 
     // Build the step CTE query
     // INNER JOIN to previous step ensures only binding_keys that completed previous step are included
     // The CTE is referenced by its name (step_0, step_1, etc.)
-    let stepQuery: any = context.db
+    const events = context.db
       .select({
         binding_key: sql`${step.bindingKeyExpr}`.as('binding_key'),
         step_time: sql`MIN(${step.timeExpr})`.as('step_time')
       })
       .from(cubeBase.from)
+    let stepQuery: any = applyBaseJoins(events, cubeBase)
       .innerJoin(
         previousStepCTE,
         sql`${step.bindingKeyExpr} = ${sql.identifier(prevStepAlias)}.binding_key`
       )
 
+    // The total window starts at the first step, which is the previous step only for step 1
+    if (globalTimeWindow && step.index > 1) {
+      stepQuery = stepQuery.innerJoin(firstStepCTE, sql`${step.bindingKeyExpr} = ${sql.identifier('step_0')}.binding_key`)
+    }
+
     // Add JOINs for cross-cube filters
-    stepQuery = this.addCrossJoinsToQuery(stepQuery, step, context, whereConditions)
+    stepQuery = this.addCrossJoinsToQuery(stepQuery, step, context)
 
     // Apply WHERE conditions
     if (whereConditions.length > 0) {
@@ -758,48 +792,28 @@ export class FunnelQueryBuilder {
   private addCrossJoinsToQuery(
     stepQuery: any,
     step: ResolvedStep,
-    context: QueryContext,
-    whereConditions: SQL[]
+    context: QueryContext
   ): any {
-    if (step.joinedCubes.length === 0) {
-      return stepQuery
-    }
-
-    for (const joinedCubeInfo of step.joinedCubes) {
-      // For each step in the join path, add a JOIN
-      for (const pathStep of joinedCubeInfo.joinPath) {
-        const joinDef = pathStep.joinDef
-
-        // Build the join condition from the joinDef.on array
-        const joinConditions: SQL[] = []
-        for (const onCondition of joinDef.on) {
-          if (onCondition.as) {
-            // Custom comparator
-            joinConditions.push(onCondition.as(onCondition.source, onCondition.target))
-          } else {
-            // Default: equality
-            joinConditions.push(eq(onCondition.source, onCondition.target) as SQL)
-          }
-        }
-
-        // joinConditions always has at least one element here
-        const joinCondition = combineWhere(joinConditions)!
-
-        // Get the target cube's table
-        const targetCube = joinedCubeInfo.cube
-        const targetCubeBase = resolveCubeBase(targetCube, context)
-
-        // Add LEFT JOIN
-        stepQuery = stepQuery.leftJoin(targetCubeBase.from, joinCondition)
-
-        // Add security context for the joined cube
-        if (targetCubeBase.where) {
-          whereConditions.push(targetCubeBase.where)
-        }
+    let query = stepQuery
+    for (const { cube, joinDef, reversed } of step.joinedCubes) {
+      const cubeBase = resolveCubeBase(cube, context)
+      let joinCondition: SQL
+      if (joinDef.relationship === 'belongsToMany' && joinDef.through) {
+        const [source, target] = expandBelongsToManyJoin(joinDef).junctionJoins
+        // Join the junction to the cube already in scope, preserving each comparison's declared operands.
+        const junctionCondition = reversed ? target.condition : source.condition
+        const junctionSecurity = joinDef.through.securitySql ? resolveJunctionSecurity(joinDef.through.securitySql, context) : []
+        query = query.leftJoin(joinRelation(joinDef.through.table), and(junctionCondition, ...junctionSecurity.map(condition => conditionInJoin(condition, context))))
+        joinCondition = reversed ? source.condition : target.condition
+      } else {
+        joinCondition = buildRegularJoinCondition(joinDef)
       }
+
+      // In WHERE, a hidden row that matches would remove the event itself
+      query = query.leftJoin(cubeJoinRelation(cubeBase), and(joinCondition, cubeBase.where && conditionInJoin(cubeBase.where, context)))
     }
 
-    return stepQuery
+    return query
   }
 
   /**

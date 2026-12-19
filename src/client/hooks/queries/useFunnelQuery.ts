@@ -14,6 +14,7 @@
 
 import { useMemo, useCallback, useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRefetchCurrentQuery } from './useRefetchCurrentQuery.js'
 import { useCubeApi } from '../../providers/CubeApiProvider.js'
 import { useCubeFeatures } from '../../providers/CubeFeaturesProvider.js'
 import { useDebounceQuery } from '../useDebounceQuery.js'
@@ -396,7 +397,7 @@ export function useFunnelQuery(
    * A skipped (off-screen) query keeps the max-age and fetches with it when
    * it is enabled again.
    */
-  const { refetch: refetchQuery } = queryResult
+  const refetchQuery = useRefetchCurrentQuery(queryResult.refetch, queryKey)
   const shownRowsAge = useShownRowsAge(queryResult.data?.servedAgeMs, queryResult.dataUpdatedAt)
   const execute = useCallback(async (options?: MaxAgeOptions): Promise<FunnelExecutionResult | null> => {
     const cancelRefetch = refetchMaxAge.recordMaxAge(options, shownRowsAge())

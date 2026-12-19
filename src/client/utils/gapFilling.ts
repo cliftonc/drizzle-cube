@@ -10,6 +10,9 @@
  * 3. the cube time dimension's `fillMissingDates`, from the result annotation
  * 4. `true` — the Cube.js chart default
  *
+ * None of these applies when the query filters on a measure (the annotation's
+ * `filteredMeasures`): such a result is never filled, as in Looker.
+ *
  * Filling reuses the server's bucket logic from `src/shared/gap-filler.ts`, so
  * a filled chart looks exactly as it did when the server filled by default.
  */
@@ -58,6 +61,13 @@ interface TimeDimensionAnnotation {
   fillMissingDates?: boolean
 }
 
+/** The parts of a result's annotation chart gap filling reads. */
+interface GapFillAnnotation {
+  timeDimensions?: Record<string, TimeDimensionAnnotation>
+  /** The measures the query's filters test, as the server reports them. */
+  filteredMeasures?: readonly string[]
+}
+
 /** The query a result set was produced from, as echoed back by the server. */
 function resultQuery(resultSet: CubeResultSet): ChartGapFillQuery | null {
   const response = resultSet.loadResponse
@@ -69,15 +79,16 @@ function resultQuery(resultSet: CubeResultSet): ChartGapFillQuery | null {
  *
  * Comparison (`compareDateRange`) dimensions are left alone — the server fills
  * each period already and the rows carry period metadata. Ungrouped queries are
- * never filled.
+ * never filled, and neither is a query that filters on a measure: the filter
+ * removed buckets that had records, so a missing bucket is not an empty one.
  */
 export function fillChartRows(
   rows: Record<string, unknown>[],
   query: ChartGapFillQuery,
-  annotation: { timeDimensions?: Record<string, TimeDimensionAnnotation> } | undefined,
+  annotation: GapFillAnnotation | undefined,
   options: ChartGapFillOptions = {}
 ): Record<string, unknown>[] {
-  if (query.ungrouped) return rows
+  if (query.ungrouped || annotation?.filteredMeasures?.length) return rows
 
   const chartSetting = options.fillMissingDates === 'auto' ? undefined : options.fillMissingDates
   const shouldFill = (td: ChartGapFillTimeDimension): boolean => {

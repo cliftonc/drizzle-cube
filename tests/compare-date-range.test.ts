@@ -3,9 +3,10 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { SQLiteAdapter } from '../src/server/adapters/sqlite-adapter'
 import { ComparisonQueryBuilder } from '../src/server/builders/comparison-query-builder'
 import { SemanticLayerCompiler } from '../src/server/compiler'
-import type { SemanticQuery } from '../src/server/types'
+import type { QueryWarning, SemanticQuery } from '../src/server/types'
 import { createTestDatabaseExecutor } from './helpers/test-database'
 import { createTestCubesForCurrentDatabase } from './helpers/test-cubes'
 
@@ -145,6 +146,22 @@ describe('ComparisonQueryBuilder', () => {
     })
   })
 
+  it('keeps distinct warnings from later periods even when their codes match', () => {
+    const builder = new ComparisonQueryBuilder(new SQLiteAdapter())
+    const [current, prior] = builder.normalizePeriods([['2024-01-01', '2024-01-07'], ['2023-01-01', '2023-01-07']])
+    const annotation = { measures: {}, dimensions: {}, segments: {}, timeDimensions: {} }
+    const first: QueryWarning = {
+      code: 'FAN_OUT_NO_DIMENSIONS', severity: 'warning', message: 'Fan-out', cubes: ['Units']
+    }
+    const second = { ...first, cubes: ['Staff'] }
+    const result = builder.mergeComparisonResults([
+      { period: current, result: { data: [], annotation, warnings: [first] } },
+      { period: prior, result: { data: [], annotation, warnings: [{ ...first }, second] } }
+    ], { dimension: 'Productivity.date' }, 'day')
+
+    expect(result.warnings).toEqual([first, second])
+  })
+
   describe('sortComparisonResults', () => {
     it('should sort results by period index then by time dimension', () => {
       const builder = new ComparisonQueryBuilder({} as any)
@@ -219,6 +236,7 @@ describe('compareDateRange integration', () => {
 
     // Should have periods annotation
     expect(result.annotation.periods).toBeDefined()
+    expect(result).not.toHaveProperty('warnings')
     expect(result.annotation.periods?.ranges.length).toBe(2)
     expect(result.annotation.periods?.labels.length).toBe(2)
   })

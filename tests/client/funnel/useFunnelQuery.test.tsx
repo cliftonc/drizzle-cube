@@ -243,6 +243,67 @@ describe('useFunnelQuery', () => {
       expect(result.current.stepLoadingStates).toEqual([])
     })
   })
+
+  describe('execute', () => {
+    beforeEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('fetches the current funnel and settles when called from a render before the funnel changed', async () => {
+      const fetched: string[] = []
+      mockCubeApi.load.mockImplementation(async (query: unknown) => {
+        fetched.push(JSON.stringify(query).includes('Orders') ? 'orders' : 'purchases')
+        return { rawData: () => [] }
+      })
+      const ordersConfig: FunnelConfig = {
+        ...validFunnelConfig,
+        steps: [validFunnelConfig.steps[0], { ...validFunnelConfig.steps[1], name: 'Orders' }],
+      }
+      const { result, rerender } = renderHook(
+        ({ config }: { config: FunnelConfig }) => useFunnelQuery(config, { debounceMs: 0 }),
+        { wrapper: createWrapper(), initialProps: { config: validFunnelConfig } }
+      )
+      await vi.waitFor(() => expect(fetched).toEqual(['purchases']))
+      const earlierExecute = result.current.execute
+
+      rerender({ config: ordersConfig })
+      await vi.waitFor(() => expect(fetched).toEqual(['purchases', 'orders']))
+      await vi.waitFor(() => expect(result.current.isExecuting).toBe(false))
+
+      await act(() => earlierExecute())
+      expect(fetched).toEqual(['purchases', 'orders', 'orders'])
+    })
+
+    it('fetches the changed funnel, not the previous one, when awaited as the change commits', async () => {
+      const fetched: string[] = []
+      mockCubeApi.load.mockImplementation(async (query: unknown) => {
+        fetched.push(JSON.stringify(query).includes('Orders') ? 'orders' : 'purchases')
+        return { rawData: () => [] }
+      })
+      const ordersConfig: FunnelConfig = {
+        ...validFunnelConfig,
+        steps: [validFunnelConfig.steps[0], { ...validFunnelConfig.steps[1], name: 'Orders' }],
+      }
+      // Executes in the commit that first holds the orders funnel, before TanStack's passive effects run
+      const executed: { current: Promise<unknown> | null } = { current: null }
+      const { rerender } = renderHook(
+        ({ config }: { config: FunnelConfig }) => {
+          const funnel = useFunnelQuery(config, { debounceMs: 0 })
+          React.useLayoutEffect(() => {
+            if (!executed.current && JSON.stringify(funnel.serverQuery).includes('Orders')) executed.current = funnel.execute()
+          }, [funnel.serverQuery])
+          return funnel
+        },
+        { wrapper: createWrapper(), initialProps: { config: validFunnelConfig } }
+      )
+      await vi.waitFor(() => expect(fetched).toEqual(['purchases']))
+
+      rerender({ config: ordersConfig })
+      await vi.waitFor(() => expect(executed.current).not.toBeNull())
+      await act(() => executed.current)
+      expect(fetched).toEqual(['purchases', 'orders'])
+    })
+  })
 })
 
 describe('createFunnelQueryKey', () => {

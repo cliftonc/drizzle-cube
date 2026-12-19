@@ -7,23 +7,74 @@
  * readable and individually testable.
  */
 
-import type { Cube, CubeJoin, SemanticQuery } from '../types/index.js'
-import { resolveCubeReference } from '../cube-utils.js'
+import { type AnyColumn, Column, is } from 'drizzle-orm'
+import { t } from '../../i18n/runtime.js'
+import type { Cube, CubeJoin, DownstreamJoinKeyInfo, JoinKeyInfo, PreAggregationCTEInfo, SemanticQuery } from '../types/index.js'
+import { compareJoinKey, hasOwnComparison } from '../cube-utils.js'
 import { extractCubeNamesFromFilter } from './planner-utils.js'
 
 /** A resolved CTE join key (column names plus the underlying column objects). */
-export interface CTEJoinKey {
-  sourceColumn: string
-  targetColumn: string
-  sourceColumnObj: any
-  targetColumnObj: any
+export interface CTEJoinKey extends JoinKeyInfo {
+  sourceColumnObj: AnyColumn
+  targetColumnObj: AnyColumn
 }
 
-/** A join definition located relative to a primary/target cube pair. */
-export interface FoundJoinInfo {
-  sourceCube: Cube
-  joinDef: CubeJoin
-  reversed?: boolean
+/** Each CTE has one namespace for its members and all the keys it projects.
+ * Two tables can both have an organisation_id. Only reuse an alias for
+ * the same column, including when another CTE reads it. */
+function keyNames(cube: Cube) {
+  const used = new Set([...Object.keys(cube.dimensions ?? {}), ...Object.keys(cube.measures ?? {})].map(name => name.toLowerCase()))
+  const names = new Map<AnyColumn, string>()
+  let next = 1
+  return (column: AnyColumn): string => {
+    const known = names.get(column)
+    if (known) return known
+    let name = column.name
+    // Keep internal projections (tests, totals and time buckets) separate.
+    if (name.startsWith('__') || used.has(name.toLowerCase())) {
+      do { name = `__jk_${next++}` } while (used.has(name))
+    }
+    used.add(name.toLowerCase())
+    names.set(column, name)
+    return name
+  }
+}
+
+/** Name the freshly planned keys together, before choosing between the
+ * direct and multi-hop routes. A source may be projected only for a join
+ * to another CTE, even when its cube supplies no selected dimension. */
+export function nameCTEJoinKeys(ctes: PreAggregationCTEInfo[]): void {
+  const names = new Map(ctes.map(({ cube }) => [cube.name, keyNames(cube)]))
+  for (const cte of ctes) {
+    const name = names.get(cte.cube.name)!
+    for (const link of [cte, cte.directLink]) {
+      if (!link) continue
+      nameJoinKeys(link.joinKeys, name, names)
+      nameDownstreamJoinKeys(link.downstreamJoinKeys, name)
+    }
+  }
+}
+
+/** The name that a CTE gives a column it projects. */
+type KeyNames = (column: AnyColumn) => string
+
+/** The CTE projects the target of each key that joins it. The CTE of the
+ * source cube, when it has one, projects the source. */
+function nameJoinKeys(keys: JoinKeyInfo[], name: KeyNames, names: Map<string, KeyNames>): void {
+  for (const key of keys) {
+    if (key.targetColumnObj) key.targetColumn = name(key.targetColumnObj)
+    const source = key.sourceCubeName && names.get(key.sourceCubeName)
+    if (source && key.sourceColumnObj) key.sourceColumn = source(key.sourceColumnObj)
+  }
+}
+
+/** The CTE projects the source of each key that joins a cube from it. */
+function nameDownstreamJoinKeys(downstream: DownstreamJoinKeyInfo[] | undefined, name: KeyNames): void {
+  for (const { joinKeys } of downstream ?? []) {
+    for (const key of joinKeys) {
+      if (key.sourceColumnObj) key.sourceColumn = name(key.sourceColumnObj)
+    }
+  }
 }
 
 /**
@@ -44,128 +95,71 @@ export function orientJoinKeys(on: CubeJoin['on'], reversed?: boolean): CTEJoinK
 }
 
 /**
- * Derive join keys for a belongsToMany relationship via its junction table.
+ * The keys that join a CTE to the cube its route comes from, or to the junction table
+ * of a belongsToMany join.
  *
- * Direction matters: when the belongsToMany is defined on the primary cube
- * (and not reversed), `targetKey` connects junction → CTE cube. Otherwise
- * `sourceKey` connects CTE → junction.
+ * @param reversed - The join is declared on the CTE's cube
  */
-function deriveBelongsToManyJoinKeys(
-  joinInfo: FoundJoinInfo,
-  primaryCube: Cube
-): CTEJoinKey[] {
-  const through = joinInfo.joinDef.through!
-  const isDefinedOnPrimary =
-    joinInfo.sourceCube?.name === primaryCube.name && !joinInfo.reversed
-
-  if (isDefinedOnPrimary) {
-    // targetKey connects junction -> CTE cube
-    return through.targetKey.map(tk => ({
-      sourceColumn: tk.source.name, // junction table column
-      targetColumn: tk.target.name, // CTE cube column
-      sourceColumnObj: tk.source,
-      targetColumnObj: tk.target
-    }))
+export function deriveCTEJoinKeys(joinDef: CubeJoin, reversed: boolean): CTEJoinKey[] {
+  const through = joinDef.relationship === 'belongsToMany' ? joinDef.through : undefined
+  if (!through) {
+    return orientJoinKeys(joinDef.on, reversed)
   }
+  return comparisonKeys(reversed ? through.sourceKey : through.targetKey, reversed)
+}
 
-  // sourceKey connects CTE -> junction
-  // sourceKey[].source = CTE cube's column (CTE SELECT/GROUP BY via targetColumnObj)
-  // sourceKey[].target = junction column (outer join condition via sourceColumnObj)
-  return through.sourceKey.map(sk => ({
-    sourceColumn: sk.target.name,
-    targetColumn: sk.source.name,
-    sourceColumnObj: sk.target,
-    targetColumnObj: sk.source
+/**
+ * Derive the join keys connecting a downstream cube through the CTE cube, handling
+ * belongsToMany (via the junction table) and regular joins.
+ *
+ * @param reversed - The join is declared on the downstream cube
+ */
+export function deriveDownstreamJoinKeys(joinDef: CubeJoin, reversed = false): CTEJoinKey[] {
+  // source = CTE cube's column (CTE SELECT via sourceColumnObj), target = the downstream
+  // cube's, or the junction table's
+  const through = joinDef.relationship === 'belongsToMany' ? joinDef.through : undefined
+  const keys = through ? (reversed ? through.targetKey : through.sourceKey) : joinDef.on
+  return comparisonKeys(keys, reversed)
+}
+
+function comparisonKeys(keys: CubeJoin['on'], reversed: boolean): CTEJoinKey[] {
+  return keys.map(key => {
+    const [near, far] = reversed ? [key.target, key.source] : [key.source, key.target]
+    return {
+      sourceColumn: near.name,
+      targetColumn: far.name,
+      sourceColumnObj: near,
+      targetColumnObj: far,
+      ...(hasOwnComparison([key]) && {
+        compare: (source, target) => reversed ? compareJoinKey(key.as, target, source) : compareJoinKey(key.as, source, target)
+      })
+    }
+  })
+}
+
+/** A cube's primary key, when all of it is plain columns. */
+export function primaryKeyColumns(cube: Cube): Column[] | undefined {
+  const keys = Object.values(cube.dimensions ?? {}).filter(dimension => dimension.primaryKey).map(dimension => dimension.sql)
+  const columns = keys.filter(key => is(key, Column))
+  return keys.length > 0 && columns.length === keys.length ? columns : undefined
+}
+
+/**
+ * Join keys on a cube's own primary key. A pre-aggregation that joins the cube
+ * inside, with the join's own comparison, meets it outside on these.
+ */
+export function primaryKeyJoinKeys(cube: Cube, target: Cube): CTEJoinKey[] {
+  const columns = primaryKeyColumns(cube)
+  if (!columns) {
+    throw new Error(t('server.errors.join.comparisonNeedsPrimaryKey', { cube: cube.name, target: target.name }))
+  }
+  return columns.map(column => ({
+    sourceCubeName: cube.name,
+    sourceColumn: column.name,
+    targetColumn: column.name,
+    sourceColumnObj: column,
+    targetColumnObj: column
   }))
-}
-
-/**
- * Derive the CTE join keys for a located join definition, handling
- * belongsToMany junctions and reversed (belongsTo-back-to-primary) joins.
- */
-export function deriveCTEJoinKeys(joinInfo: FoundJoinInfo, primaryCube: Cube): CTEJoinKey[] {
-  if (joinInfo.joinDef.relationship === 'belongsToMany' && joinInfo.joinDef.through) {
-    return deriveBelongsToManyJoinKeys(joinInfo, primaryCube)
-  }
-
-  return orientJoinKeys(joinInfo.joinDef.on, joinInfo.reversed)
-}
-
-/**
- * Derive the join keys connecting a downstream dimension cube through the CTE
- * cube, handling belongsToMany (via junction sourceKey) and regular joins.
- */
-export function deriveDownstreamJoinKeys(joinDef: CubeJoin): CTEJoinKey[] {
-  if (joinDef.relationship === 'belongsToMany' && joinDef.through) {
-    // sourceKey[].source = CTE cube's column (CTE SELECT via sourceColumnObj)
-    // sourceKey[].target = junction table column
-    return joinDef.through.sourceKey.map(sk => ({
-      sourceColumn: sk.source.name,
-      targetColumn: sk.target.name,
-      sourceColumnObj: sk.source,
-      targetColumnObj: sk.target
-    }))
-  }
-
-  return orientJoinKeys(joinDef.on)
-}
-
-/**
- * Scan a single cube's joins for one whose resolved target matches
- * `wantTargetName`. Returns the matching join definition or null.
- */
-function findJoinInCube(
-  cube: Cube,
-  wantTargetName: string,
-  cubes: Map<string, Cube>
-): CubeJoin | null {
-  if (!cube.joins) return null
-  for (const [, joinDef] of Object.entries(cube.joins)) {
-    const resolvedTarget = resolveCubeReference(joinDef.targetCube, cubes)
-    if (!resolvedTarget) continue
-    if (resolvedTarget.name === wantTargetName) {
-      return joinDef as CubeJoin
-    }
-  }
-  return null
-}
-
-/**
- * Find join information for a target cube, searching (in priority order):
- * 1. The primary cube's direct join to the target.
- * 2. The target cube's join back to the primary (reverse lookup → reversed).
- * 3. Any other registered cube's join to the target.
- */
-export function findJoinInfoForCube(
-  cubes: Map<string, Cube>,
-  primaryCube: Cube,
-  targetCubeName: string
-): FoundJoinInfo | null {
-  // 1. Primary cube → target
-  const fromPrimary = findJoinInCube(primaryCube, targetCubeName, cubes)
-  if (fromPrimary) {
-    return { sourceCube: primaryCube, joinDef: fromPrimary }
-  }
-
-  // 2. Target cube → primary (reverse lookup)
-  const targetCube = cubes.get(targetCubeName)
-  if (targetCube) {
-    const backToPrimary = findJoinInCube(targetCube, primaryCube.name, cubes)
-    if (backToPrimary) {
-      return { sourceCube: targetCube, joinDef: backToPrimary, reversed: true }
-    }
-  }
-
-  // 3. Any other cube → target
-  for (const [, cube] of cubes) {
-    if (cube.name === primaryCube.name || cube.name === targetCubeName) continue
-    const fromOther = findJoinInCube(cube, targetCubeName, cubes)
-    if (fromOther) {
-      return { sourceCube: cube, joinDef: fromOther }
-    }
-  }
-
-  return null
 }
 
 /**

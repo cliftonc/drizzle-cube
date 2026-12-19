@@ -10,6 +10,7 @@
 import { normalizeTimeDimensions, queryForComparisonPeriod } from './execution/query-normalizer.js'
 import type { SemanticQuery, Cube, Filter, FilterCondition, MeasureType, TimeDimension, TimeGranularity } from './types/index.js'
 import { comparisonTimeDimension, getActiveQueryModes } from './query-modes.js'
+import { QUERY_KEYS } from './query-keys.js'
 import { isResolvableDateRange, isValidDateValue } from './builders/date-time-helpers.js'
 import {
   validateInDateRange,
@@ -27,7 +28,8 @@ import { withServerGroups } from './builders/analysis-utils.js'
 import type { DatabaseAdapter } from './adapters/base-adapter.js'
 import { LogicalPlanner } from './logical-plan/logical-planner.js'
 import { multiFactFilterDiagnostic } from './logical-plan/multi-fact-merge.js'
-import { measureDependencies } from './measure-classification.js'
+import { categorizeForPostAggregation, measureDependencies, measureForFilter, measuresInFilters } from './measure-classification.js'
+import { getMemberReferences } from './template-substitution.js'
 import { flattenFilters } from './filter-cache.js'
 import { isFilterOnlyTimeDimension } from './execution/query-normalizer.js'
 import { t } from '../i18n/runtime.js'
@@ -116,21 +118,11 @@ export function validateQueryAgainstCubes(
     return errors.result()
   }
 
+  validateQueryKeys(query, errors)
+  validateAnalysisConfigs(query, activeModes, errors)
+
   if (activeModes.length === 1 && activeModes[0] !== 'comparison') {
-    const mode = activeModes[0]
-    validateSpecialMode(mode, query, cubes, errors)
-    for (const member of analysisConfigMembers(query[mode])) {
-      if (member.split('.').length > 2) errors.push('server.validation.query.memberPathTooLong', { member })
-    }
-    if (Array.isArray(query.filters) && query.filters.length > 0) {
-      errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode },
-        flattenFilters(query.filters).map(filter => filter.member))
-    }
-    const stepFilters = stepFiltersOf(query, mode).map(withServerGroups)
-    validateFilters(stepFilters, cubes, engineType, errors, new Set())
-    if (errors.isEmpty) {
-      validateStepFilterMembers(query, mode, stepFilters, cubes, errors)
-    }
+    validateAnalysisModeQuery(activeModes[0], query, cubes, engineType, errors)
     return errors.result()
   }
 
@@ -153,6 +145,7 @@ export function validateQueryAgainstCubes(
   }
 
   validateMeasureFeatures(query, cubes, errors)
+  validateOrderDirections(query, errors)
 
   // Ensure at least one cube is referenced
   if (referencedCubes.size === 0) {
@@ -164,6 +157,36 @@ export function validateQueryAgainstCubes(
   }
 
   return errors.result()
+}
+
+/**
+ * Validate a funnel, flow or retention query: its configuration, its step
+ * filters, and none of the filters or date ranges such a query does not apply.
+ */
+function validateAnalysisModeQuery(
+  mode: AnalysisMode,
+  query: SemanticQuery,
+  cubes: Map<string, Cube>,
+  engineType: EngineType | undefined,
+  errors: ValidationErrors
+): void {
+  validateSpecialMode(mode, query, cubes, errors)
+  for (const member of analysisConfigMembers(query[mode])) {
+    if (member.split('.').length > 2) errors.push('server.validation.query.memberPathTooLong', { member })
+  }
+  if (Array.isArray(query.filters) && query.filters.length > 0) {
+    errors.push('server.validation.query.topLevelFiltersInAnalysisMode', { mode },
+      flattenFilters(query.filters).map(filter => filter.member))
+  }
+  const dated = query.timeDimensions?.filter(td => td.dateRange || td.compareDateRange) ?? []
+  if (dated.length > 0) {
+    errors.push('server.validation.query.topLevelDateRangeInAnalysisMode', { mode }, dated.map(td => td.dimension))
+  }
+  const stepFilters = stepFiltersOf(query, mode).map(withServerGroups)
+  validateFilters(stepFilters, cubes, engineType, errors, new Set())
+  if (errors.isEmpty) {
+    validateStepFilterMembers(query, mode, stepFilters, cubes, errors)
+  }
 }
 
 /**
@@ -215,7 +238,7 @@ function validateStepFilterMembers(
   for (const member of new Set(flattenFilters(stepFilters).map(filter => filter.member))) {
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
-    if (cube?.measures?.[fieldName] && !cube.dimensions?.[fieldName]) {
+    if (measureForFilter(cube, fieldName)) {
       errors.push('server.validation.query.stepFilterIsMeasure', { member })
     } else if (readCube && cubeName !== readCube) {
       errors.push('server.validation.query.stepFilterOnOtherCube', { member, cube: readCube })
@@ -430,7 +453,7 @@ function validateMeasureFeatures(
   cubes: Map<string, Cube>,
   errors: ValidationErrors
 ): void {
-  const filtered = flattenFilters(query.filters ?? []).map(filter => filter.member)
+  const filtered = measuresInFilters(query.filters, cubes)
   for (const member of measureDependencies(cubes, [...(query.measures ?? []), ...filtered])) {
     const [cubeName, fieldName] = member.split('.')
     const measure = cubes.get(cubeName)?.measures?.[fieldName]
@@ -441,6 +464,23 @@ function validateMeasureFeatures(
     } else if (measure?.rollingWindow) {
       errors.push('server.validation.query.rollingWindowNotSupported', { measure: member }, [member])
     }
+  }
+  refuseFormulasOverWindows(query, cubes, errors)
+}
+
+/**
+ * Formulas run on the totals, before the windows. Until they can run after them, a
+ * formula over a window is refused. A filter on a window is refused where it would be
+ * built, after the joins are checked (see MeasureBuilder.buildHavingMeasureExpression).
+ */
+function refuseFormulasOverWindows(query: SemanticQuery, cubes: Map<string, Cube>, errors: ValidationErrors): void {
+  const members = [...measureDependencies(cubes, [...(query.measures ?? []), ...measuresInFilters(query.filters, cubes)])]
+  const windows = new Set(categorizeForPostAggregation(members, cubes).postAggWindowMeasures)
+  for (const member of members) {
+    const [cubeName, field] = member.split('.')
+    const formula = cubes.get(cubeName)?.measures?.[field]?.calculatedSql
+    const window = formula ? getMemberReferences(formula, cubeName).find(ref => windows.has(ref)) : undefined
+    if (window) errors.push('server.validation.query.windowFormulaNotSupported', { measure: member, window }, [member, window])
   }
 }
 
@@ -487,33 +527,59 @@ function validateTimeDimensions(
   if (!query.timeDimensions) return
 
   for (const timeDimension of query.timeDimensions) {
-    const [cubeName, fieldName] = timeDimension.dimension.split('.')
+    validateTimeDimension(timeDimension, cubes, errors, referencedCubes)
+  }
 
-    if (!cubeName || !fieldName) {
-      errors.push('server.validation.query.invalidTimeDimensionFormat', { dimension: timeDimension.dimension }, [timeDimension.dimension])
-      continue
-    }
-
-    referencedCubes.add(cubeName)
-    if (refuseLongMemberPath(timeDimension.dimension, cubes, errors)) continue
-
-    const cube = cubes.get(cubeName)
-    if (!cube) {
-      errors.pushMissingMember('timeDimension', timeDimension.dimension,
-        'server.validation.query.cubeNotFoundForTimeDimension', { cubeName, dimension: timeDimension.dimension })
-      continue
-    }
-
-    // timeDimensions reference dimensions
-    if (!cube.dimensions[fieldName]) {
-      errors.pushMissingMember('timeDimension', timeDimension.dimension,
-        'server.validation.query.timeDimensionNotFound', { fieldName, cubeName })
-    }
-
-    validateTimeDimensionRanges(timeDimension, errors)
+  if (query.timeDimensions.filter(timeDimension => (timeDimension.compareDateRange?.length ?? 0) >= 2).length > 1) {
+    errors.push('server.validation.query.multipleCompareDateRanges')
   }
 
   validateGranularityLessTimeDimensions(query, errors)
+}
+
+/** Check one timeDimension's member, granularity and date ranges. */
+function validateTimeDimension(
+  timeDimension: TimeDimension,
+  cubes: Map<string, Cube>,
+  errors: ValidationErrors,
+  referencedCubes: Set<string>
+): void {
+  const [cubeName, fieldName] = timeDimension.dimension.split('.')
+
+  if (!cubeName || !fieldName) {
+    errors.push('server.validation.query.invalidTimeDimensionFormat', { dimension: timeDimension.dimension }, [timeDimension.dimension])
+    return
+  }
+
+  referencedCubes.add(cubeName)
+  if (refuseLongMemberPath(timeDimension.dimension, cubes, errors)) return
+
+  const cube = cubes.get(cubeName)
+  if (!cube) {
+    errors.pushMissingMember('timeDimension', timeDimension.dimension,
+      'server.validation.query.cubeNotFoundForTimeDimension', { cubeName, dimension: timeDimension.dimension })
+    return
+  }
+
+  // timeDimensions reference dimensions
+  if (!cube.dimensions[fieldName]) {
+    errors.pushMissingMember('timeDimension', timeDimension.dimension,
+      'server.validation.query.timeDimensionNotFound', { fieldName, cubeName })
+  }
+
+  validateGranularity(timeDimension, errors)
+  validateTimeDimensionRanges(timeDimension, errors)
+}
+
+/** Without this, the SQL builder would group by the raw time */
+function validateGranularity(timeDimension: TimeDimension, errors: ValidationErrors): void {
+  if (timeDimension.granularity && !Object.hasOwn(GRANULARITIES, timeDimension.granularity)) {
+    errors.push('server.validation.query.invalidGranularity', {
+      dimension: timeDimension.dimension,
+      granularity: JSON.stringify(timeDimension.granularity),
+      granularities: Object.keys(GRANULARITIES).join(', ')
+    }, [timeDimension.dimension])
+  }
 }
 
 /** Relative-range examples quoted in date-range error messages. */
@@ -542,6 +608,10 @@ function validateTimeDimensionRanges(timeDimension: TimeDimension, errors: Valid
   if (timeDimension.dateRange !== undefined) {
     validateTimeDimensionRange(timeDimension.dimension, timeDimension.dateRange, errors)
   }
+  // One period selects no comparison, so it would not restrict the dates either
+  if (timeDimension.compareDateRange?.length === 1) {
+    errors.push('server.errors.compareDateRangeInvalid', {}, [timeDimension.dimension])
+  }
   for (const range of timeDimension.compareDateRange ?? []) {
     validateTimeDimensionRange(timeDimension.dimension, range, errors)
   }
@@ -561,6 +631,44 @@ function validateGranularityLessTimeDimensions(query: SemanticQuery, errors: Val
     errors.push('server.validation.query.granularityLessTimeDimensionOnly', {
       dimension: filterOnly[0].dimension
     }, [filterOnly[0].dimension])
+  }
+}
+
+/** The SQL builder sorts upwards for every direction but 'desc', so 'DESC' would sort the wrong way. */
+function validateOrderDirections(query: SemanticQuery, errors: ValidationErrors): void {
+  for (const [member, direction] of Object.entries(query.order ?? {})) {
+    if (direction !== undefined && direction !== 'asc' && direction !== 'desc') {
+      errors.push('server.validation.query.invalidOrderDirection', { member, direction: JSON.stringify(direction) }, [member])
+    }
+  }
+}
+
+const ANALYSIS_MODES = [
+  { mode: 'funnel', fields: 'steps[0], steps[1]', ungroupedError: 'server.validation.query.ungroupedIncompatibleFunnel' },
+  { mode: 'flow', fields: 'startingStep, eventDimension', ungroupedError: 'server.validation.query.ungroupedIncompatibleFlow' },
+  { mode: 'retention', fields: 'timeDimension, bindingKey', ungroupedError: 'server.validation.query.ungroupedIncompatibleRetention' }
+] as const
+
+/** A config without the fields that select its mode would leave a regular or comparison query. */
+function validateAnalysisConfigs(query: SemanticQuery, activeModes: string[], errors: ValidationErrors): void {
+  const runsAnalysis = ANALYSIS_MODES.some(({ mode }) => activeModes.includes(mode))
+  for (const { mode, fields, ungroupedError } of ANALYSIS_MODES) {
+    if (!query[mode]) continue
+    if (!runsAnalysis) errors.push('server.validation.query.incompleteAnalysisConfig', { mode, fields })
+    if (query.ungrouped) errors.push(ungroupedError)
+  }
+}
+
+/**
+ * Refuse a key that neither Drizzle Cube nor Cube.js defines, so a misspelt one
+ * cannot leave the result wrong. A key either defines runs, with a warning when
+ * it is not applied (see `unappliedKeyWarnings`).
+ */
+function validateQueryKeys(query: SemanticQuery, errors: ValidationErrors): void {
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && !QUERY_KEYS.has(key)) {
+      errors.push('server.validation.query.unknownQueryKey', { key, keys: [...QUERY_KEYS].join(', ') })
+    }
   }
 }
 
@@ -585,17 +693,6 @@ function validateUngroupedConstraints(
                         (query.timeDimensions && query.timeDimensions.length > 0)
   if (!hasDimensions) {
     errors.push('server.validation.query.ungroupedRequiresDimension')
-  }
-
-  // Reject incompatible query modes
-  if (query.funnel) {
-    errors.push('server.validation.query.ungroupedIncompatibleFunnel')
-  }
-  if (query.flow) {
-    errors.push('server.validation.query.ungroupedIncompatibleFlow')
-  }
-  if (query.retention) {
-    errors.push('server.validation.query.ungroupedIncompatibleRetention')
   }
 
   // Reject compareDateRange
@@ -655,7 +752,7 @@ function validateUngroupedMeasureFilters(
   for (const { member } of flattenFilters(query.filters ?? [])) {
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
-    if (cube?.measures[fieldName] && !cube.dimensions[fieldName]) {
+    if (measureForFilter(cube, fieldName)) {
       errors.push('server.validation.query.ungroupedIncompatibleMeasureFilter', { member })
     }
   }
@@ -882,7 +979,7 @@ function validateOrGroupMemberKinds(
   for (const { member } of flattenFilters(orFilters)) {
     const [cubeName, fieldName] = member.split('.')
     const cube = cubes.get(cubeName)
-    if (cube?.measures[fieldName]) measures.push(member)
+    if (measureForFilter(cube, fieldName)) measures.push(member)
     else if (cube?.dimensions[fieldName]) dimensions.push(member)
   }
   if (measures.length > 0 && dimensions.length > 0) {

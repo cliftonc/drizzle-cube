@@ -11,8 +11,25 @@
 import { sql, type SQL, type AnyColumn } from 'drizzle-orm'
 import type { TimeGranularity } from '../types/index.js'
 import { BaseDatabaseAdapter, type DatabaseCapabilities } from './base-adapter.js'
+import type { WindowOrder, WindowSortKey } from './window-function-builder.js'
 
 export class MySQLAdapter extends BaseDatabaseAdapter {
+  /**
+   * MySQL has no NULLS LAST and sorts empty values first when ascending. It accepts
+   * a grouped expression inside another one only under ANY_VALUE, and a RANGE frame
+   * with an offset only over one sort key.
+   */
+  protected readonly windowSortKey: WindowSortKey = ({ field, direction }, frame) => {
+    if (direction === 'desc') return sql`${field} DESC`
+    const oneKey = frame?.type === 'range' && (typeof frame.start === 'number' || typeof frame.end === 'number')
+    return oneKey ? sql`${field} ASC` : sql`ANY_VALUE(${field}) IS NULL, ${field} ASC`
+  }
+
+  /** MySQL has no NULLS FIRST or LAST, and already sorts empty values as the smallest value. */
+  buildSortKey({ field, direction }: WindowOrder): SQL {
+    return direction === 'desc' ? sql`${field} DESC` : sql`${field} ASC`
+  }
+
   getEngineType(): 'mysql' | 'singlestore' {
     return 'mysql'
   }

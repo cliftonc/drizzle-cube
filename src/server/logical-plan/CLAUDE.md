@@ -37,9 +37,9 @@ src/server/logical-plan/
 | `LogicalPlanBuilder` | `logical-plan-builder.ts` | Builds `LogicalNode` tree from semantic query; produces `LogicalPlanWithAnalysis` (plan + trace) |
 | `LogicalPlanner` | `logical-planner.ts` | Facade composing the planning phases: cube usage, primary cube selection, join path resolution, CTE decisions |
 | `buildLogicalSchema` | `schema-builder.ts` | Pure `(query, cubes) => LogicalSchema` derivation; consumed by `LogicalPlanBuilder` (unit-testable without a planner) |
-| `JoinPlanner` | `join-planner.ts` | Builds the join plan (path resolution, belongsToMany expansion) |
+| `JoinPlanner` | `join-planner.ts` | Builds the join plan (path resolution, belongsToMany expansion). The only place that chooses how a query reaches a cube |
 | `CTEPlanner` | `cte-planner.ts` | Decides pre-aggregation CTEs to prevent fan-out; multi-hop absorption |
-| `FilterPropagation` | `filter-propagation.ts` | Propagates related-cube filters into CTEs |
+| `FilterPropagation` | `filter-propagation.ts` | Passes related-cube filters into CTEs, so they read fewer records. The joined rows apply the same filters |
 | `PlanAnalysisReporter` | `plan-analysis-reporter.ts` | Primary-cube/join-path trace + query warnings (dry-run/EXPLAIN) |
 | `OptimiserPipeline` | `optimiser.ts` | Chains multiple `PlanOptimiser` passes; applies them sequentially to a plan |
 | `IdentityOptimiser` | `optimiser.ts` | No-op pass-through optimiser (Phase 1 default) |
@@ -52,7 +52,7 @@ src/server/logical-plan/
 | `SimpleSource` | Single-cube scan with optional filters |
 | `FullKeyAggregate` | Aggregation with full GROUP BY key |
 | `CTEPreAggregate` | CTE-based pre-aggregation for performance |
-| `KeysDeduplication` | Deduplication pass for multi-fact queries |
+| `KeysDeduplication` | Joins repeat a measured cube's records, so totals come from its distinct records |
 | `MultiFactMerge` | Merges results from multiple fact tables |
 
 Reference types: `CubeRef`, `MeasureRef`, `DimensionRef`, `TimeDimensionRef`, `ColumnRef`, `OrderByRef`, `JoinRef`, `LogicalSchema`
@@ -74,3 +74,9 @@ Reference types: `CubeRef`, `MeasureRef`, `DimensionRef`, `TimeDimensionRef`, `C
    from the **optimised** plan (`DrizzlePlanBuilder.toSemanticQuery`), so optimiser
    rewrites of measures/filters/limit/etc. take effect in the generated SQL.
 5. Node types use a discriminated union on `type` field for exhaustive pattern matching
+6. **One route per query.** A query reaches each cube by one route, the one in the
+   join plan. CTE links, passed filters, existence checks and the analysis read that
+   route; none of them looks up a join by itself. When a pre-aggregated cube links
+   another cube itself, `JoinPlanner.followPreAggregatedCubes` puts that link into
+   the join plan. Two parts of a plan with routes of their own give wrong totals as
+   soon as two cubes are linked in two ways.

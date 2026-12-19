@@ -22,6 +22,7 @@ export function buildCTEState(
 
   // Build pre-aggregation CTEs if needed
   const ctes: any[] = []
+  const requiredMatches: SQL[] = []
   const timeJoins = deps.cteBuilder.findTimeJoins(queryPlan)
   const cteAliasMap = new Map<string, string>()
   // Map downstream cubes to their CTE info (for cubes that join THROUGH a CTE)
@@ -35,21 +36,22 @@ export function buildCTEState(
         context,
         queryPlan,
         preBuiltFilterMap,
-        timeJoins
+        timeJoins,
+        requiredMatches
       )
 
       if (cte) {
         ctes.push(cte)
         cteAliasMap.set(cteInfo.cube.name, cteInfo.cteAlias)
-        registerDownstreamCubes(cteInfo, downstreamCubeMap, queryPlan, query)
+        registerDownstreamCubes(cteInfo, downstreamCubeMap)
       }
     }
   }
 
   return {
-    timeJoins,
     preBuiltFilterMap,
     ctes,
+    requiredMatches,
     cteAliasMap,
     downstreamCubeMap
   }
@@ -102,33 +104,15 @@ function buildPropagatingFilterMap(
 /** Register cubes that should join THROUGH a CTE in the downstream-cube map. */
 function registerDownstreamCubes(
   cteInfo: NonNullable<PhysicalQueryPlan['preAggregationCTEs']>[number],
-  downstreamCubeMap: CTEBuildState['downstreamCubeMap'],
-  plan: PhysicalQueryPlan,
-  query: SemanticQuery
+  downstreamCubeMap: CTEBuildState['downstreamCubeMap']
 ): void {
   if (!cteInfo.downstreamJoinKeys) {
     return
   }
-  // A grouped child count can reach its parent before the subtotal is joined.
-  // Other measures can require a different grain and keep their original route.
-  const earlierCubes = new Set<string>()
-  if (plan.preAggregationCTEs?.length === 1 && cteInfo.cteReason === 'hasMany' &&
-      query.dimensions?.length && !query.timeDimensions?.length && query.measures?.length &&
-      query.measures.every(member => {
-        const [cube, field] = member.split('.')
-        return cube === cteInfo.cube.name && cteInfo.cube.measures[field]?.type === 'count'
-      })) {
-    for (const { cube } of plan.joinCubes) {
-      if (cube.name === cteInfo.cube.name) break
-      earlierCubes.add(cube.name)
-    }
-  }
   for (const downstream of cteInfo.downstreamJoinKeys) {
-    if (earlierCubes.has(downstream.targetCubeName)) continue
     downstreamCubeMap.set(downstream.targetCubeName, {
       cteAlias: cteInfo.cteAlias,
-      joinKeys: downstream.joinKeys,
-      throughJunction: downstream.throughJunction
+      joinKeys: downstream.joinKeys
     })
   }
 }

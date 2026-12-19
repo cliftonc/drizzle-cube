@@ -17,6 +17,7 @@ import type { Cube } from '../src/server/types'
 import { QueryExecutor } from '../src/server/executor'
 import { createTestDatabaseExecutor, getTestSchema } from './helpers/test-database'
 import { getTestCubes } from './helpers/test-cubes'
+import { onRowLevelJoin } from './helpers/row-level-filter'
 import { TestQueryBuilder, TestExecutor } from './helpers/test-utilities'
 import { testSecurityContexts } from './helpers/enhanced-test-data'
 
@@ -26,7 +27,7 @@ describe('Primary-cube measures with a filter-only hasMany cube', () => {
   let cubes: Map<string, Cube>
   let close: () => void
 
-  const productivityFilter = { member: 'Productivity.linesOfCode', operator: 'gt', values: [0] }
+  const productivityFilter = { member: 'Productivity.linesOfCode', operator: 'gt' as const, values: [0] }
 
   let qualifyingEmployees: Array<{ id: number; departmentId: number | null; salary: number }>
 
@@ -143,6 +144,15 @@ describe('Primary-cube measures with a filter-only hasMany cube', () => {
     const expectedTotal = qualifyingEmployees.reduce((total, employee) => total + employee.salary, 0)
     expect(result.data).toHaveLength(1)
     expect(Number(result.data[0]['Employees.totalSalary'])).toBe(expectedTotal)
+  })
+
+  it('counts each salary once alongside the distinct employee count, even with a row-level join', async () => {
+    const measures = ['Employees.totalSalary', 'Employees.count']
+    const salary = qualifyingEmployees.reduce((total, employee) => total + employee.salary, 0)
+    for (const filter of [productivityFilter, onRowLevelJoin(productivityFilter)]) {
+      const { data } = await testExecutor.executeQuery({ measures, filters: [filter] })
+      expect(data).toEqual([{ 'Employees.totalSalary': salary, 'Employees.count': qualifyingEmployees.length }])
+    }
   })
 
   it('should not inflate a primary sum measure grouped by a primary dimension', async () => {
