@@ -459,7 +459,7 @@
     "react-hook-form": "^7.68.0",
     "react-intersection-observer": "^11.0.0",
     "react-is": "^19.3.0",
-    "react-resizable": "^4.0.0",
+    "react-resizable": "^5.0.0",
     "react-router-dom": "^7.10.1",
     "recharts": "^3.5.1",
     "rollup-plugin-visualizer": "^7.0.0",
