@@ -4,6 +4,7 @@
  */
 
 import type { SemanticQuery, Filter, TimeDimension, SecurityContext } from './types/index.js'
+import { FILTER_VALUE_COUNTS } from './filter-values.js'
 
 /**
  * Configuration for cache key generation
@@ -69,22 +70,23 @@ export function generateCacheKey(
 
 /**
  * Normalize query for consistent hashing
- * Sorts arrays and object keys to ensure same query = same hash
+ * Sorts what has no order of its own, so same query = same hash
  *
  * @param query - The semantic query to normalize
- * @returns Normalized query with sorted arrays and keys
+ * @returns Normalized query
  */
 export function normalizeQuery(query: SemanticQuery): SemanticQuery {
   return {
     measures: query.measures ? [...query.measures].sort() : undefined,
     dimensions: query.dimensions ? [...query.dimensions].sort() : undefined,
-    filters: query.filters ? sortFilters(query.filters) : undefined,
+    filters: query.filters ? normalizeFilters(query.filters) : undefined,
     timeDimensions: query.timeDimensions
-      ? sortTimeDimensions(query.timeDimensions)
+      ? normalizeTimeDimensions(query.timeDimensions)
       : undefined,
     limit: query.limit,
     offset: query.offset,
-    order: query.order ? sortObject(query.order) : undefined,
+    // The order of its keys is the sort priority
+    order: query.order && { ...query.order },
     fillMissingDatesValue: query.fillMissingDatesValue,
     // Grouped and ungrouped runs of otherwise-identical queries return
     // structurally different data (aggregates vs raw rows), so they must not
@@ -113,13 +115,10 @@ function normalizeFunnelConfig(funnel: NonNullable<SemanticQuery['funnel']>): No
   return {
     bindingKey: funnel.bindingKey,
     timeDimension: funnel.timeDimension,
-    // Normalize steps - preserve order but sort filters within each step
     steps: funnel.steps.map(step => {
       const normalizedStep: typeof step = {
         name: step.name,
-        filter: step.filter
-          ? (Array.isArray(step.filter) ? sortFilters(step.filter) : sortFilters([step.filter])[0])
-          : undefined,
+        filter: normalizeOneOrMoreFilters(step.filter),
         timeToConvert: step.timeToConvert
       }
       // Include cube property for multi-cube steps
@@ -145,14 +144,9 @@ function normalizeFlowConfig(flow: NonNullable<SemanticQuery['flow']>): NonNulla
     bindingKey: flow.bindingKey,
     timeDimension: flow.timeDimension,
     eventDimension: flow.eventDimension,
-    // Normalize starting step - sort filters for consistent hashing
     startingStep: {
       name: flow.startingStep.name,
-      filter: flow.startingStep.filter
-        ? (Array.isArray(flow.startingStep.filter)
-            ? sortFilters(flow.startingStep.filter)
-            : sortFilters([flow.startingStep.filter])[0])
-        : undefined
+      filter: normalizeOneOrMoreFilters(flow.startingStep.filter)
     },
     // CRITICAL: Include step counts in cache key
     stepsBefore: flow.stepsBefore,
@@ -182,69 +176,55 @@ function normalizeRetentionConfig(retention: NonNullable<SemanticQuery['retentio
     periods: retention.periods,
     retentionType: retention.retentionType,
     // Normalize filters for consistent hashing
-    cohortFilters: retention.cohortFilters
-      ? (Array.isArray(retention.cohortFilters)
-          ? sortFilters(retention.cohortFilters)
-          : sortFilters([retention.cohortFilters])[0])
-      : undefined,
-    activityFilters: retention.activityFilters
-      ? (Array.isArray(retention.activityFilters)
-          ? sortFilters(retention.activityFilters)
-          : sortFilters([retention.activityFilters])[0])
-      : undefined,
+    cohortFilters: normalizeOneOrMoreFilters(retention.cohortFilters),
+    activityFilters: normalizeOneOrMoreFilters(retention.activityFilters),
     // Include breakdown dimensions for cache key
     breakdownDimensions: retention.breakdownDimensions
   }
 }
 
 /**
- * Sort filters recursively for consistent hashing
- * Handles both simple filters and logical (and/or) groups
+ * Sorts the lists of values inside filters and and/or groups. The filters keep
+ * their order: the first date range decides which gaps are filled, and the
+ * first cube named can decide the join path.
  *
- * @param filters - Array of filters to sort
- * @returns Sorted array of filters
+ * @param filters - Array of filters
+ * @returns The filters in the same order, with sorted lists of values
  */
-function sortFilters(filters: Filter[]): Filter[] {
-  return [...filters]
-    .map((f) => {
-      if ('and' in f && f.and) {
-        return { and: sortFilters(f.and) }
-      }
-      if ('or' in f && f.or) {
-        return { or: sortFilters(f.or) }
-      }
-      // FilterCondition - sort values array if present
-      const fc = f as { member: string; operator: string; values?: unknown[] }
-      return {
-        ...fc,
-        values: fc.values ? [...fc.values].sort() : fc.values
-      }
-    })
-    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+function normalizeFilters(filters: Filter[]): Filter[] {
+  return [...filters].map((f) => {
+    if ('and' in f && f.and) {
+      return { and: normalizeFilters(f.and) }
+    }
+    if ('or' in f && f.or) {
+      return { or: normalizeFilters(f.or) }
+    }
+    const fc = f as { member: string; operator: string; values?: unknown[] }
+    if (!fc.values) return { ...fc }
+    const values = [...fc.values]
+    // The bounds of a range have an order, a list of values doesn't
+    return { ...fc, values: FILTER_VALUE_COUNTS[fc.operator as keyof typeof FILTER_VALUE_COUNTS] === 'any' ? values.sort() : values }
+  })
+}
+
+function normalizeOneOrMoreFilters(filters: Filter | Filter[] | undefined): Filter | Filter[] | undefined {
+  if (!filters) return undefined
+  return Array.isArray(filters) ? normalizeFilters(filters) : normalizeFilters([filters])[0]
 }
 
 /**
- * Sort time dimensions for consistent hashing
- *
- * @param timeDimensions - Array of time dimensions to sort
- * @returns Sorted array of time dimensions
+ * Time dimensions keep their order: the first grouped one orders windows by
+ * default, the first comparison names the periods, and in an ungrouped query
+ * the last one for a member decides its column.
  */
-function sortTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension[] {
-  return [...timeDimensions]
-    .map((td) => ({
-      dimension: td.dimension,
-      granularity: td.granularity,
-      dateRange: td.dateRange,
-      fillMissingDates: td.fillMissingDates,
-      compareDateRange: td.compareDateRange
-        ? [...td.compareDateRange].sort((a, b) => {
-            const aStr = Array.isArray(a) ? a.join('-') : a
-            const bStr = Array.isArray(b) ? b.join('-') : b
-            return aStr.localeCompare(bStr)
-          })
-        : undefined
-    }))
-    .sort((a, b) => a.dimension.localeCompare(b.dimension))
+function normalizeTimeDimensions(timeDimensions: TimeDimension[]): TimeDimension[] {
+  return [...timeDimensions].map(td => ({
+    dimension: td.dimension,
+    granularity: td.granularity,
+    dateRange: td.dateRange,
+    fillMissingDates: td.fillMissingDates,
+    compareDateRange: td.compareDateRange && [...td.compareDateRange]
+  }))
 }
 
 /**
