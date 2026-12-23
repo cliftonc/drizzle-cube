@@ -10,13 +10,14 @@
  * - Closes dropdown after selection
  * - Shows selected palette with visual indicator
  * - Closes dropdown when clicking outside
- * - Sorts palettes alphabetically by label
+ * - Sorts palettes alphabetically by label, or lists the default first (features.defaultPaletteFirst)
  */
 
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 import ColorPaletteSelector from '../../../../src/client/components/ColorPaletteSelector'
+import { CubeFeaturesProvider } from '../../../../src/client/providers/CubeFeaturesProvider'
 import {
   COLOR_PALETTES,
   getColorPalette,
@@ -369,6 +370,29 @@ describe('ColorPaletteSelector', () => {
       expect(listedLabels).toEqual(
         [...COLOR_PALETTES, acmePalette].map(p => p.label).sort((a, b) => a.localeCompare(b))
       )
+    })
+
+    it.each(['Default', 'Zebra'])('should list the default palette (label %s) first with features.defaultPaletteFirst', (label) => {
+      registerColorPalettes([acmePalette, { ...acmePalette, name: 'default', label }])
+
+      render(
+        <CubeFeaturesProvider features={{ defaultPaletteFirst: true }}>
+          <ColorPaletteSelector currentPalette="ocean" onPaletteChange={onPaletteChange} />
+        </CubeFeaturesProvider>
+      )
+
+      fireEvent.click(screen.getByRole('button'))
+
+      const listedLabels = screen
+        .getAllByRole('button')
+        .slice(1)
+        .map(btn => btn.querySelector('.dc\\:font-medium')?.textContent)
+      const otherLabels = [...COLOR_PALETTES, acmePalette]
+        .filter(p => p.name !== 'default')
+        .map(p => p.label)
+        .sort((a, b) => a.localeCompare(b))
+
+      expect(listedLabels).toEqual([label, ...otherLabels])
     })
 
     it('should call onPaletteChange with the name of a host palette', async () => {

@@ -1152,6 +1152,7 @@ export interface FeaturesConfig {
   showDebug?: boolean // Show the "Debug chart configuration" button next to a dashboard card's title in edit mode (and in PortletContainer). False hides it; the debug data is still collected for the XLSX export (default: true)
   portletActionOrder?: PortletActionId[] // Order of the view-mode actions of a dashboard card, in the header and in the hover strip of a grouped card. Listed actions come first, in the listed order; the others follow in the default order. It changes the DOM order, so keyboard focus follows it. It does not show or hide an action (default: ['pauseRefresh', 'refresh', 'expand', 'copy', 'download'])
   sortSeries?: boolean // Default for displayConfig.sortSeries on every chart that has no value of its own: Bar, Line, Area, Pie, Radar and Treemap order their series largest first (by total over the x axis), so the largest series gets the first palette colour. No effect on a Treemap with a series field or a Radar without xAxis/yAxis config. Saved configs do not change (default: false)
+  defaultPaletteFirst?: boolean // List the palette named 'default' first in the dashboard and AnalysisBuilder palette pickers, also when a host palette replaces it. The other palettes stay sorted by label (default: false, all sorted by label)
 }
 
 // Grid layout types (simplified)

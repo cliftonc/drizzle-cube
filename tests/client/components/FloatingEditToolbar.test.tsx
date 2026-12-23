@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import FloatingEditToolbar from '../../../src/client/components/FloatingEditToolbar'
+import { CubeFeaturesProvider } from '../../../src/client/providers/CubeFeaturesProvider'
 import type { DashboardLayoutMode } from '../../../src/client/types'
 import { COLOR_PALETTES, registerColorPalettes, type ColorPalette } from '../../../src/client/utils/colorPalettes'
 
@@ -330,6 +331,32 @@ describe('FloatingEditToolbar', () => {
         expect(listedLabels).toEqual(
           [...COLOR_PALETTES, acmePalette].map(p => p.label).sort((a, b) => a.localeCompare(b))
         )
+      })
+
+      it.each(['Default', 'Zebra'])('should list the default palette (label %s) first with features.defaultPaletteFirst', async (label) => {
+        const user = userEvent.setup()
+        const props = createDefaultProps()
+        props.isEditMode = true
+        registerColorPalettes([acmePalette, { ...acmePalette, name: 'default', label }])
+
+        render(
+          <CubeFeaturesProvider features={{ defaultPaletteFirst: true }}>
+            <FloatingEditToolbar {...props} />
+          </CubeFeaturesProvider>
+        )
+
+        await user.click(screen.getByTitle('Color Palette'))
+        await screen.findByText(label)
+
+        const listedLabels = Array.from(
+          document.querySelectorAll('[class*="w-52"] button span')
+        ).map(span => span.textContent)
+        const otherLabels = [...COLOR_PALETTES, acmePalette]
+          .filter(p => p.name !== 'default')
+          .map(p => p.label)
+          .sort((a, b) => a.localeCompare(b))
+
+        expect(listedLabels).toEqual([label, ...otherLabels])
       })
 
       it('should call onPaletteChange with the name of a host palette', async () => {
