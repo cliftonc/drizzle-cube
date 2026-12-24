@@ -149,6 +149,44 @@ describe('avoidJoinThrough', () => {
     })
   })
 
+  describe('paths longer than the search depth of findPathPreferring', () => {
+    /** Start and End both belong to Tenant. A chain of `chainLength` joins also links them. */
+    async function createChain(chainLength: number, avoidJoinThrough: boolean): Promise<Map<string, Cube>> {
+      const { employees } = await getTestSchema()
+      const names = ['Start', ...Array.from({ length: chainLength - 1 }, (_, i) => `Link${i + 1}`), 'End']
+      const cubes = new Map<string, Cube>()
+      const join = (targetCube: string) => ({
+        targetCube,
+        relationship: 'belongsTo' as const,
+        on: [{ source: employees.id, target: employees.id }]
+      })
+      const add = (name: string, options: Partial<Cube>) =>
+        cubes.set(name, defineCube(name, { sql: () => ({ from: employees }), dimensions: {}, measures: {}, ...options }))
+
+      add('Tenant', { avoidJoinThrough })
+      names.forEach((name, i) => add(name, {
+        joins: {
+          ...(name === 'Start' || name === 'End' ? { Tenant: join('Tenant') } : {}),
+          ...(names[i + 1] ? { Next: join(names[i + 1]) } : {})
+        }
+      }))
+      return cubes
+    }
+
+    const route = (cubes: Map<string, Cube>) =>
+      new JoinPathResolver(cubes)
+        .findPathPreferring('Start', 'End', new Set(['Start', 'Tenant', 'End']), new Set(['Start', 'Tenant']))
+        ?.map(step => step.toCube)
+
+    it('takes a path of six joins around the avoided cube', async () => {
+      expect(route(await createChain(6, true))).toEqual(['Link1', 'Link2', 'Link3', 'Link4', 'Link5', 'End'])
+    })
+
+    it('keeps the short path when the option is not set', async () => {
+      expect(route(await createChain(6, false))).toEqual(['Tenant', 'End'])
+    })
+  })
+
   describe('query execution', () => {
     let testExecutor: TestExecutor
     let close: () => void

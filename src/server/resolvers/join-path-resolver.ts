@@ -320,6 +320,13 @@ export class JoinPathResolver {
       }
     }
 
+    // findAllPaths stops at its maximum depth. When it found only paths through avoided cubes,
+    // look for a longer path around them.
+    if (allPaths.every(path => this.goesThroughAvoidedCube(path))) {
+      const pathAround = this.findPath(fromCube, toCube)
+      if (pathAround && !this.goesThroughAvoidedCube(pathAround)) allPaths.push(pathAround)
+    }
+
     // Score paths with multiple criteria
     const scored: PreferredPathCandidateScore[] = allPaths.map(path => {
       let preferredJoinBonus = 0
