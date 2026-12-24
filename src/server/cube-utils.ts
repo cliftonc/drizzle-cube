@@ -237,6 +237,23 @@ export function resolveJunctionSecurity(
 }
 
 /**
+ * Compare one pair of join keys. The join's own comparison is parenthesized for
+ * the same reason as a cube's `where` (see resolveCubeBase): it is ANDed with
+ * the target cube's `where` and with the other key pairs. It can end in a line
+ * comment, so the closing parenthesis starts a new line.
+ */
+export function compareJoinKey(
+  comparator: CubeJoin['on'][number]['as'],
+  source: AnyColumn | SQL,
+  target: AnyColumn | SQL
+): SQL | undefined {
+  if (!comparator) return eq(source as AnyColumn, target)
+  // `and()` and `or()` give undefined when every part is left out; the pair is left out too
+  const comparison: SQL | undefined = comparator(source as AnyColumn, target as AnyColumn)
+  return comparison && sql`(${comparison}\n)`
+}
+
+/**
  * Helper to create multi-cube query context
  */
 export function createMultiCubeContext(
@@ -283,14 +300,9 @@ export function defineCube(
  * mirrors JoinPathResolver.buildJoinCondition(joinDef, null, null).
  */
 export function buildRegularJoinCondition(joinDef: CubeJoin): SQL {
-  const conditions: SQL[] = []
-  for (const joinOn of joinDef.on) {
-    const sourceCol = isolateSqlExpression(joinOn.source)
-    const targetCol = isolateSqlExpression(joinOn.target)
-    const comparator = joinOn.as || eq
-    conditions.push(comparator(sourceCol as any, targetCol as any))
-  }
-  return and(...conditions)!
+  return and(...joinDef.on.map(({ as, source, target }) =>
+    compareJoinKey(as, isolateSqlExpression(source), isolateSqlExpression(target))
+  ))!
 }
 
 /**
@@ -326,17 +338,8 @@ export function expandBelongsToManyJoin(
   const { table, sourceKey, targetKey } = joinDef.through
 
   // Build join conditions
-  const sourceConditions: SQL[] = []
-  for (const joinOn of sourceKey) {
-    const comparator = joinOn.as || eq
-    sourceConditions.push(comparator(joinOn.source as any, joinOn.target as any))
-  }
-
-  const targetConditions: SQL[] = []
-  for (const joinOn of targetKey) {
-    const comparator = joinOn.as || eq
-    targetConditions.push(comparator(joinOn.source as any, joinOn.target as any))
-  }
+  const sourceConditions = sourceKey.map(({ as, source, target }) => compareJoinKey(as, source, target))
+  const targetConditions = targetKey.map(({ as, source, target }) => compareJoinKey(as, source, target))
 
   // Derive join type (belongsToMany uses LEFT joins)
   const joinType = getJoinType('belongsToMany', joinDef.sqlJoinType) as 'inner' | 'left' | 'right' | 'full'
