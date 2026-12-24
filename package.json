@@ -423,7 +423,7 @@
     "d3-selection": "^3.0.0",
     "d3-shape": "^3.2.0",
     "d3-transition": "^3.0.1",
-    "databend-driver": "^0.34.2",
+    "databend-driver": "^0.35.0",
     "dotenv": "^18.0.0",
     "drizzle-databend": "^0.1.12",
     "drizzle-kit": "^0.31.8",
