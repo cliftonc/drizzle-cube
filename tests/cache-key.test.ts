@@ -150,6 +150,7 @@ describe('generateCacheKey', () => {
   it.each<[string, SemanticQuery, SemanticQuery]>([
     ['and/or over the same filters', { filters: [{ and: regions }] }, { filters: [{ or: regions }] }],
     ['which field must be set, in filters without values', { filters: [{ member: 'Sales.id', operator: 'set' } as Filter] }, { filters: [{ member: 'Sales.region', operator: 'set' } as Filter] }],
+    ['the size of a time bucket', { timeDimensions: [month] }, { timeDimensions: [{ ...month, granularity: 'month' }] }],
     ['the range of a date', { timeDimensions: [month] }, { timeDimensions: [{ ...month, dateRange: 'last month' }] }],
     ['whether gaps are filled', { timeDimensions: [{ ...month, fillMissingDates: true }] }, { timeDimensions: [{ ...month, fillMissingDates: false }] }],
     ['the moment of a Date', { filters: [{ member: 'Sales.date', operator: 'afterDate', values: [new Date(0)] }] }, { filters: [{ member: 'Sales.date', operator: 'afterDate', values: [new Date(1)] }] }],
