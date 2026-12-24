@@ -165,7 +165,8 @@ export function buildAttributeDimensions(
         return sql`(SELECT ${value} FROM ${valueTable}
           WHERE ${foreignKey} = ${recordKey}
             AND ${attributeKey} = ${attribute.id}
-            AND ${security(ctx)}
+            AND (${security(ctx)}
+            )
           LIMIT 1)`
       }
     }

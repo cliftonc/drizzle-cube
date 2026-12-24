@@ -218,10 +218,20 @@ export function parenthesizeExpression(expr: AnyColumn | SQL): AnyColumn | SQL {
  * sql`${eq(t.org, org)} or ${isNull(t.org)}` would otherwise let the OR bind
  * loosest and escape the conditions around it (GHSA-57v3-9jh5-x27m). Every
  * read of a cube's `sql` for query building goes through here.
+ *
+ * The condition of a join in the cube's own `sql` is parenthesized as well. It
+ * can end in a line comment, which would hide the `where` behind it, so its
+ * closing parenthesis starts a new line. The one of the `where` doesn't: in a
+ * funnel step it would complete a filter that a comment had cut off, and an
+ * error would become a wrong count.
  */
 export function resolveCubeBase(cube: Cube, ctx: QueryContext): BaseQueryDefinition {
   const base = cube.sql(ctx)
-  return base.where ? { ...base, where: sql`(${base.where})` } : base
+  return {
+    ...base,
+    ...(base.joins && { joins: base.joins.map(join => ({ ...join, on: join.on && sql`(${join.on}\n)` })) }),
+    ...(base.where && { where: sql`(${base.where})` })
+  }
 }
 
 /**
