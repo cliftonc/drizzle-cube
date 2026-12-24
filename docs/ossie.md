@@ -67,7 +67,7 @@ const { model, warnings } = exportOssieModel(allCubes, { name: 'sales', engine: 
 | `calculated` measure (`{a} / {b}`) | model-scoped metric `AGG(Cube.a) / AGG(Cube.b)` |
 | join `belongsTo` / `hasMany` / `hasOne` | relationship `ManyToOne` / flipped `ManyToOne` / `OneToOne`. A `belongsTo` and its inverse `hasMany` produce one relationship, and both joins are recorded in its extension. |
 | join column without a dimension | an extra hidden field, because relationship endpoints must name fields |
-| hierarchies, granularities, format, drill members, `meta`, join type and `preferredFor` | the `DRIZZLE_CUBE` extension |
+| hierarchies, granularities, format, drill members, `meta`, join type, `preferredFor` and `avoidJoinThrough` | the `DRIZZLE_CUBE` extension |
 
 **Not exported** (each one produces a warning):
 - window, rolling and `runningTotal` measures
