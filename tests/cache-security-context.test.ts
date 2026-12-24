@@ -178,6 +178,7 @@ describe('Queries whose security context has no cache key', () => {
     const unhandled: unknown[] = []
     const note = (reason: unknown) => unhandled.push(reason)
     process.on('unhandledRejection', note)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const provider: CacheProvider = Object.assign(new MemoryCacheProvider(), failing)
       const reports: string[] = []
@@ -188,7 +189,9 @@ describe('Queries whose security context has no cache key', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(reports).toEqual([failed, failed])
       expect(unhandled).toEqual([])
+      expect(warn.mock.calls).toEqual(Array(2).fill(['[drizzle-cube] cache.onError failed:', new Error('the log service is down')]))
     } finally {
+      warn.mockRestore()
       process.off('unhandledRejection', note)
     }
   })

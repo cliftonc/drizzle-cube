@@ -48,10 +48,12 @@ export class QueryResultCache {
   /**
    * Reports a cache error to the app. A query needs no cache to run, so an
    * onError that throws, or rejects because it is async, stops neither the
-   * query nor the process.
+   * query nor the process, but the log says so.
    */
   private report(error: Error, operation: 'get' | 'set'): void {
-    void (async () => this.cacheConfig?.onError?.(error, operation))().catch(() => {})
+    void (async () => this.cacheConfig?.onError?.(error, operation))().catch((hookError: unknown) => {
+      console.warn('[drizzle-cube] cache.onError failed:', hookError)
+    })
   }
 
   /**
