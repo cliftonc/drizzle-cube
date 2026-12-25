@@ -243,7 +243,7 @@ describe('buildAttributeDimensions', () => {
       expect(values).toEqual([...values].sort())
     })
 
-    it('keeps each record its own value when the rule has an "or" without parentheses', async () => {
+    it('keeps each record its own value when the rule has an "or" without parentheses and ends in a comment', async () => {
       const query = { dimensions: ['Employees.id', member('Employees')], ungrouped: true }
       const { organisationId } = schema.employeeTeams
       const sharedToo = new SemanticLayerCompiler({ databaseExecutor: executor })
@@ -251,7 +251,7 @@ describe('buildAttributeDimensions', () => {
         ...employeesCube,
         dimensions: {
           ...employeesCube.dimensions,
-          ...buildDimensions({}, undefined, ctx => sql`${organisationId} is null or ${organisationId} = ${ctx.securityContext.organisationId}`)
+          ...buildDimensions({}, undefined, ctx => sql`${organisationId} is null or ${organisationId} = ${ctx.securityContext.organisationId} -- shared, or the tenant's own`)
         }
       })
       const values = async (layer: SemanticLayerCompiler) =>

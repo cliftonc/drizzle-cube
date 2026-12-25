@@ -1,6 +1,6 @@
 /**
- * A join in a cube's own `sql` whose condition ends in a line comment. The comment must not hide what follows it: the cube's access rule, and in a report
- * over two cubes also the condition of the join between them.
+ * A cube whose own `sql` holds raw SQL that ends in a comment, in the condition of a join or as a table. The comment must not hide what follows it: the
+ * cube's access rule, and in a report over two cubes also the condition of the join between them.
  *
  *   owner           records of tenant 1    records of tenant 2
  *   Ann             10, kind k1            700, kind k2
@@ -38,9 +38,9 @@ const RULES = {
   'a rule without a bound value': (org: AnyColumn): SQL => sql`${org} = 1`,
   'a rule with a bound value': (org: AnyColumn): SQL => eq(org, 1)
 }
-type Link = { joinType?: CubeJoin['sqlJoinType']; as?: CubeJoin['on'][number]['as'] }
+type Link = { joinType?: CubeJoin['sqlJoinType']; as?: CubeJoin['on'][number]['as']; on?: SQL; from?: SQL | typeof records; table?: SQL | typeof kinds; alone?: boolean }
 
-function cubes(rule: (org: AnyColumn) => SQL, { joinType, as }: Link): Map<string, Cube> {
+function cubes(rule: (org: AnyColumn) => SQL, { joinType, as, on = sql`${records.kindId} = ${kinds.id} -- the kind`, from = records, table = kinds, alone }: Link): Map<string, Cube> {
   return new Map([
     defineCube('Owners', {
       sql: () => ({ from: owners, where: rule(owners.org) }), measures: {},
@@ -48,7 +48,7 @@ function cubes(rule: (org: AnyColumn) => SQL, { joinType, as }: Link): Map<strin
       joins: { Records: { targetCube: 'Records', relationship: 'hasMany', ...(joinType && { sqlJoinType: joinType }), on: [{ source: owners.id, target: records.ownerId, ...(as && { as }) }] } }
     }),
     defineCube('Records', {
-      sql: () => ({ from: records, joins: [{ table: kinds, type: 'inner', on: sql`${records.kindId} = ${kinds.id} -- the kind` }], where: rule(records.org) }),
+      sql: () => ({ from, joins: alone ? [] : [{ table, type: 'inner', on }], where: rule(records.org) }),
       dimensions: {
         id: { name: 'id', type: 'number', sql: records.id, primaryKey: true }, kind: { name: 'kind', type: 'string', sql: kinds.name },
         amount: { name: 'amount', type: 'number', sql: records.amount }
@@ -61,6 +61,8 @@ function cubes(rule: (org: AnyColumn) => SQL, { joinType, as }: Link): Map<strin
 const as = (owner: AnyColumn, record: AnyColumn) => sql`${owner} = ${record}`
 const AMOUNTS: SemanticQuery = { dimensions: ['Owners.name', 'Records.amount'] }, SUMS: SemanticQuery = { dimensions: ['Owners.name'], measures: ['Records.sum'] }
 
+const RAW = { from: sql`${records} -- the records`, table: sql`${kinds} -- the kinds` }
+
 const REPORTS: [string, Link, SemanticQuery, string[]][] = [
   ['the sum of all records', {}, { measures: ['Records.sum'] }, ['30']],
   ['the sum of each kind', {}, { dimensions: ['Records.kind'], measures: ['Records.sum'] }, ['k1 10', 'k2 20']],
@@ -68,7 +70,10 @@ const REPORTS: [string, Link, SemanticQuery, string[]][] = [
   ['the records of each owner who has some', { joinType: 'inner' }, AMOUNTS, ['Ann 10', 'Bea 20']],
   ['the records of each owner, with a comparison of its own', { as }, AMOUNTS, ['Ann 10', 'Bea 20', 'Cy -']],
   ['the records of each owner who has some, with a comparison of its own', { joinType: 'inner', as }, AMOUNTS, ['Ann 10', 'Bea 20']],
-  ['the sum of each owner', {}, SUMS, ['Ann 10', 'Bea 20', 'Cy -']]
+  ['the sum of each owner', {}, SUMS, ['Ann 10', 'Bea 20', 'Cy -']],
+  ['the sum of all records, with tables that end in a comment', RAW, { measures: ['Records.sum'] }, ['30']],
+  ['the records of each owner, with tables that end in a comment', RAW, AMOUNTS, ['Ann 10', 'Bea 20', 'Cy -']],
+  ['the sum of each owner, with tables that end in a comment', RAW, SUMS, ['Ann 10', 'Bea 20', 'Cy -']]
 ]
 
 describe.skipIf(engine === undefined)('A join in a cube\'s own sql that ends in a comment', () => {
@@ -82,5 +87,27 @@ describe.skipIf(engine === undefined)('A join in a cube\'s own sql that ends in 
       const rows = data.map(row => [...query.dimensions ?? [], ...query.measures ?? []].map(member => row[member] === null ? '-' : Number.isNaN(Number(row[member])) ? row[member] : Number(row[member])).join(' '))
       expect(rows.sort()).toEqual(expected)
     })
+  })
+
+  // Without the refusal, the open comment would end in the comment of the access rule and hide the rule
+  describe.each(['/* not closed', ';'])('refuses a condition that ends in "%s"', end => {
+    const rule = (org: AnyColumn) => sql`${org} = 1 /* the tenant */`
+    const condition = (a: AnyColumn, b: AnyColumn) => sql`${a} = ${b} ${sql.raw(end)}`
+    it.each<[string, Link, SemanticQuery]>([
+      ['in the cube\'s own join', { on: condition(records.kindId, kinds.id) }, { measures: ['Records.sum'] }],
+      ['in the comparison of a join between cubes', { as: condition }, AMOUNTS]
+    ])('%s', async (_place, link, query) => {
+      await expect(new QueryExecutor(own.executor).execute(cubes(rule, link), query, {})).rejects.toThrow()
+    })
+  })
+
+  // A database without comments inside comments ends this one behind the table and can run the report
+  it.each<[string, Link]>([
+    // Without a join of its own, whose condition would end the comment too
+    ['from', { from: sql`${records} /* not closed`, alone: true }],
+    ['table of the cube\'s own join', { table: sql`${kinds} /* not closed` }]
+  ])('gives the right sum or an error when a comment in the %s is not closed', async (_place, link) => {
+    const report = new QueryExecutor(own.executor).execute(cubes(org => sql`${org} = 1`, link), { measures: ['Records.sum'] }, {})
+    expect(['30', 'refused']).toContain(await report.then(({ data }) => String(Number(data[0]['Records.sum'])), () => 'refused'))
   })
 })
