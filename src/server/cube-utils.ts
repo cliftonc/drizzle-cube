@@ -3,14 +3,15 @@
  * Runtime utilities for working with cubes and SQL expressions
  */
 
-import type { SQL, AnyColumn } from 'drizzle-orm'
-import { and, Column, eq, is, sql } from 'drizzle-orm'
+import type { AnyColumn } from 'drizzle-orm'
+import { and, Column, eq, is, SQL, sql } from 'drizzle-orm'
 import { SQLiteTimestamp } from 'drizzle-orm/sqlite-core'
 import type {
   BaseQueryDefinition,
   Cube,
   CubeJoin,
   Dimension,
+  QueryableRelation,
   QueryContext,
   MultiCubeQueryContext,
   SqlExpression
@@ -212,16 +213,48 @@ export function parenthesizeExpression(expr: AnyColumn | SQL): AnyColumn | SQL {
 }
 
 /**
+ * An app's condition in parentheses that hold when it ends in a comment. The
+ * closing one starts a new line, so a line comment can't hide it. A block
+ * comment that is left open does hide it, and would end in the comment of a
+ * later access rule, with that rule inside. The empty comment ends it before
+ * the rule, so a parenthesis is missing and the database refuses the query.
+ */
+export function encloseCondition(condition: SQL): SQL {
+  return sql`(${condition}\n)/**/`
+}
+
+/**
+ * A table of a cube. Raw SQL can end in a comment, which must not hide the join
+ * condition or the access rule behind it, so the comment ends right here.
+ */
+function endComment(relation: QueryableRelation): QueryableRelation {
+  return is(relation, SQL) ? sql`${relation}\n/**/` : relation
+}
+
+/**
  * A cube's base query for this request, with its security `where`
  * parenthesized so it stays one predicate wherever it is ANDed into a WHERE or
  * JOIN ON clause. A raw template such as
  * sql`${eq(t.org, org)} or ${isNull(t.org)}` would otherwise let the OR bind
  * loosest and escape the conditions around it (GHSA-57v3-9jh5-x27m). Every
  * read of a cube's `sql` for query building goes through here.
+ *
+ * The condition of a join in the cube's own `sql` is parenthesized as well. It
+ * can end in a comment, which must not hide the `where` behind it (see
+ * encloseCondition). The closing parenthesis of the `where` doesn't start a new
+ * line: in a funnel step it would complete a filter that a comment had cut off,
+ * and an error would become a wrong count.
  */
 export function resolveCubeBase(cube: Cube, ctx: QueryContext): BaseQueryDefinition {
   const base = cube.sql(ctx)
-  return base.where ? { ...base, where: sql`(${base.where})` } : base
+  return {
+    ...base,
+    from: endComment(base.from),
+    ...(base.joins && {
+      joins: base.joins.map(join => ({ ...join, table: endComment(join.table), on: join.on && encloseCondition(join.on) }))
+    }),
+    ...(base.where && { where: sql`(${base.where})` })
+  }
 }
 
 /**
@@ -234,6 +267,23 @@ export function resolveJunctionSecurity(
 ): SQL[] {
   const security = securitySql(ctx.securityContext)
   return (Array.isArray(security) ? security : [security]).map(condition => sql`(${condition})`)
+}
+
+/**
+ * Compare one pair of join keys. The join's own comparison is parenthesized for
+ * the same reason as a cube's `where` (see resolveCubeBase): it is ANDed with
+ * the target cube's `where` and with the other key pairs. It can end in a
+ * comment too (see encloseCondition).
+ */
+export function compareJoinKey(
+  comparator: CubeJoin['on'][number]['as'],
+  source: AnyColumn | SQL,
+  target: AnyColumn | SQL
+): SQL | undefined {
+  if (!comparator) return eq(source as AnyColumn, target)
+  // `and()` and `or()` give undefined when every part is left out; the pair is left out too
+  const comparison: SQL | undefined = comparator(source as AnyColumn, target as AnyColumn)
+  return comparison && encloseCondition(comparison)
 }
 
 /**
@@ -283,14 +333,9 @@ export function defineCube(
  * mirrors JoinPathResolver.buildJoinCondition(joinDef, null, null).
  */
 export function buildRegularJoinCondition(joinDef: CubeJoin): SQL {
-  const conditions: SQL[] = []
-  for (const joinOn of joinDef.on) {
-    const sourceCol = isolateSqlExpression(joinOn.source)
-    const targetCol = isolateSqlExpression(joinOn.target)
-    const comparator = joinOn.as || eq
-    conditions.push(comparator(sourceCol as any, targetCol as any))
-  }
-  return and(...conditions)!
+  return and(...joinDef.on.map(({ as, source, target }) =>
+    compareJoinKey(as, isolateSqlExpression(source), isolateSqlExpression(target))
+  ))!
 }
 
 /**
@@ -326,17 +371,8 @@ export function expandBelongsToManyJoin(
   const { table, sourceKey, targetKey } = joinDef.through
 
   // Build join conditions
-  const sourceConditions: SQL[] = []
-  for (const joinOn of sourceKey) {
-    const comparator = joinOn.as || eq
-    sourceConditions.push(comparator(joinOn.source as any, joinOn.target as any))
-  }
-
-  const targetConditions: SQL[] = []
-  for (const joinOn of targetKey) {
-    const comparator = joinOn.as || eq
-    targetConditions.push(comparator(joinOn.source as any, joinOn.target as any))
-  }
+  const sourceConditions = sourceKey.map(({ as, source, target }) => compareJoinKey(as, source, target))
+  const targetConditions = targetKey.map(({ as, source, target }) => compareJoinKey(as, source, target))
 
   // Derive join type (belongsToMany uses LEFT joins)
   const joinType = getJoinType('belongsToMany', joinDef.sqlJoinType) as 'inner' | 'left' | 'right' | 'full'
