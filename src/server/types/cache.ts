@@ -94,7 +94,9 @@ export interface CacheConfig {
   provider: CacheProvider
 
   /**
-   * Default TTL in milliseconds
+   * Default TTL in milliseconds. A cached result is served until it expires, also
+   * when a cube's security filter reads rows that change meanwhile, such as a
+   * permission that is revoked. Put those in the security context, or pass `skipCache`.
    * @default 300000 (5 minutes)
    */
   defaultTtlMs?: number
@@ -102,6 +104,8 @@ export interface CacheConfig {
   /**
    * Prefix for all cache keys
    * Useful for multi-environment setups (e.g., 'prod:', 'dev:')
+   * The library's version follows it, so each release starts with an empty cache.
+   * Set a new prefix when you correct a cube, or old results stay until they expire.
    * @default 'drizzle-cube:'
    */
   keyPrefix?: string

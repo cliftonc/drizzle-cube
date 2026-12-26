@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
+import { version } from '../package.json'
 import { strongHash, generateCacheKey, fnv1aHash } from '../src/server/cache-utils'
 import { MemoryCacheProvider } from '../src/server/cache-providers/memory'
 import type { SemanticQuery, SecurityContext } from '../src/server/types'
@@ -62,6 +63,11 @@ describe('generateCacheKey', () => {
     const keyA = generateCacheKey(query, ctxA)
     const keyB = generateCacheKey(query, ctxB)
     expect(keyA).not.toBe(keyB)
+  })
+
+  it('starts with the version of the library, after the prefix', () => {
+    expect(generateCacheKey(query, { org: 1 })).toMatch(new RegExp(`^drizzle-cube:v${version}:query:`))
+    expect(generateCacheKey(query, { org: 1 }, { keyPrefix: 'shop:', includeSecurityContext: false }, 'eu:4')).toMatch(new RegExp(`^shop:v${version}:query:[0-9a-f]{32}:cubes:eu:4$`))
   })
 
   it('produces the same key for the same query + context', () => {
