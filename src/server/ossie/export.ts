@@ -326,6 +326,7 @@ class OssieExporter {
       security,
       hierarchies,
       public: cube.public,
+      avoidJoinThrough: cube.avoidJoinThrough,
       sqlAlias: cube.sqlAlias,
       dataSource: cube.dataSource,
       meta: userMeta(cube.meta)
