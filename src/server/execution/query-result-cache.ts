@@ -2,19 +2,26 @@
  * QueryResultCache — wraps the optional result-cache provider: key generation,
  * lookup (with hit/miss/bypass events and cache metadata assembly), and store.
  *
- * Extracted from QueryExecutor. All failures are non-fatal (swallowed and
- * reported via onError) so caching never blocks query execution.
+ * Extracted from QueryExecutor. A provider that fails doesn't fail the query:
+ * its error is reported via onError.
  */
 
-import type { SecurityContext, SemanticQuery, QueryResult, CacheConfig, ExecutionOptions } from '../types/index.js'
-import { generateCacheKey } from '../cache-utils.js'
+import type { SecurityContext, SemanticQuery, QueryResult, CacheConfig, CacheProvider, ExecutionOptions } from '../types/index.js'
+import { generateCacheKey, UnstableSecurityContextError } from '../cache-utils.js'
+
+/** The caches without an onError for which the log says why a query runs uncached */
+const warned = new WeakSet<CacheProvider>()
 
 export class QueryResultCache {
   constructor(private readonly cacheConfig?: CacheConfig) {}
 
   /**
    * Returns the cache key when caching is enabled and a provider is configured,
-   * otherwise undefined (which disables lookup and store).
+   * otherwise undefined (which disables lookup and store). A security context
+   * that gets no key (see UnstableSecurityContextError) also gives undefined,
+   * reported through onError as a skipped read, since a shared key could serve
+   * one context another's rows. Any other error, such as one that a custom
+   * securityContextSerializer throws, or a bigint in the query, fails the query.
    */
   generateKey(
     query: SemanticQuery,
@@ -22,9 +29,31 @@ export class QueryResultCache {
     cubeSetKey?: string
   ): string | undefined {
     if (this.cacheConfig?.enabled !== false && this.cacheConfig?.provider) {
-      return generateCacheKey(query, securityContext, this.cacheConfig, cubeSetKey)
+      try {
+        return generateCacheKey(query, securityContext, this.cacheConfig, cubeSetKey)
+      } catch (error) {
+        if (!(error instanceof UnstableSecurityContextError)) throw error
+        if (this.cacheConfig.onError) {
+          this.report(error, 'get')
+        } else if (!warned.has(this.cacheConfig.provider)) {
+          warned.add(this.cacheConfig.provider)
+          console.warn(`[drizzle-cube] Query runs uncached: ${error.message}`)
+        }
+        return undefined
+      }
     }
     return undefined
+  }
+
+  /**
+   * Reports a cache error to the app. A query needs no cache to run, so an
+   * onError that throws, or rejects because it is async, stops neither the
+   * query nor the process, but the log says so.
+   */
+  private report(error: Error, operation: 'get' | 'set'): void {
+    void (async () => this.cacheConfig?.onError?.(error, operation))().catch((hookError: unknown) => {
+      console.warn('[drizzle-cube] cache.onError failed:', hookError)
+    })
   }
 
   /**
@@ -102,7 +131,7 @@ export class QueryResultCache {
         durationMs: Date.now() - startTime
       })
     } catch (error) {
-      this.cacheConfig.onError?.(error as Error, 'get')
+      this.report(error as Error, 'get')
       // Continue without cache - failures are non-fatal
     }
     return undefined
@@ -130,7 +159,7 @@ export class QueryResultCache {
         durationMs: Date.now() - startTime
       })
     } catch (error) {
-      this.cacheConfig.onError?.(error as Error, 'set')
+      this.report(error as Error, 'set')
       // Continue without caching - failures are non-fatal
     }
   }

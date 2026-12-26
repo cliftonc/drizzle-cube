@@ -122,14 +122,24 @@ export interface CacheConfig {
 
   /**
    * Custom function to extract cacheable parts of security context
-   * Use when security context contains non-serializable values
-   * @default Uses JSON.stringify on entire security context
+   * Use when security context contains non-serializable values. It must return
+   * a string that differs whenever a cube could tell two contexts apart. Keep
+   * the whole context, and write out each value that JSON turns into {}, such as
+   * a Set, a Map or a private field. For a Set of teams:
+   * `ctx => JSON.stringify({ ...ctx, teams: [...ctx.teams as Set<string>] })`.
+   * A context that is a Proxy needs one, unless the Proxy lists every key it
+   * answers. A serializer that throws fails the query.
+   * @default The whole security context as JSON. When it holds anything but
+   * plain JSON data, such as a Date, a Set or a class instance, its queries run
+   * uncached and onError gets an UnstableSecurityContextError that names the
+   * value (check `error.name`: adapters have their own copy of the class).
    */
   securityContextSerializer?: (ctx: SecurityContext) => string
 
   /**
-   * Callback for cache errors (get/set failures)
-   * Cache errors are non-fatal by default - queries still execute
+   * Callback for cache errors: a get or set that failed, and each query whose
+   * security context gets no cache key. The query still runs, also when this
+   * callback throws or rejects.
    */
   onError?: (error: Error, operation: 'get' | 'set' | 'delete') => void
 
