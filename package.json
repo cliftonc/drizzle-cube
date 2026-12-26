@@ -455,7 +455,7 @@
     "publint": "^0.3.21",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-grid-layout": "^2.1.1",
+    "react-grid-layout": "^3.0.0",
     "react-hook-form": "^7.68.0",
     "react-intersection-observer": "^11.0.0",
     "react-is": "^19.3.0",
