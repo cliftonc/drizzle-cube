@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql, type SQL } from 'drizzle-orm'
 import { createTestDatabaseExecutor, getTestSchema, skipIfDatabend } from './helpers/test-database'
 import { createTestCubesForCurrentDatabase } from './helpers/test-cubes'
 import { SemanticLayerCompiler, buildAttributeDimensions } from '../src/server'
@@ -49,7 +49,11 @@ async function loadSeededAttributeIds(): Promise<Array<string | number>> {
   return [...new Set(ids)].sort((a, b) => a - b).slice(0, 2)
 }
 
-function buildDimensions(overrides: Record<string, 'string' | 'number' | 'time'> = {}, shown?: boolean) {
+function buildDimensions(
+  overrides: Record<string, 'string' | 'number' | 'time'> = {},
+  shown?: boolean,
+  security = (ctx: QueryContext): SQL => eq(schema.employeeTeams.organisationId, ctx.securityContext.organisationId)
+) {
   return buildAttributeDimensions({
     attributes: attributeIds.map((id, index) => ({
       id,
@@ -60,8 +64,7 @@ function buildDimensions(overrides: Record<string, 'string' | 'number' | 'time'>
     foreignKey: schema.employeeTeams.employeeId,
     attributeKey: schema.employeeTeams.teamId,
     valueColumn: schema.employeeTeams.role,
-    security: (ctx: QueryContext) =>
-      eq(schema.employeeTeams.organisationId, ctx.securityContext.organisationId),
+    security,
     types: overrides,
     shown
   })
@@ -238,6 +241,23 @@ describe('buildAttributeDimensions', () => {
         .filter((v): v is string => v !== null && v !== undefined)
 
       expect(values).toEqual([...values].sort())
+    })
+
+    it('keeps each record its own value when the rule has an "or" without parentheses and ends in a comment', async () => {
+      const query = { dimensions: ['Employees.id', member('Employees')], ungrouped: true }
+      const { organisationId } = schema.employeeTeams
+      const sharedToo = new SemanticLayerCompiler({ databaseExecutor: executor })
+      sharedToo.registerCube({
+        ...employeesCube,
+        dimensions: {
+          ...employeesCube.dimensions,
+          ...buildDimensions({}, undefined, ctx => sql`${organisationId} is null or ${organisationId} = ${ctx.securityContext.organisationId} -- shared, or the tenant's own`)
+        }
+      })
+      const values = async (layer: SemanticLayerCompiler) =>
+        new Map((await layer.execute(query, securityContext)).data.map(row => [row['Employees.id'], row[member('Employees')]]))
+
+      expect(await values(sharedToo)).toEqual(await values(compiler))
     })
 
     it('does not leak values belonging to another tenant', async () => {

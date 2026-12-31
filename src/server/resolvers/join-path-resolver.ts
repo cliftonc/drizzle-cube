@@ -7,8 +7,8 @@
  */
 
 import type { Cube, CubeJoin } from '../types/index.js'
-import { resolveCubeReference, isolateSqlExpression } from '../cube-utils.js'
-import { eq, and, sql, type SQL } from 'drizzle-orm'
+import { compareJoinKey, resolveCubeReference, isolateSqlExpression } from '../cube-utils.js'
+import { and, sql, type SQL } from 'drizzle-orm'
 
 /**
  * Internal representation of a join path step
@@ -500,7 +500,7 @@ export class JoinPathResolver {
     sourceAlias: string | null,
     targetAlias: string | null
   ): SQL {
-    const conditions: SQL[] = []
+    const conditions: (SQL | undefined)[] = []
 
     // Process array of join conditions
     for (const joinOn of joinDef.on) {
@@ -515,9 +515,7 @@ export class JoinPathResolver {
         ? sql`${sql.identifier(targetAlias)}.${sql.identifier(joinOn.target.name)}`
         : isolateSqlExpression(joinOn.target)
 
-      // Use custom comparator or default to eq
-      const comparator = joinOn.as || eq
-      conditions.push(comparator(sourceCol as any, targetCol as any))
+      conditions.push(compareJoinKey(joinOn.as, sourceCol, targetCol))
     }
 
     return and(...conditions)!

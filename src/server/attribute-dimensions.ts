@@ -16,6 +16,7 @@
 import { sql } from 'drizzle-orm'
 import type { AnyColumn, SQL } from 'drizzle-orm'
 import type { Dimension, QueryContext } from './types/index.js'
+import { encloseCondition } from './cube-utils.js'
 import { t } from '../i18n/runtime.js'
 
 /** The value types a generated attribute dimension can be cast to. */
@@ -165,7 +166,7 @@ export function buildAttributeDimensions(
         return sql`(SELECT ${value} FROM ${valueTable}
           WHERE ${foreignKey} = ${recordKey}
             AND ${attributeKey} = ${attribute.id}
-            AND ${security(ctx)}
+            AND ${encloseCondition(security(ctx))}
           LIMIT 1)`
       }
     }

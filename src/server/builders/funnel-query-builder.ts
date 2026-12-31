@@ -7,7 +7,7 @@
  * instead of raw SQL templates. This enables proper .toSQL() support for dry-run.
  */
 
-import { sql, SQL, and, eq } from 'drizzle-orm'
+import { sql, SQL, and } from 'drizzle-orm'
 import { t } from '../../i18n/runtime.js'
 import type { DatabaseAdapter } from '../adapters/base-adapter.js'
 import type {
@@ -24,14 +24,14 @@ import type {
   LogicalFilter,
   AnalysisConfigValidationResult
 } from '../types/index.js'
-import { resolveCubeBase } from '../cube-utils.js'
+import { compareJoinKey, resolveCubeBase } from '../cube-utils.js'
 import { hasFunnelMode } from '../query-modes.js'
 import { flattenFilters } from '../filter-cache.js'
 import { combineWhere, resolveBindingKeyExpr, bindingKeyErrorsForPrefix, resolveTimeDimensionExpr, asGroupFilter, withServerGroups, type GroupFilterParts, type WithSubquery } from './analysis-utils.js'
 import { FilterBuilder } from './filter-builder.js'
 import { NO_VALUE_FILTER_OPERATORS } from '../filter-values.js'
 import { DateTimeBuilder } from './date-time-builder.js'
-import { JoinPathResolver } from '../resolvers/join-path-resolver.js'
+import { JoinPathResolver, type InternalJoinPathStep } from '../resolvers/join-path-resolver.js'
 
 /**
  * Info about a joined cube needed for cross-cube filtering
@@ -40,7 +40,7 @@ interface JoinedCubeInfo {
   /** The target cube being joined */
   cube: Cube
   /** The join path from base cube to this cube */
-  joinPath: Array<{ fromCube: string; toCube: string; joinDef: any }>
+  joinPath: InternalJoinPathStep[]
 }
 
 /**
@@ -768,22 +768,7 @@ export class FunnelQueryBuilder {
     for (const joinedCubeInfo of step.joinedCubes) {
       // For each step in the join path, add a JOIN
       for (const pathStep of joinedCubeInfo.joinPath) {
-        const joinDef = pathStep.joinDef
-
-        // Build the join condition from the joinDef.on array
-        const joinConditions: SQL[] = []
-        for (const onCondition of joinDef.on) {
-          if (onCondition.as) {
-            // Custom comparator
-            joinConditions.push(onCondition.as(onCondition.source, onCondition.target))
-          } else {
-            // Default: equality
-            joinConditions.push(eq(onCondition.source, onCondition.target) as SQL)
-          }
-        }
-
-        // joinConditions always has at least one element here
-        const joinCondition = combineWhere(joinConditions)!
+        const joinCondition = and(...pathStep.joinDef.on.map(({ as, source, target }) => compareJoinKey(as, source, target)))!
 
         // Get the target cube's table
         const targetCube = joinedCubeInfo.cube

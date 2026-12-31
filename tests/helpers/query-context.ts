@@ -15,7 +15,7 @@ type CastHelpers = Pick<QueryContext, 'cast' | 'tryCast'>
 type EngineType = Parameters<typeof createDatabaseAdapter>[0]
 
 /** `TestDatabaseType` includes `'both'`, which is a run mode rather than an engine. */
-function resolveTestEngine(): EngineType {
+export function resolveTestEngine(): EngineType {
   const testType = getTestDatabaseType()
   return testType === 'both' ? 'postgres' : testType
 }
