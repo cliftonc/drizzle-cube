@@ -3,6 +3,7 @@
  * Provides cache key generation and normalization functions
  */
 
+import { version } from '../../package.json'
 import type { SemanticQuery, Filter, TimeDimension, SecurityContext } from './types/index.js'
 
 /**
@@ -20,7 +21,10 @@ export interface CacheKeyConfig {
 /**
  * Generate a deterministic cache key from query and security context
  *
- * Key structure: {prefix}query:{queryHash}:ctx:{securityHash}
+ * Key structure: {prefix}v{version}:query:{queryHash}:ctx:{securityHash}
+ *
+ * The library's version is part of the key because a release can correct the
+ * rows of a query, and must not serve what an earlier one stored.
  *
  * Uses a 128-bit FNV-1a-based hash (see {@link strongHash}) for both the query
  * and the security context. A 128-bit digest is required here for correctness,
@@ -50,7 +54,7 @@ export function generateCacheKey(
   const queryHash = strongHash(JSON.stringify(normalizedQuery))
 
   // Include security context in key for tenant isolation
-  let key = `${prefix}query:${queryHash}`
+  let key = `${prefix}v${version}:query:${queryHash}`
 
   if (config.includeSecurityContext !== false) {
     const ctxString = config.securityContextSerializer
