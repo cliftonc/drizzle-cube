@@ -103,7 +103,8 @@ export {
   normalizeQuery,
   fnv1aHash,
   strongHash,
-  getCubeInvalidationPattern
+  getCubeInvalidationPattern,
+  UnstableSecurityContextError
 } from './cache-utils.js'
 
 // Export cache providers

@@ -36,6 +36,9 @@ export interface CacheKeyConfig {
  *   `securityContextSerializer` can each hash two tenants identically, so the
  *   security-context hash alone cannot keep differing cube sets apart.
  * @returns Deterministic cache key string
+ * @throws {UnstableSecurityContextError} When the security context is not plain
+ *   JSON data and no `securityContextSerializer` is set, or when that returns
+ *   anything but a string
  */
 export function generateCacheKey(
   query: SemanticQuery,
@@ -55,7 +58,11 @@ export function generateCacheKey(
   if (config.includeSecurityContext !== false) {
     const ctxString = config.securityContextSerializer
       ? config.securityContextSerializer(securityContext)
-      : JSON.stringify(sortObject(securityContext))
+      : plainContextJson(securityContext)
+    if (typeof ctxString !== 'string') {
+      // Any other value would hash to the same key for every tenant
+      throw new UnstableSecurityContextError('cache.securityContextSerializer must return a string')
+    }
     const ctxHash = strongHash(ctxString)
     key += `:ctx:${ctxHash}`
   }
@@ -257,14 +264,94 @@ export function sortObject<T>(obj: T): T {
   if (obj === null || typeof obj !== 'object') return obj
   if (Array.isArray(obj)) return obj.map(sortObject) as T
 
-  return Object.keys(obj as object)
-    .sort()
-    .reduce((sorted, key) => {
-      ;(sorted as Record<string, unknown>)[key] = sortObject(
-        (obj as Record<string, unknown>)[key]
-      )
-      return sorted
-    }, {} as T)
+  // fromEntries keeps an own __proto__ key. An assignment would drop it, and
+  // two security contexts that differ only there would share a cache key.
+  return Object.fromEntries(
+    Object.keys(obj).sort().map(key => [key, sortObject((obj as Record<string, unknown>)[key])])
+  ) as T
+}
+
+/**
+ * Thrown when a security context gets no cache key: it is not plain JSON data,
+ * or its securityContextSerializer returned no string. The query result cache
+ * catches it and runs the query uncached.
+ */
+export class UnstableSecurityContextError extends Error {
+  override name = 'UnstableSecurityContextError'
+}
+
+/** Refuses deeper nesting before it can overflow the stack. */
+const MAX_CONTEXT_DEPTH = 100
+
+/**
+ * The security context as JSON with sorted keys. JSON writes a Set, a Map and a
+ * class with private fields as {}, so two tenants could share a key: a context
+ * that holds anything but plain JSON data is refused.
+ */
+function plainContextJson(securityContext: SecurityContext): string {
+  try {
+    return JSON.stringify(sortObject(plainCopy(securityContext)))
+  } catch (error) {
+    if (error instanceof UnstableSecurityContextError) throw error
+    throw notPlain([], 'not readable', { cause: error })
+  }
+}
+
+/**
+ * A copy of `value`, which must be plain JSON data at every depth. The key is
+ * made from the copy, so it holds exactly what was checked. A property set to
+ * undefined is left out, as JSON leaves it out.
+ */
+function plainCopy(value: unknown, path: string[] = [], parents: object[] = []): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return value
+  if (typeof value !== 'object') throw notPlain(path, typeof value === 'number' ? `the number ${value}` : `of type ${typeof value}`)
+  if (parents.includes(value)) throw notPlain(path, 'a cycle')
+  if (parents.length > MAX_CONTEXT_DEPTH) throw notPlain(path, `nested more than ${MAX_CONTEXT_DEPTH} levels deep`)
+
+  const prototype = Object.getPrototypeOf(value)
+  const isPlain = Array.isArray(value) ? prototype === Array.prototype : holdsNothing(prototype)
+  if (!isPlain) throw notPlain(path, 'not a plain object or array')
+
+  const inside = [...parents, value]
+  if (Array.isArray(value)) {
+    const items = Array.from({ length: value.length }, (_, index) => {
+      const key = String(index)
+      return plainCopy(readProperty(value, key, path), [...path, key], inside)
+    })
+    if (Reflect.ownKeys(value).length > items.length + 1) throw notPlain(path, 'an array with a key that is not an index')
+    return items
+  }
+
+  const entries: Array<[string, unknown]> = []
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === 'symbol') throw notPlain(path, 'an object with a symbol key')
+    const item = readProperty(value, key, path)
+    if (item !== undefined) entries.push([key, plainCopy(item, [...path, key], inside)])
+  }
+  return Object.fromEntries(entries)
+}
+
+/** Reads a property as a cube's security filter does, but refuses a getter without running it. */
+function readProperty(holder: object, key: string, path: string[]): unknown {
+  const property = Reflect.getOwnPropertyDescriptor(holder, key)
+  if (!property) throw notPlain([...path, key], 'an empty array slot, or a key without a value')
+  if (!('value' in property)) throw notPlain([...path, key], 'a getter or setter')
+  if (!property.enumerable) throw notPlain([...path, key], 'a non-enumerable property')
+  return Reflect.get(holder, key)
+}
+
+/** True for a prototype without data of its own. Fastify's `request.params` has an empty one. */
+function holdsNothing(prototype: unknown): boolean {
+  if (prototype === Object.prototype || prototype === null) return true
+  return typeof prototype === 'object' && Object.getPrototypeOf(prototype) === null && Reflect.ownKeys(prototype).length === 0
+}
+
+function notPlain(path: string[], what: string, options?: ErrorOptions): UnstableSecurityContextError {
+  return new UnstableSecurityContextError(
+    `${['securityContext', ...path].join('.')} is ${what}; the default cache key reads only plain JSON data, ` +
+    'so set cache.securityContextSerializer to cache queries with this context',
+    options
+  )
 }
 
 /**
