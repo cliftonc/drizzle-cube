@@ -125,7 +125,7 @@ describe('Gap Filling', () => {
 
       expect(result).not.toBeNull()
       expect(result![0].toISOString()).toBe('2024-01-01T00:00:00.000Z')
-      expect(result![1].toISOString()).toBe('2024-01-31T00:00:00.000Z')
+      expect(result![1].toISOString()).toBe('2024-01-31T23:59:59.999Z')
     })
 
     it('should parse ISO date strings', () => {
@@ -134,6 +134,10 @@ describe('Gap Filling', () => {
       expect(result).not.toBeNull()
       expect(result![0].toISOString()).toBe('2024-01-01T00:00:00.000Z')
       expect(result![1].toISOString()).toBe('2024-01-31T23:59:59.000Z')
+    })
+
+    it.each(['2024-01-15', '2024-01-15T10:00:00Z'])('should read the single date %s as its whole UTC day', (dateRange) => {
+      expect(parseDateRange(dateRange)).toEqual([new Date('2024-01-15T00:00:00.000Z'), new Date('2024-01-15T23:59:59.999Z')])
     })
 
     it('should return null for undefined', () => {
@@ -356,6 +360,21 @@ describe('Gap Filling', () => {
       }, ['Sales.revenue'], fillAll)
 
       expect(result).toHaveLength(1) // Not filled
+    })
+
+    it('should fill every hour of a last day without a time', () => {
+      const data = [
+        { 'Sales.date': '2024-01-15T09:00:00.000Z', 'Sales.revenue': 100 },
+        { 'Sales.date': '2024-01-16T10:00:00.000Z', 'Sales.revenue': 200 }
+      ]
+
+      const result = applyGapFilling(data, {
+        measures: ['Sales.revenue'],
+        timeDimensions: [{ dimension: 'Sales.date', granularity: 'hour', dateRange: ['2024-01-15', '2024-01-16'] }]
+      }, ['Sales.revenue'], fillAll)
+
+      expect(result).toHaveLength(48)
+      expect(result.filter(row => row['Sales.revenue'] !== 0)).toEqual(data)
     })
 
     it('should fill gaps when dateRange is on an inDateRange filter instead of timeDimension', () => {

@@ -341,7 +341,9 @@ function buildFilledRow(
 
 /**
  * Parse date range from query time dimension
- * Handles both array format ['2024-01-01', '2024-01-31'] and string format
+ * Handles both array format ['2024-01-01', '2024-01-31'] and string format.
+ * Must give the range that DateTimeBuilder.buildDateRangeCondition selects:
+ * filling drops the rows outside it.
  */
 export function parseDateRange(dateRange: string | readonly unknown[] | undefined): [Date, Date] | null {
   if (!dateRange) {
@@ -359,6 +361,11 @@ export function parseDateRange(dateRange: string | readonly unknown[] | undefine
       return null
     }
 
+    // A last day without a time counts until its end
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(dateRange[1]))) {
+      end.setUTCHours(23, 59, 59, 999)
+    }
+
     return [start, end]
   }
 
@@ -371,8 +378,10 @@ export function parseDateRange(dateRange: string | readonly unknown[] | undefine
   // Try to parse as a single absolute date string
   const date = new Date(dateRange)
   if (!isNaN(date.getTime())) {
-    // Single date - return same day range
-    return [date, date]
+    // A single date is its whole UTC day, even with a time
+    const start = date.setUTCHours(0, 0, 0, 0)
+    const end = date.setUTCHours(23, 59, 59, 999)
+    return [new Date(start), new Date(end)]
   }
 
   return null
