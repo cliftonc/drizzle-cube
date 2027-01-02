@@ -77,6 +77,21 @@ describe('Advanced Filter Operations', () => {
       expect(result.data[0]['Employees.count']).toBeGreaterThanOrEqual(0)
     })
 
+    it('should apply each range when two differ only in the order of their bounds', async () => {
+      const inRange = { member: 'Employees.salary', operator: 'between', values: [60000, 90000] } as const
+      const reversed = { ...inRange, values: [90000, 60000] } as const
+      const count = async (filters: unknown[]) => {
+        const query = TestQueryBuilder.create().measures(['Employees.count']).filters(filters as any).build()
+        const result = await testExecutor.executeQuery(query as any)
+        return Number(result.data[0]['Employees.count'])
+      }
+
+      expect(await count([inRange])).toBeGreaterThan(0)
+      expect(await count([reversed])).toBe(0)
+      expect(await count([inRange, reversed])).toBe(0)
+      expect(await count([reversed, inRange])).toBe(0)
+    })
+
     it('should reject between with insufficient values', async () => {
       const query = TestQueryBuilder.create()
         .measures(['Employees.count'])

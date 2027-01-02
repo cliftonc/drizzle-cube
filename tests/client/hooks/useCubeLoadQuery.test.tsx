@@ -761,4 +761,60 @@ describe('useCubeLoadQuery', () => {
       expect(loads).toEqual([null, null, '10'])
     })
   })
+
+  describe('sort priority', () => {
+    const nameFirst: CubeQuery = { ...validQuery, order: { 'Employees.name': 'asc', 'Employees.count': 'desc' } }
+    const countFirst: CubeQuery = { ...validQuery, order: { 'Employees.count': 'desc', 'Employees.name': 'asc' } }
+    const countOnly: CubeQuery = { ...validQuery, order: { 'Employees.count': 'desc' } }
+
+    /** Answers each load with one row that names the sort fields in the order the server read them. */
+    function renderWithSortEcho() {
+      const requested: string[] = []
+      server.use(
+        http.get('*/cubejs-api/v1/load', ({ request }) => {
+          const query = JSON.parse(new URL(request.url).searchParams.get('query')!) as CubeQuery
+          const sortedBy = Object.keys(query.order ?? {}).join(' > ')
+          requested.push(sortedBy)
+          return HttpResponse.json({
+            data: [{ 'Employees.name': sortedBy, 'Employees.count': 1 }],
+            annotation: { measures: {}, dimensions: {}, timeDimensions: {} },
+            query
+          })
+        })
+      )
+      const { wrapper, queryClient } = createHookWrapper()
+      // Keep earlier results cached, as CubeProvider's own query client does
+      queryClient.setDefaultOptions({ queries: { retry: false, gcTime: 60_000 } })
+      const { result, rerender } = renderHook(
+        ({ query }) => useCubeLoadQuery(query, { debounceMs: 0 }),
+        { wrapper, initialProps: { query: nameFirst } }
+      )
+      const showsRowsSortedBy = (sortedBy: string) => waitFor(() => {
+        expect(result.current.rawData).toEqual([{ 'Employees.name': sortedBy, 'Employees.count': 1 }])
+      })
+      return { requested, rerender, showsRowsSortedBy }
+    }
+
+    it('loads and shows new rows when only the sort priority changes', async () => {
+      const { requested, rerender, showsRowsSortedBy } = renderWithSortEcho()
+      await showsRowsSortedBy('Employees.name > Employees.count')
+
+      rerender({ query: countFirst })
+
+      await showsRowsSortedBy('Employees.count > Employees.name')
+      expect(requested).toEqual(['Employees.name > Employees.count', 'Employees.count > Employees.name'])
+    })
+
+    it('does not show the cached rows of the old priority when a sort is turned off and on again', async () => {
+      const { requested, rerender, showsRowsSortedBy } = renderWithSortEcho()
+      await showsRowsSortedBy('Employees.name > Employees.count')
+
+      rerender({ query: countOnly })
+      await showsRowsSortedBy('Employees.count')
+      rerender({ query: countFirst })
+
+      await showsRowsSortedBy('Employees.count > Employees.name')
+      expect(requested).toHaveLength(3)
+    })
+  })
 })

@@ -149,6 +149,13 @@ describe('getFilterKey', () => {
     expect(getFilterKey(filter1)).toBe(getFilterKey(filter2))
   })
 
+  it.each(['between', 'notBetween'] as const)('should keep the bounds of %s in order', (operator) => {
+    const range = (values: number[]): FilterCondition => ({ member: 'Employees.salary', operator, values })
+
+    expect(getFilterKey(range([60000, 90000]))).toBe(getFilterKey(range([60000, 90000])))
+    expect(getFilterKey(range([60000, 90000]))).not.toBe(getFilterKey(range([90000, 60000])))
+  })
+
   it('should include dateRange in key when present', () => {
     const filter: FilterCondition = {
       member: 'Employees.createdAt',
