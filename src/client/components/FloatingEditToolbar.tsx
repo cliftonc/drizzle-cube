@@ -16,7 +16,7 @@ import React, { useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { getIcon } from '../icons/index.js'
 import { useTranslation } from '../hooks/useTranslation.js'
-import { getColorPalettes } from '../utils/colorPalettes.js'
+import { usePickerColorPalettes } from '../hooks/usePickerColorPalettes.js'
 import type { DashboardLayoutMode } from '../types.js'
 
 const EditIcon = getIcon('edit')
@@ -302,6 +302,7 @@ interface CompactPaletteDropdownProps {
 }
 
 function CompactPaletteDropdown({ position, currentPalette, onPaletteChange }: CompactPaletteDropdownProps) {
+  const palettes = usePickerColorPalettes()
   // Position dropdown opposite to toolbar position to avoid off-screen
   const positionClasses = position === 'left' ? 'dc:left-full dc:ml-2' : 'dc:right-full dc:mr-2'
 
@@ -313,7 +314,7 @@ function CompactPaletteDropdown({ position, currentPalette, onPaletteChange }: C
       }}
     >
       <div className="dc:py-1">
-        {getColorPalettes().slice().sort((a, b) => a.label.localeCompare(b.label)).map((palette) => (
+        {palettes.map((palette) => (
           <button
             key={palette.name}
             type="button"
