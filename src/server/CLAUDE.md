@@ -168,6 +168,7 @@ The `JoinPathResolver` traverses cube join definitions to find paths between cub
 - Star schema (fact → dimension → fact) requires `hasMany` back-references on dimension cubes
 - `belongsToMany` uses junction tables with optional security filtering
 - Join-path scoring uses `preferredFor` hints and query-member cube hints
+- A path through a cube with `avoidJoinThrough: true` (a tenant, for example) is the last resort: any other path wins, whatever its score
 - Path decisions are surfaced in dry-run analysis metadata
 
 ## Supported Engines

@@ -164,6 +164,15 @@ export interface Cube {
   /** Whether cube is publicly accessible */
   public?: boolean
 
+  /**
+   * Avoid join paths that go through this cube to reach another cube.
+   * Set it on a cube that most other cubes belong to, such as a tenant: a path that goes up to
+   * the tenant and back down pairs every row of one cube with every row of the other.
+   * Such a path is still used when it is the only one. Joins to and from the cube itself do
+   * not change. Defaults to false.
+   */
+  avoidJoinThrough?: boolean
+
   /** SQL alias for the cube */
   sqlAlias?: string
 

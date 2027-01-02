@@ -125,6 +125,8 @@ export class JoinPathResolver {
    * Find the shortest join path from source cube to target cube
    * Uses BFS algorithm for optimal path discovery
    *
+   * A path through a cube with `avoidJoinThrough` is returned only when no other path exists.
+   *
    * @param fromCube Source cube name
    * @param toCube Target cube name
    * @param alreadyProcessed Set of cubes to exclude from path finding
@@ -146,7 +148,26 @@ export class JoinPathResolver {
       return cached
     }
 
-    // BFS to find shortest path (bidirectional: forward + reverse edges)
+    const path =
+      this.searchShortestPath(fromCube, toCube, alreadyProcessed, true) ??
+      this.searchShortestPath(fromCube, toCube, alreadyProcessed, false)
+
+    // A null result is cached too
+    this.setInCache(cacheKey, path)
+    return path
+  }
+
+  /**
+   * BFS for the shortest path (bidirectional: forward + reverse edges).
+   *
+   * @param skipAvoided When true, the search does not go through cubes with `avoidJoinThrough`
+   */
+  private searchShortestPath(
+    fromCube: string,
+    toCube: string,
+    alreadyProcessed: Set<string>,
+    skipAvoided: boolean
+  ): InternalJoinPathStep[] | null {
     const queue: Array<{ cube: string; path: InternalJoinPathStep[] }> = [
       { cube: fromCube, path: [] }
     ]
@@ -160,19 +181,22 @@ export class JoinPathResolver {
 
         const newPath: InternalJoinPathStep[] = [...path, step]
 
-        if (nextCube === toCube) {
-          this.setInCache(cacheKey, newPath)
-          return newPath
-        }
+        if (nextCube === toCube) return newPath
+        if (skipAvoided && this.cubes.get(nextCube)?.avoidJoinThrough) continue
 
         visited.add(nextCube)
         queue.push({ cube: nextCube, path: newPath })
       }
     }
 
-    // No path found - cache the negative result
-    this.setInCache(cacheKey, null)
     return null
+  }
+
+  /**
+   * Whether a path goes through a cube with `avoidJoinThrough`. The two ends do not count.
+   */
+  private goesThroughAvoidedCube(path: InternalJoinPathStep[]): boolean {
+    return path.slice(0, -1).some(step => this.cubes.get(step.toCube)?.avoidJoinThrough === true)
   }
 
   /**
@@ -231,6 +255,8 @@ export class JoinPathResolver {
    * 3. Paths going through cubes with measures in the query (score +1 per cube)
    * 4. Paths reusing already-processed cubes
    * 5. Shorter paths
+   *
+   * A path through a cube with `avoidJoinThrough` ranks below every other path, whatever its score.
    *
    * @param fromCube Source cube name
    * @param toCube Target cube name
@@ -292,6 +318,13 @@ export class JoinPathResolver {
         candidates: fallbackCandidate,
         selectedPath: fallbackPath
       }
+    }
+
+    // findAllPaths stops at its maximum depth. When it found only paths through avoided cubes,
+    // look for a longer path around them.
+    if (allPaths.every(path => this.goesThroughAvoidedCube(path))) {
+      const pathAround = this.findPath(fromCube, toCube)
+      if (pathAround && !this.goesThroughAvoidedCube(pathAround)) allPaths.push(pathAround)
     }
 
     // Score paths with multiple criteria
@@ -362,8 +395,10 @@ export class JoinPathResolver {
       }
     })
 
-    // Sort: prefer higher score, then prefer paths using already-processed cubes, then shorter
+    // Sort: avoided cubes last, then higher score, then paths using already-processed cubes, then shorter
     scored.sort((a, b) => {
+      const aAvoided = this.goesThroughAvoidedCube(a.path)
+      if (aAvoided !== this.goesThroughAvoidedCube(b.path)) return aAvoided ? 1 : -1
       if (b.score !== a.score) return b.score - a.score
       if (a.usesProcessed !== b.usesProcessed) return a.usesProcessed ? -1 : 1
       return a.path.length - b.path.length
